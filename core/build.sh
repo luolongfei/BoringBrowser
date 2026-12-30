@@ -24,6 +24,9 @@ git init -q depot_tools
 git -C depot_tools fetch --depth=1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$DEPOT_TOOLS_REV"
 git -C depot_tools checkout --detach FETCH_HEAD
 export PATH="$PWD/depot_tools:$PATH" DEPOT_TOOLS_UPDATE=0
+# A pinned depot_tools skips its implicit update and Python bootstrap.
+"$PWD/depot_tools/ensure_bootstrap"
+"$PWD/depot_tools/python-bin/python3" --version
 gclient config --unmanaged https://chromium.googlesource.com/chromium/src.git
 git init -q src
 git -C src remote add origin https://chromium.googlesource.com/chromium/src.git
@@ -42,6 +45,7 @@ for patch in "$root"/patches/*.patch; do
 done
 mkdir -p out/BB
 cp "$root/args.gn" out/BB/
+report configuring
 gn gen out/BB --fail-on-unused-args
 report generated
 autoninja -C out/BB -j "${BB_JOBS:-3}" chrome
