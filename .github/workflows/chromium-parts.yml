@@ -1,0 +1,122 @@
+name: Chromium Linux partitioned build
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: chromium-cache
+  cancel-in-progress: false
+env:
+  BB_CACHE_BUILD: "1"
+  BB_JOBS: "4"
+
+jobs:
+  common:
+    if: github.ref == 'refs/heads/main' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    outputs:
+      prefix: ${{ steps.quota.outputs.prefix }}
+      graph: ${{ steps.warm.outputs.graph }}
+      leaf_mb: ${{ steps.warm.outputs.leaf_mb }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Check repository cache allocation and graph tests
+        id: quota
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -m unittest discover -s core/ci
+          python3 core/ci/parts.py quota
+      - uses: ./core/ci/warm
+        id: warm
+        env:
+          BB_PREFIX: ${{ steps.quota.outputs.prefix }}
+          BB_BUDGET: ${{ steps.quota.outputs.budget }}
+          BB_PART: common
+
+  objects:
+    needs: common
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        index: [0, 1, 2, 3, 4, 5, 6, 7]
+    env:
+      BB_PREFIX: ${{ needs.common.outputs.prefix }}
+      BB_GRAPH: ${{ needs.common.outputs.graph }}
+      BB_BUDGET: ${{ needs.common.outputs.leaf_mb }}
+      BB_PART: part-${{ matrix.index }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: ./core/ci/warm
+
+  link:
+    needs: [common, objects]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      BB_PREFIX: ${{ needs.common.outputs.prefix }}
+      BB_GRAPH: ${{ needs.common.outputs.graph }}
+      BB_PART: link
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: ./core/ci/prepare
+      - name: Verify full graph
+        run: bash core/ci/shards.sh select
+      - uses: ./core/ci/cache-part
+        with: { operation: restore, part: common }
+      - uses: ./core/ci/cache-part
+        with: { operation: restore, part: part-0 }
+      - uses: ./core/ci/cache-part
+        with: { operation: restore, part: part-1 }
+      - uses: ./core/ci/cache-part
+        with: { operation: restore, part: part-2 }
+      - uses: ./core/ci/cache-part
+        with: { operation: restore, part: part-3 }
+      - uses: ./core/ci/cache-part
+        with: { operation: restore, part: part-4 }
+      - uses: ./core/ci/cache-part
+        with: { operation: restore, part: part-5 }
+      - uses: ./core/ci/cache-part
+        with: { operation: restore, part: part-6 }
+      - uses: ./core/ci/cache-part
+        with: { operation: restore, part: part-7 }
+      - name: Validate all cache digests and pin read-only paths
+        run: |
+          mkdir -p "$CCACHE_DIR" "$CCACHE_TEMPDIR"
+          python3 core/ci/parts.py setup --part link
+      - name: Compile remaining work and link unmodified targets
+        run: |
+          ccache --zero-stats
+          bash core/build.sh --compile
+      - name: Build and inspect Debian package
+        run: bash core/build.sh --package
+      - name: Record cache statistics
+        if: always() && env.CCACHE_REMOTE_ONLY == '1'
+        run: |
+          ccache --show-stats --verbose | tee "$BB_BUILD_ROOT/report/stats.txt"
+          ccache --print-stats > "$BB_BUILD_ROOT/report/stats.tsv"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success()
+        with:
+          name: chromium-linux-amd64-candidate
+          path: ${{ runner.temp }}/chromium/packages/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: chromium-report-link
+          path: ${{ runner.temp }}/chromium/report/
+          retention-days: 3

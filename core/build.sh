@@ -26,6 +26,14 @@ build_args() {
     printf '%s\n' 'use_clang_modules = false' 'cc_wrapper = "ccache"'
   fi
 }
+# Retry a pinned network transfer once. Never retry a compiler or test failure.
+download() {
+  "$@" && return 0
+  echo "Retrying interrupted source transfer."
+  sleep 8
+  "$@"
+}
+
 prepare() {
   if (( $(df -Pk . | awk 'NR==2 {print $4}') < 100000000 )); then
     echo "Insufficient disk for Chromium (100 GB preflight)."
@@ -33,7 +41,7 @@ prepare() {
   fi
   test ! -e src || { echo 'Use an empty BB_BUILD_ROOT for a clean build'; exit 2; }
   git init -q depot_tools
-  git -C depot_tools fetch --depth=1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$DEPOT_TOOLS_REV"
+  download git -C depot_tools fetch --depth=1 https://chromium.googlesource.com/chromium/tools/depot_tools.git "$DEPOT_TOOLS_REV"
   git -C depot_tools checkout --detach FETCH_HEAD
   # A pinned depot_tools skips its implicit update and Python bootstrap.
   "$PWD/depot_tools/ensure_bootstrap"
@@ -41,9 +49,9 @@ prepare() {
   gclient config --unmanaged https://chromium.googlesource.com/chromium/src.git
   git init -q src
   git -C src remote add origin https://chromium.googlesource.com/chromium/src.git
-  git -C src fetch --depth=1 origin "$CHROMIUM_REV"
+  download git -C src fetch --depth=1 origin "$CHROMIUM_REV"
   git -C src checkout --detach FETCH_HEAD
-  gclient sync --no-history --nohooks --revision "src@$CHROMIUM_REV" -j 3
+  download gclient sync --no-history --nohooks --revision "src@$CHROMIUM_REV" -j 3
   cd src
   test "$(git rev-parse HEAD)" = "$CHROMIUM_REV"
   report checkout

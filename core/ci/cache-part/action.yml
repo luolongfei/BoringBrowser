@@ -1,0 +1,29 @@
+name: Exchange a verified ccache directory
+description: Save or restore one immutable cache with an exact key and path.
+inputs:
+  operation:
+    required: true
+    description: save or restore
+  part:
+    required: true
+    description: common or numbered part
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: inputs.operation == 'save'
+      with:
+        key: ${{ env.BB_PREFIX }}-${{ inputs.part }}
+        path: ${{ runner.temp }}/bb-parts/${{ inputs.part }}
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: check
+      with:
+        key: ${{ env.BB_PREFIX }}-${{ inputs.part }}
+        path: ${{ runner.temp }}/bb-parts/${{ inputs.part }}
+        fail-on-cache-miss: true
+        lookup-only: ${{ inputs.operation == 'save' }}
+    - name: Require exact key
+      shell: bash
+      env:
+        HIT: ${{ steps.check.outputs.cache-hit }}
+      run: test "$HIT" = true

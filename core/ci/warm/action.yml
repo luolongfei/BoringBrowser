@@ -1,0 +1,44 @@
+name: Warm one Chromium object set
+description: Generate a fresh graph and retain only the current shard's compiler cache.
+outputs:
+  graph:
+    description: Digest of the common and leaf object lists
+    value: ${{ steps.select.outputs.graph }}
+  leaf_mb:
+    description: Cache allocation for each of the eight workers, in decimal MB
+    value: ${{ steps.seal.outputs.leaf_mb }}
+runs:
+  using: composite
+  steps:
+    - uses: ./core/ci/prepare
+    - name: Select targets
+      id: select
+      shell: bash
+      run: bash core/ci/shards.sh select
+    - uses: ./core/ci/cache-part
+      if: env.BB_PART != 'common'
+      with:
+        operation: restore
+        part: common
+    - name: Verify inputs and select private cache
+      shell: bash
+      run: python3 core/ci/parts.py setup --part "$BB_PART"
+    - name: Compile selected objects
+      shell: bash
+      run: bash core/ci/shards.sh warm
+    - name: Verify local cache and allocation
+      id: seal
+      shell: bash
+      run: python3 core/ci/parts.py seal --part "$BB_PART" --budget "$BB_BUDGET"
+    - uses: ./core/ci/cache-part
+      with:
+        operation: save
+        part: ${{ env.BB_PART }}
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      if: always()
+      with:
+        name: chromium-report-${{ env.BB_PART }}
+        path: |
+          ${{ runner.temp }}/chromium/report/
+          ${{ runner.temp }}/bb-parts/${{ env.BB_PART }}/index.json
+        retention-days: 3

@@ -22,4 +22,8 @@ bash core/build.sh --package
 
 `--prepare` applies `core/patches/*.patch` in filename order. Experiments remain opt-in. Reports go to `$BB_BUILD_ROOT/report`, candidate packages to `$BB_BUILD_ROOT/packages`. Validate launch, licensing and matching source before release.
 
-[Cache verification](../.github/workflows/chromium-cache.yml) compiles the same C and C++ sample on two clean runners. Both must produce identical object hashes. Only this experiment disables Clang modules for ccache.
+[Cache verification](../.github/workflows/chromium-cache.yml) compiles the same C and C++ sample on two clean runners. Both must produce identical object hashes. The [Linux sample](https://github.com/luolongfei/BoringBrowser/actions/runs/52691784560) produced 498 direct hits and identical hashes for 72 selected objects. Compilation took 186 s cold and 33 s warm, excluding setup.
+
+[Partitioned build](../.github/workflows/chromium-parts.yml) warms shared dependencies once, then eight disjoint object sets. The final runner verifies the caches, builds `chrome` with the original dependency graph and packages the result. Only cache workflows disable Clang modules. A partial warm-up never passes for a full build.
+
+Both workflows are manual. The partitioned build reserves 1 GB of the [default cache allowance](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#usage-limits-and-eviction-policy) and counts existing caches. Retry failed jobs while their inputs are retained.
