@@ -3,18 +3,22 @@
 
 from __future__ import annotations
 
+import asyncio
 import html
 import os
 import stat
 from contextlib import ExitStack
 from urllib.parse import urlsplit, urlunsplit
 
+from playwright.async_api import Error as PlaywrightError
+from yarl import URL
+
 from .cookies import MAX_COOKIES, format_cookies, validate_cookies
 from .settings import Error, check
 
 PRIVATE = frozenset(("account", "startupCookies", "lastTabs"))
 HISTORY = ("History", "History-journal", "History-wal", "History-shm")
-SWITCHES = ("clearCookies", "clearHistory", "showHome", "restoreTabs")
+SWITCHES = ("clearCookies", "clearHistory", "showHome", "restoreTabs", "requireNetwork")
 
 
 def normalize_startup(raw):
@@ -98,6 +102,27 @@ def clear_history(directory):
         raise Error("history_unavailable", 409) from None
 
 
+def restore_urls(configured, saved):
+    """Keep distinct explicit URLs. Restore each remaining origin and path once."""
+
+    def key(url):
+        u = URL(url)
+        return u.scheme, u.raw_host, u.port, u.raw_path
+
+    # A saved tab has no query or fragment. It must not reopen a stripped
+    # variant of an explicit URL, even when Chrome normalized its root or port.
+    urls = list(dict.fromkeys(configured))
+    seen = {key(url) for url in urls}
+    for url in saved:
+        if len(urls) >= 12:
+            break
+        path = key(url)
+        if path not in seen:
+            seen.add(path)
+            urls.append(url)
+    return urls
+
+
 def local_tabs(pages):
     # The setting is opt-in. Keep only HTTP(S) paths, never usernames,
     # passwords, query parameters, hash fragments or browser-internal URLs.
@@ -120,6 +145,75 @@ def local_tabs(pages):
         if len(result) == 12:
             break
     return result
+
+
+class TabSnapshot:
+    """Track the default context in memory. Write only at session shutdown."""
+
+    def __init__(self, context, schedule):
+        self.context = context
+        self._schedule = schedule
+        self._frozen = False
+        self._timer = self._probe = self._cdp = None
+        self._urls = local_tabs(context.pages)
+        for page in context.pages:
+            self._watch(page)
+        context.on("page", self._opened)
+        context.once("close", self._freeze)
+
+    def _watch(self, page):
+        page.on("framenavigated", self._navigated)
+        page.once("close", self._closed)
+
+    def _opened(self, page):
+        self._watch(page)
+        self._capture()
+
+    def _navigated(self, frame):
+        if frame.parent_frame is None:
+            self._capture()
+
+    def _cancel_timer(self):
+        if self._timer:
+            self._timer.cancel()
+            self._timer = None
+
+    def _capture(self):
+        self._cancel_timer()
+        if not self._frozen and self.context.browser.is_connected():
+            self._urls = local_tabs(self.context.pages)
+
+    def _closed(self, _):
+        if self._frozen:
+            return
+        # Window shutdown also sends individual page closes before disconnect.
+        # An empty but live context clears the snapshot after a short grace period.
+        self._cancel_timer()
+        self._timer = asyncio.get_running_loop().call_later(0.25, self._capture)
+        if self.context.pages and (self._probe is None or self._probe.done()):
+            self._probe = self._schedule(self._confirm_close())
+
+    async def _confirm_close(self):
+        # A browser round trip confirms an individual close before a later quit.
+        # Allocate one browser-owned session lazily. It never reads page content.
+        try:
+            if self._cdp is None:
+                self._cdp = await self.context.browser.new_browser_cdp_session()
+            else:
+                await self._cdp.send("Browser.getVersion")
+        except PlaywrightError:
+            return
+        if self.context.pages:
+            self._capture()
+
+    def _freeze(self, _=None):
+        self._frozen = True
+        self._cancel_timer()
+
+    def finish(self):
+        self._capture()
+        self._freeze()
+        return self._urls
 
 
 def store_private(store, ident, field, value):

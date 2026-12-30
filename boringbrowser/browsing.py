@@ -30,6 +30,7 @@ _PREFS = {
     # Chromium's MemorySaverModeState uses 2 for enabled. 1 is deprecated.
     "memorySaver": ("Local State", "performance_tuning.high_efficiency_mode.state", 2),
 }
+MAX_IMAGE_KIB = (2**31 - 1) // 1024
 _KEYS = _FLAGS.keys() | _DENY.keys() | _PREFS.keys() | {"blockMedia"}
 
 
@@ -38,17 +39,39 @@ def normalize_browsing(raw: dict | None) -> dict:
 
     if raw is None:
         return {}
+    check(isinstance(raw, dict), "invalid_browsing")
+    flags = raw.copy()
+    size = flags.pop("imageLimitKiB", 0)
     check(
-        isinstance(raw, dict)
-        and raw.keys() <= _KEYS
-        and all(type(v) is bool for v in raw.values()),
+        flags.keys() <= _KEYS
+        and all(type(v) is bool for v in flags.values())
+        and type(size) is int
+        and 0 <= size <= MAX_IMAGE_KIB
+        and (not size or flags.get("blockImages")),
         "invalid_browsing",
     )
-    return {k: True for k, v in raw.items() if v}
+    enabled = {k: True for k, v in flags.items() if v}
+    if size:
+        enabled["imageLimitKiB"] = size
+    return enabled
+
+
+def merge_browsing(saved: dict, overrides: dict) -> dict:
+    """A one-off or sparse update can switch images back on in a single field."""
+    from .settings import check
+
+    check(isinstance(overrides, dict), "invalid_browsing")
+    merged = {**saved, **overrides}
+    if overrides.get("blockImages") is False and "imageLimitKiB" not in overrides:
+        merged.pop("imageLimitKiB", None)
+    return normalize_browsing(merged)
 
 
 def launch_options(options: dict) -> dict:
     enabled = normalize_browsing(options)
+    # For a positive size, wait for response headers instead of disabling all images.
+    if "imageLimitKiB" in enabled:
+        del enabled["blockImages"]
     args = [flag for key, flag in _FLAGS.items() if key in enabled]
     return {"args": args} if args else {}
 

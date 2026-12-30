@@ -3,11 +3,12 @@
 import { computed } from "vue";
 import {
   Flex as AFlex,
+  InputNumber as AInputNumber,
   Switch as ASwitch,
   Select as ASelect,
 } from "ant-design-vue";
 import { PhCaretDown } from "@phosphor-icons/vue";
-import { policies } from "./api";
+import { policies, type Browsing } from "./api";
 import { t } from "./i18n";
 
 type Startup = {
@@ -19,7 +20,8 @@ type Startup = {
 };
 const props = defineProps<{
   draft: {
-    browsing: Record<string, boolean>;
+    browsing: Browsing;
+    invalidImageLimit?: string;
     startup: Startup;
     mode: string;
     policy: string;
@@ -72,10 +74,43 @@ const clipboard = computed({
   },
 });
 
+const maxImageLimit = 2097151;
+function parseImageLimit(raw = "") {
+  // Ant's default parser strips full-width digits. An empty result means
+  // "block all", so accept only an explicit whole number in KiB.
+  const text = raw
+    .trim()
+    .replace(/[！-～]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
+  const digits = /^(\d+|[1-9]\d{0,2}(?:,\d{3})+)(?:\s*KiB)?$/i.exec(text)?.[1];
+  const n = Number(digits?.replaceAll(",", ""));
+  return n <= maxImageLimit ? n : NaN;
+}
+function imageInput(raw: string) {
+  if (props.disabled || !props.draft.browsing.blockImages) return;
+  props.draft.invalidImageLimit = Number.isNaN(parseImageLimit(raw))
+    ? raw
+    : undefined;
+}
+const imageLimit = computed({
+  get: () => props.draft.browsing.imageLimitKiB ?? 0,
+  set(value: number | null) {
+    if (props.disabled || !props.draft.browsing.blockImages) return;
+    props.draft.invalidImageLimit = undefined;
+    if (value) props.draft.browsing.imageLimitKiB = value;
+    else delete props.draft.browsing.imageLimitKiB;
+    emit("clearError");
+  },
+});
 function browsing(key: string, on: boolean) {
   if (props.disabled) return;
   if (on) props.draft.browsing[key] = true;
-  else delete props.draft.browsing[key];
+  else {
+    delete props.draft.browsing[key];
+    if (key === "blockImages") {
+      delete props.draft.browsing.imageLimitKiB;
+      props.draft.invalidImageLimit = undefined;
+    }
+  }
   emit("clearError");
 }
 
@@ -118,6 +153,35 @@ function startup(key: Exclude<keyof Startup, "cache">, on: boolean) {
           @change="browsing('blockImages', $event === true)"
         />
       </label>
+      <template v-if="draft.browsing.blockImages">
+        <div class="setting choice">
+          <label for="image-limit">{{ t("拦截阈值（KiB）") }}</label>
+          <AInputNumber
+            id="image-limit"
+            v-model:value="imageLimit"
+            inputmode="numeric"
+            aria-describedby="image-help"
+            :aria-invalid="draft.invalidImageLimit !== undefined"
+            :status="
+              draft.invalidImageLimit !== undefined ? 'error' : undefined
+            "
+            :parser="parseImageLimit"
+            :formatter="
+              (value, info) =>
+                draft.invalidImageLimit ??
+                (info.userTyping ? info.input : String(value))
+            "
+            :min="0"
+            :max="maxImageLimit"
+            :precision="0"
+            :disabled="disabled"
+            @input="imageInput"
+          />
+        </div>
+        <p id="image-help">
+          {{ t("0 拦截全部。大于 0 时，拦截声明大小达到阈值的图片。") }}
+        </p>
+      </template>
       <details class="more">
         <summary>
           <span class="expand">{{ t("更多设置") }}</span>
@@ -384,6 +448,10 @@ details[open] > summary svg {
   margin: 0 0 0 auto;
   color: var(--co-warning-text);
 }
+.choice .ant-input-number {
+  width: 116px;
+  max-width: 100%;
+}
 .choice .ant-select {
   flex: 0 0 54%;
   width: 54%;
@@ -400,7 +468,8 @@ details[open] > summary svg {
     flex-direction: column;
     gap: 6px;
   }
-  .choice .ant-select {
+  .choice .ant-select,
+  .choice .ant-input-number {
     width: 100%;
     flex: none;
   }

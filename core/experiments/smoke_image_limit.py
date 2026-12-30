@@ -105,7 +105,9 @@ def probe(ctx, origin, executable_path, limit, patched):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--patched", help="path to the patched Chromium executable")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--executable", help="path to a stock Chromium executable")
+    group.add_argument("--patched", help="path to the patched Chromium executable")
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -116,7 +118,7 @@ def main():
                     probe(
                         ctx,
                         f"http://127.0.0.1:{server.server_port}",
-                        args.patched,
+                        args.patched or args.executable,
                         limit,
                         bool(args.patched),
                     )

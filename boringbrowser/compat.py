@@ -5,6 +5,7 @@ import os
 import re
 from urllib.parse import urlsplit
 
+from .browsing import MAX_IMAGE_KIB, merge_browsing
 from .settings import Error, check, key_id, validate_profile
 
 _BROWSING_FIELDS = {
@@ -19,6 +20,7 @@ _BROWSING_FIELDS = {
     "memorySaver": "memorySaver",
 }
 _STARTUP_FIELDS = {
+    "stopWhileNetError": "requireNetwork",
     "clearCookiesBeforeLaunch": "clearCookies",
     "clearHistoriesBeforeLaunch": "clearHistory",
 }
@@ -61,9 +63,12 @@ _WINDOW_FIELDS = {
 def merge_window_fields(profile, params, data):
     """Apply a BitBrowser patch to one profile, preserving unspecified settings."""
     result = {**profile, **params}
-    for section in ("browsing", "startup"):
-        if section in params:
-            result[section] = {**profile.get(section, {}), **params[section]}
+    if "browsing" in params:
+        result["browsing"] = merge_browsing(
+            profile.get("browsing", {}), params["browsing"]
+        )
+    if "startup" in params:
+        result["startup"] = {**profile.get("startup", {}), **params["startup"]}
     if params.get("startup", {}).get("cache") == "keep":
         old = profile.get("startup", {}).get("cache")
         if old in _CACHE_FIELDS and _CACHE_FIELDS[old] not in data:
@@ -151,7 +156,7 @@ def window_fields(item):
         "platform": platform if _public_platform(platform) else "",
         "url": ",".join(item["urls"]),
         "workbench": "localserver" if startup.get("showHome") else "disable",
-        "abortImageMaxSize": 0,
+        "abortImageMaxSize": browsing.get("imageLimitKiB", 0),
         **{key: browsing.get(name, False) for key, name in _BROWSING_FIELDS.items()},
         # A native read/write ban also prevents reads. Patching this adapter's
         # narrower switch must never lift a separately configured write ban.
@@ -174,6 +179,11 @@ def window_fields(item):
 def _public_platform(value):
     # A platform is a public label or site address, never login information.
     return isinstance(value, str) and not any(c in value for c in "@?#\\")
+
+
+def check_agent_proxy(data):
+    check(data.keys() <= {"proxyType", *_PROXY_FIELDS}, "invalid_proxy")
+    return bit_proxy(data)
 
 
 def bit_proxy(data):
@@ -245,8 +255,12 @@ def bit_options(data):
     browsing = _switches(data, _BROWSING_FIELDS)
     if "abortImageMaxSize" in data:
         size = data["abortImageMaxSize"]
-        check(type(size) in (int, float) and size >= 0)
-        check(size == 0, "unsupported_field", 422)
+        check(
+            type(size) in (int, float)
+            and 0 <= size <= MAX_IMAGE_KIB
+            and size == int(size)
+        )
+        browsing["imageLimitKiB"] = int(size)
     if browsing:
         p["browsing"] = browsing
 

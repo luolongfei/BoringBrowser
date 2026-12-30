@@ -32,6 +32,8 @@ export type Startup = {
   clearHistory?: boolean;
   restoreTabs?: boolean;
   showHome?: boolean;
+  /** Require the operator's configured HEAD check before opening start pages. */
+  requireNetwork?: boolean;
   waitMs?: number;
 };
 export type StartupCookies =

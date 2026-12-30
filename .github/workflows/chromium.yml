@@ -25,6 +25,7 @@ on:
         default: false
 permissions:
   contents: read
+  actions: read
 jobs:
   kernel:
     runs-on: ubuntu-24.04
@@ -75,12 +76,13 @@ jobs:
         run: |
           set -eo pipefail
           bash core/build.sh --package 2>&1 | tee "$RUNNER_TEMP/package.log"
+          bash core/ci/record_source.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.compile && success()
         with:
           name: chromium-linux-amd64-candidate
           path: ${{ runner.temp }}/chromium/packages/
-          compression-level: 0
+          compression-level: 6
           if-no-files-found: error
           retention-days: 3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -95,3 +97,8 @@ jobs:
             ${{ runner.temp }}/chromium/report/
           if-no-files-found: warn
           retention-days: 7
+
+  verify:
+    if: inputs.compile
+    needs: kernel
+    uses: ./.github/workflows/chromium-verify.yml

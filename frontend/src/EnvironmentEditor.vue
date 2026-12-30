@@ -31,6 +31,7 @@ import {
   modes,
   policies,
   type Account,
+  type Browsing,
   type Env,
   type Group,
   type NamedProxy,
@@ -129,7 +130,8 @@ function makeDraft(e?: Env) {
     account: {} as Account,
     accountMode: "keep" as "keep" | "replace" | "clear",
     startup: { ...(e?.startup ?? {}) } as Startup,
-    browsing: { ...(e?.browsing ?? {}) } as Record<string, boolean>,
+    browsing: { ...(e?.browsing ?? {}) } as Browsing,
+    invalidImageLimit: undefined as string | undefined,
     cookieRows: [{ text: "", hostname: "" }],
     clearCookies: false,
   };
@@ -406,6 +408,8 @@ async function save() {
   const proxyError =
     proxyFields.value?.validate() ?? validateProxyDraft(draft.value)?.message;
   if (proxyError) return report(t(proxyError), 2);
+  if (draft.value.invalidImageLimit !== undefined)
+    return report(t("拦截阈值须为 0 至 2097151 的整数。"), 3, "image-limit");
   const bad = size.findIndex(
     (n) => !Number.isInteger(n) || n < 320 || n > 4096,
   );
@@ -731,6 +735,36 @@ async function save() {
                 <p v-if="proxyResult" class="note" role="status">
                   <PhCheckCircle />{{ proxyResult }}
                 </p>
+                <div class="network-check">
+                  <div>
+                    <label for="require-network">{{
+                      t("网络不通时停止启动")
+                    }}</label>
+                    <small id="network-check-help">{{
+                      meta.canCheckProxy
+                        ? t("使用本次连接检测自有地址，最长等待 12 秒。")
+                        : t("需先配置自有检测地址 BB_PROXY_CHECK_URL。")
+                    }}</small>
+                  </div>
+                  <ASwitch
+                    id="require-network"
+                    :checked="!!draft.startup.requireNetwork"
+                    :disabled="
+                      loading ||
+                      !metaReady ||
+                      (!meta.canCheckProxy && !draft.startup.requireNetwork)
+                    "
+                    aria-describedby="network-check-help"
+                    :aria-label="t('网络不通时停止启动')"
+                    @change="
+                      (on) => {
+                        if (on) draft.startup.requireNetwork = true;
+                        else delete draft.startup.requireNetwork;
+                        clearError();
+                      }
+                    "
+                  />
+                </div>
               </div>
             </section>
             <section id="section-3" data-section="3" aria-labelledby="common-h">
@@ -1093,6 +1127,22 @@ async function save() {
   color: var(--co-secondary-text);
   font-size: 12px;
   line-height: 1.5;
+}
+.network-check {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-top: 14px;
+  margin-top: 16px;
+  border-top: 1px solid var(--co-border-secondary);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.network-check small {
+  display: block;
+  margin-top: 4px;
+  font-weight: 400;
 }
 .permission-list label {
   display: flex;

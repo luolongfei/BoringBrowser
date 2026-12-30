@@ -26,24 +26,42 @@ USER bb
 ENTRYPOINT ["python", "gateway.py"]
 CMD ["api"]
 
-FROM base AS driver
+FROM base AS chromium-deps
 COPY deploy/constraints.txt /app/constraints.txt
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/engines
-RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 && pip install --no-cache-dir -c /app/constraints.txt 'playwright>=1.60,<2' && playwright install --with-deps --only-shell chromium && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 \
+    && pip install --no-cache-dir -c /app/constraints.txt 'playwright>=1.60,<2' \
+    && playwright install-deps chromium && rm -rf /var/lib/apt/lists/*
+
+# Mount the extracted package read-only and set BB_CHROME to its executable.
+FROM chromium-deps AS candidate-driver
 COPY --from=wheel /wheel /wheel
 RUN pip install --no-cache-dir -c /app/constraints.txt /wheel/*.whl && python -c 'import boringbrowser._socks5'
 USER bb
 ENTRYPOINT ["boringbrowser"]
 CMD ["driver"]
 
-# Integration target only. The shipped driver keeps Headless Shell alone.
-FROM driver AS desktop-check
+FROM candidate-driver AS candidate-check
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends xauth xvfb \
     && pip install --no-cache-dir -c /app/constraints.txt pytest pytest-asyncio \
-    && playwright install --with-deps --no-shell chromium
+    && rm -rf /var/lib/apt/lists/*
 USER bb
 ENTRYPOINT ["xvfb-run", "-a", "python", "-m", "pytest", "-o", "asyncio_mode=auto", "-p", "no:cacheprovider", "-q"]
+CMD ["/tests/test_desktop_linux.py"]
+
+# Cache downloads independently of project code. The default driver ships only the shell.
+FROM chromium-deps AS headless-shell
+RUN playwright install --only-shell chromium
+
+FROM candidate-driver AS driver
+COPY --link --from=headless-shell /opt/engines/ /opt/engines/
+
+FROM candidate-check AS desktop-check
+COPY --link --from=headless-shell /opt/engines/ /opt/engines/
+USER root
+RUN playwright install --no-shell chromium
+USER bb
 CMD ["/tests/test_desktop.py", "/tests/test_desktop_linux.py"]
 
 FROM api AS admin

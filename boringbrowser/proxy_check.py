@@ -7,6 +7,7 @@ import re
 import time
 from urllib.parse import unquote
 
+from ._lifecycle import acquire_context, protected
 from .settings import Error, proxy_config
 
 _TIMEOUT = 12
@@ -22,7 +23,7 @@ _SERVER = re.compile(
 )
 
 
-def _endpoint():
+def endpoint():
     raw = os.getenv("BB_PROXY_CHECK_URL", "")
     match = _ENDPOINT.fullmatch(raw) if len(raw) <= 2048 else None
     if not match:
@@ -48,7 +49,15 @@ def _endpoint():
     return f"{scheme}://{host}{suffix}{path or '/'}"
 
 
-async def _probe(session, url):
+def available():
+    try:
+        endpoint()
+    except Error:
+        return False
+    return True
+
+
+async def _probe(context, page, url):
     # Supply an inert same-origin document locally. Only a HEAD request can
     # reach the proxy. No response body is rendered or interpreted as script.
     async def restrict(route):
@@ -68,10 +77,10 @@ async def _probe(session, url):
                 return
         await route.abort("blockedbyclient")
 
-    await session.context.route("**/*", restrict)
-    await session.page.goto(url, wait_until="domcontentloaded")
+    await context.route("**/*", restrict)
+    await page.goto(url, wait_until="domcontentloaded")
     # Routing alone does not intercept every hop of a redirect chain.
-    return await session.page.evaluate(
+    return await page.evaluate(
         """async url => (await fetch(url, {
             method: 'HEAD', redirect: 'error', mode: 'same-origin',
             cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer'
@@ -80,8 +89,25 @@ async def _probe(session, url):
     )
 
 
+async def require_network(browser, route, url):
+    """Use the resolved launch route without reading or writing profile data."""
+    try:
+        async with asyncio.timeout(_TIMEOUT):
+            context = await acquire_context(
+                browser.new_context(proxy=route, service_workers="block")
+            )
+            try:
+                ok = await _probe(context, await context.new_page(), url)
+            finally:
+                await protected(context.close())
+    except Exception:
+        raise Error("network_check_failed", 502) from None
+    if not ok:
+        raise Error("network_check_failed", 502)
+
+
 async def check_proxy(driver, proxy: dict) -> dict:
-    url = _endpoint()
+    url = endpoint()
     try:
         config = proxy_config(proxy)
     except (Error, ValueError):
@@ -97,7 +123,7 @@ async def check_proxy(driver, proxy: dict) -> dict:
                 mode="temporary", proxy=config, ignore_urls=True
             ) as session,
         ):
-            ok = await _probe(session, url)
+            ok = await _probe(session.context, session.page, url)
     except Exception as exc:
         if isinstance(exc, Error) and exc.code in {
             "instance_limit",

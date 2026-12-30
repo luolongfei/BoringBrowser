@@ -24,7 +24,7 @@ export type Browsing = Partial<
     | "blockMedia",
     boolean
   >
->;
+> & { imageLimitKiB?: number };
 
 // The driver applies process flags and profile preferences. Contexts created
 // here also need their own permission overrides, headers and media routes.

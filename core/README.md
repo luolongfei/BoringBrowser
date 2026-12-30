@@ -28,3 +28,7 @@ bash core/build.sh --package
 [Partitioned build](../.github/workflows/chromium-parts.yml) warms shared dependencies, then eight disjoint sets. Objects with over 1,024 transitive object dependencies wait for the full build. On the [pinned graph](https://github.com/luolongfei/BoringBrowser/actions/runs/52707197562), replaying this split yields 1,475 shared, 45,474 parallel and 122 deferred objects. The final runner verifies all caches, builds the original `chrome` target and checks the Debian package.
 
 Cache workflows are manual and disable Clang modules. They reserve 1 GB of the [cache allowance](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#usage-limits-and-eviction-policy). Retry failed jobs while inputs are retained. After repartitioning, `seed_run` can reuse a completed main-branch run's common cache if its source, flags, compiler, object list and recorded digest match.
+
+The partitioned build can include `image_limit` at link time. To reproduce it locally, run `git -C "$BB_BUILD_ROOT/src" apply "$PWD/core/experiments/0002-image-response-limit.patch"` after preparation and set `BB_CACHE_BUILD=1` for every stage.
+
+Each candidate includes the Debian package, checksums, matching project source, upstream pins and build arguments. A [separate job](../.github/workflows/chromium-verify.yml) checks the extracted binary, desktop features, resource settings, proxies and memory measurements in a network-isolated container. A build artifact alone does not confirm these checks passed.

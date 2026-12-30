@@ -16,6 +16,7 @@ from ._lifecycle import acquire_context, protected, rollback
 from .browsing import (
     configure_context,
     launch_options,
+    merge_browsing,
     normalize_browsing,
     prepare_browsing,
 )
@@ -34,7 +35,7 @@ from .settings import (
     proxy_config,
     validate_profile,
 )
-from .startup import PRIVATE, clear_history, home_page, store_private
+from .startup import PRIVATE, clear_history, home_page, restore_urls, store_private
 
 _INHERIT = object()
 
@@ -142,6 +143,11 @@ class Session:
             options["viewport"] = dict(zip(("width", "height"), self.size))
         route = await self._route(self.proxy)
         startup = self.profile.get("startup", {})
+        if startup.get("requireNetwork"):
+            from .proxy_check import endpoint, require_network
+
+            # Reject missing configuration before any per-launch cleanup.
+            check_url = endpoint()
         saved = self.driver.store.data["profiles"].get(self.env, {})
         if self.mode != "temporary":
             if cache := startup.get("cache"):
@@ -192,6 +198,13 @@ class Session:
             )
         finally:
             await session.detach()
+        if startup.get("requireNetwork"):
+            await require_network(self.browser, route, check_url)
+        if limit := self.browsing.get("imageLimitKiB"):
+            from .image_limit import enable_image_limit
+
+            close = await enable_image_limit(self.browser, limit)
+            self.stack.push_async_callback(close)
         await configure_context(self.context, self.browsing)
         if startup.get("clearCookies"):
             await self.context.clear_cookies()
@@ -207,7 +220,7 @@ class Session:
         if not ignore_urls:
             urls = self.profile["urls"]
             if startup.get("restoreTabs") and self.mode != "temporary":
-                urls = list(dict.fromkeys([*urls, *saved.get("lastTabs", ())]))[:12]
+                urls = restore_urls(urls, saved.get("lastTabs", ()))
             for i, url in enumerate(urls):
                 page = await self.context.new_page() if i else self.context.pages[0]
                 await page.goto(url, wait_until="commit", timeout=30000)
@@ -217,13 +230,8 @@ class Session:
         self.browser.on("disconnected", lambda *_: self.driver.schedule(self.stop()))
         check(self.browser.is_connected(), "browser_disconnected", 503)
 
-    def _save_tabs(self):
-        from .startup import local_tabs
-
-        if self.browser.is_connected():
-            store_private(
-                self.driver.store, self.env, "lastTabs", local_tabs(self.context.pages)
-            )
+    def _save_tabs(self, snapshot):
+        store_private(self.driver.store, self.env, "lastTabs", snapshot.finish())
 
     def info(self):
         return dict(
@@ -531,14 +539,20 @@ class Driver:
         launch_profile = p
         if start_url is not None:
             check(ignore_urls, "invalid_url_override")
-            launch_profile = validate_profile({**p, "urls": [start_url]})
+            # A one-off navigation must neither restore nor replace saved tabs.
+            launch_profile = validate_profile(
+                {
+                    **p,
+                    "urls": [start_url],
+                    "startup": {**p.get("startup", {}), "restoreTabs": False},
+                }
+            )
             ignore_urls = False
         requested = normalize_preferences(p, preferences)
         if browsing is not None:
-            normalize_browsing(browsing)
             launch_profile = {
                 **launch_profile,
-                "browsing": normalize_browsing({**p.get("browsing", {}), **browsing}),
+                "browsing": merge_browsing(p.get("browsing", {}), browsing),
             }
         deadline = time.monotonic() + wait_ms / 1000
         # The root lock excludes other processes. There is no await between
@@ -601,10 +615,13 @@ class Driver:
                 store_private(self.store, env, "startupCookies", [])
             if (
                 not ignore_urls
-                and p.get("startup", {}).get("restoreTabs")
+                and launch_profile.get("startup", {}).get("restoreTabs")
                 and mode != "temporary"
             ):
-                item.stack.callback(item._save_tabs)
+                from .startup import TabSnapshot
+
+                snapshot = TabSnapshot(item.context, self.schedule)
+                item.stack.callback(item._save_tabs, snapshot)
             return item
         except BaseException as failure:
             await rollback(item.stop(), failure)

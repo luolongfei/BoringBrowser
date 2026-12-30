@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-only
+# Preserve the matching project source and upstream pins with a candidate.
+set -euo pipefail
+root="${BB_BUILD_ROOT:?}"
+out="$root/packages/source"
+mkdir -p "$out"
+cp "$root/src/LICENSE" "$out/LICENSE.chromium"
+cp LICENSE "$out/LICENSE.boringbrowser"
+cp "$root/report/args.gn" core/revisions.env "$out/"
+git archive --format=zip --prefix=BoringBrowser/ -o "$out/BoringBrowser-source.zip" HEAD
+{
+  echo "BoringBrowser $(git rev-parse HEAD)"
+  echo "Chromium $(git -C "$root/src" rev-parse HEAD)"
+  echo "depot_tools $(git -C "$root/depot_tools" rev-parse HEAD)"
+  echo "Build instructions: BoringBrowser/core/README.md"
+  if [[ -f "$root/report/experiment.sha256" ]]; then
+    cp core/experiments/0002-image-response-limit.patch "$out/"
+    (cd "$out" && sha256sum -c "$root/report/experiment.sha256")
+    echo "ImageResponseLimit: included, disabled by default"
+  else
+    echo "ImageResponseLimit: not included"
+  fi
+} > "$out/revisions.txt"
+(cd "$out" && sha256sum ./* > SHA256SUMS)

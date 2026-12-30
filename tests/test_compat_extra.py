@@ -264,7 +264,9 @@ async def test_sparse_batch_preserves_each_profiles_unrelated_settings(api):
     "bad",
     [
         {"abortImage": 1},
-        {"abortImage": True, "abortImageMaxSize": 10},
+        {"abortImage": False, "abortImageMaxSize": 10},
+        {"abortImage": True, "abortImageMaxSize": -1},
+        {"abortImage": True, "abortImageMaxSize": 4.5},
         {"abortImageMaxSize": False},
         {"muteAudio": "false"},
         {"clearCookiesBeforeLaunch": None},
@@ -509,3 +511,27 @@ async def test_alive_probes_follow_scope_and_filter_dead_sessions(api, monkeypat
     monkeypatch.setattr("boringbrowser.compat.os", SimpleNamespace(kill=probe))
     assert await api.dispatch("/browser/pids/alive", {"ids": ids}, SCOPE) == {ids[1]: 2}
     assert calls == [1, 2]
+
+
+async def test_image_threshold_roundtrip_and_sparse_updates(api):
+    item = await api.dispatch(
+        "/browser/add", {"abortImage": True, "abortImageMaxSize": 10}, SCOPE
+    )
+    ref = {"id": item["id"]}
+    assert item["browsing"] == {"blockImages": True, "imageLimitKiB": 10}
+    await api.dispatch("/browser/modify", dict(ref, abortImageMaxSize=32.0), SCOPE)
+    detail = await api.dispatch("/browser/detail", ref, SCOPE)
+    assert detail["abortImage"] and detail["abortImageMaxSize"] == 32
+    await api.dispatch(
+        "/browser/update/partial", {"ids": [item["id"]], "abortImage": False}, SCOPE
+    )
+    detail = await api.dispatch("/browser/detail", ref, SCOPE)
+    assert (
+        not detail["abortImage"]
+        and detail["abortImageMaxSize"] == 0
+        and not detail["browsing"]
+    )
+    detail = await api.dispatch(
+        "/browser/modify", dict(ref, abortImage=True, abortImageMaxSize=0), SCOPE
+    )
+    assert detail["browsing"] == {"blockImages": True}

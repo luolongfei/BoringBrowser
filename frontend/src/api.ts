@@ -12,11 +12,15 @@ export interface WebPreferences {
   colorScheme: "system" | "light" | "dark";
   reducedMotion: "system" | "reduce" | "no-preference";
 }
+export type Browsing = Record<string, boolean | number | undefined> & {
+  imageLimitKiB?: number;
+};
 export interface Startup {
   restoreTabs?: boolean;
   clearHistory?: boolean;
   clearCookies?: boolean;
   showHome?: boolean;
+  requireNetwork?: boolean;
   cache?: "keep" | "resources" | "all";
   waitMs?: number;
 }
@@ -51,7 +55,7 @@ export interface Env extends Partial<WebPreferences> {
   hasAccount?: boolean;
   revision?: string;
   pendingCookieCount?: number;
-  browsing?: Record<string, boolean>;
+  browsing?: Browsing;
   startup?: Startup;
   urls: string[];
   effectivePolicy: Policy;
@@ -62,7 +66,7 @@ export interface Env extends Partial<WebPreferences> {
     mode: Mode;
     policy: Exclude<Policy, "auto">;
     preferences: WebPreferences;
-    browsing?: Record<string, boolean>;
+    browsing?: Browsing;
     state: string;
     size: number[];
     contexts: string[];
@@ -91,6 +95,7 @@ export const messages: Record<string, string> = {
   verification_failed: "管理员密码错误。",
   proxy_check_unavailable: "需先配置自有检测地址 BB_PROXY_CHECK_URL。",
   proxy_check_busy: "请稍后再检测。",
+  network_check_failed: "网络检测未通过，已停止启动。",
   proxy_check_failed: "代理检测失败，请核对地址与认证信息。",
   invalid_account: "请检查平台账号信息。",
   invalid_startup: "请检查启动与清理设置。",

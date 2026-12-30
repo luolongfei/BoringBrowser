@@ -3,7 +3,6 @@
 import asyncio
 import hmac
 import json
-import os
 import platform
 import re
 import secrets
@@ -15,6 +14,7 @@ from . import proxy_library
 from .compat import (
     LOG_FIELDS,
     bit_options,
+    check_agent_proxy,
     group_page,
     group_view,
     is_alive,
@@ -145,6 +145,8 @@ class API:
         if path in ("/health", "/v1/health"):
             return {"ok": True}
         if path == "/v1/editor":
+            from .proxy_check import available
+
             check(admin, "forbidden", 403)
             return {
                 "system": platform.system(),
@@ -153,7 +155,7 @@ class API:
                 "proxies": [
                     proxy_library.record_view(record) for record in proxies.values()
                 ],
-                "canCheckProxy": bool(os.getenv("BB_PROXY_CHECK_URL")),
+                "canCheckProxy": available(),
             }
         if path in ("/v1/proxies/create", "/v1/proxies/delete"):
             check(admin, "forbidden", 403)
@@ -167,17 +169,24 @@ class API:
                 del updated[record["id"]]
             save_maps(drv.store, proxyLibrary=updated)
             return proxy_library.record_view(record)
-        if path == "/v1/proxy/check":
+        if path in ("/v1/proxy/check", "/checkagent"):
             from .proxy_check import check_proxy
             from .settings import proxy_config
 
-            check(admin, "forbidden", 403)
-            d = proxy_library.resolve(d, proxies, admin)
-            check(d.keys() in ({"id"}, {"id", "revision"}, {"proxy"}), "invalid_proxy")
-            saved = None
-            if "id" in d:
-                saved = snapshot(d["id"]) if "revision" in d else get(d["id"])
-            proxy = proxy_config(saved["proxy"] if saved else d["proxy"])
+            if path == "/checkagent":
+                # No resolution of stored proxy or profile credentials.
+                check(scope == "*", "forbidden", 403)
+                proxy = proxy_config(check_agent_proxy(d))
+            else:
+                check(admin, "forbidden", 403)
+                d = proxy_library.resolve(d, proxies, admin)
+                check(
+                    d.keys() in ({"id"}, {"id", "revision"}, {"proxy"}), "invalid_proxy"
+                )
+                saved = None
+                if "id" in d:
+                    saved = snapshot(d["id"]) if "revision" in d else get(d["id"])
+                proxy = proxy_config(saved["proxy"] if saved else d["proxy"])
             check(proxy, "invalid_proxy")
             now = asyncio.get_running_loop().time()
             check(

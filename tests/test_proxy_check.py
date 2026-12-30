@@ -300,3 +300,152 @@ async def test_single_deadline_and_capacity_errors(monkeypatch):
         await check_proxy(driver, PROXY)
     assert caught.value.status == 502
     assert caught.value.__suppress_context__
+
+
+async def test_startup_probe_uses_effective_route_before_cookie_import(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("BB_PROXY_CHECK_URL", URL)
+    good_hits, bad_hits = [], []
+    async with (
+        Driver(tmp_path, max_instances=1) as driver,
+        synthetic_proxy(204, good_hits) as good,
+        synthetic_proxy(503, bad_hits) as bad,
+    ):
+        ident = driver.configure(
+            urls=["http://start.test/never"],
+            proxy=bad,
+            startup={"requireNetwork": True, "clearCookies": True},
+            startupCookies=[{"cookie": "stage=retry", "hostname": "health.test"}],
+        )
+        before = driver.store.file.read_bytes()
+        with pytest.raises(Error, match="^network_check_failed$"):
+            await driver.launch(ident)
+        assert not driver.running and driver.store.file.read_bytes() == before
+        assert bad_hits and all(hit[:2] == ("HEAD", URL) for hit in bad_hits)
+        async with await driver.launch(ident, proxy=good, ignore_urls=True) as session:
+            assert session.browser.contexts == [session.context]
+            assert len(session.context.pages) == 1
+            cookies = await session.context.cookies(URL)
+            assert [(c["name"], c["value"]) for c in cookies] == [("stage", "retry")]
+        assert good_hits and all(hit[:2] == ("HEAD", URL) for hit in good_hits)
+        assert driver.store.data["profiles"][ident]["proxy"] == bad
+        assert not driver.store.data["profiles"][ident]["startupCookies"]
+
+
+async def test_missing_network_target_is_inert_by_default(tmp_path, monkeypatch):
+    monkeypatch.delenv("BB_PROXY_CHECK_URL", raising=False)
+    async with Driver(tmp_path) as driver:
+        api = API(driver, None)
+        assert not (await api.dispatch("/v1/editor", {}, "*", True))["canCheckProxy"]
+        ident = driver.configure()
+        async with await driver.launch(ident) as session:
+            assert session.page.url == "about:blank"
+        p = tmp_path / "profiles" / ident / "Default" / "History"
+        p.write_bytes(b"synthetic")
+        driver.configure(ident, startup={"requireNetwork": True, "clearHistory": True})
+        with pytest.raises(Error, match="^proxy_check_unavailable$"):
+            await driver.launch(ident)
+        assert not driver.running and p.read_bytes() == b"synthetic"
+        with pytest.raises(Error, match="^invalid_startup$"):
+            driver.configure(ident, startup={"requireNetwork": 1})
+
+
+async def test_checkagent_requires_owner_and_explicit_proxy(tmp_path, monkeypatch):
+    monkeypatch.setenv("BB_PROXY_CHECK_URL", URL)
+    hits = []
+    async with Driver(tmp_path) as driver, synthetic_proxy(200, hits) as good:
+        api = API(driver, None)
+        body = {
+            "proxyType": "http",
+            "host": "127.0.0.1",
+            "port": int(good["server"].rsplit(":", 1)[1]),
+            "proxyUserName": good["username"],
+            "proxyPassword": good["password"],
+            "ipCheckService": "test",
+        }
+        with pytest.raises(Error, match="^forbidden$"):
+            await api.dispatch("/checkagent", body, ["default"])
+        for payload in (
+            {},
+            {"proxyType": "noproxy"},
+            {**body, "url": "http://other.test/"},
+            {**body, "id": "default"},
+            {**body, "proxyId": "private"},
+        ):
+            with pytest.raises(Error, match="^invalid_proxy$"):
+                await api.dispatch("/checkagent", payload, "*")
+        assert not hits
+        result, status = await handle(api, "/checkagent", body, "*", False)
+        assert status == 200 and result["success"] and result["data"]["ok"]
+        assert set(result["data"]) == {"ok", "elapsedMs"}
+        assert hits and all(hit[:2] == ("HEAD", URL) for hit in hits)
+        assert not driver.running and not driver.store.data["profiles"]
+        with pytest.raises(Error, match="^proxy_check_busy$"):
+            await api.dispatch("/v1/proxy/check", {"proxy": good}, "*", True)
+
+
+async def test_compat_launch_network_settings_roundtrip(tmp_path):
+    async with Driver(tmp_path) as driver:
+        api = API(driver, None)
+        row = await api.dispatch("/browser/add", {"stopWhileNetError": True}, "*")
+        assert row["stopWhileNetError"] and row["startup"] == {"requireNetwork": True}
+        data = {"id": row["id"]}
+        await api.dispatch("/browser/modify", {**data, "workbench": "localserver"}, "*")
+        assert (await api.dispatch("/browser/detail", data, "*"))["stopWhileNetError"]
+        await api.dispatch("/browser/modify", {**data, "stopWhileNetError": False}, "*")
+        updated = await api.dispatch("/browser/detail", data, "*")
+        assert not updated["stopWhileNetError"] and updated["startup"] == {
+            "showHome": True
+        }
+        with pytest.raises(Error):
+            await api.dispatch(
+                "/browser/modify", {**data, "stopWhileNetError": "false"}, "*"
+            )
+
+
+@pytest.mark.parametrize("status", [200, 307, 503])
+async def test_direct_check_before_navigation_isolated(tmp_path, monkeypatch, status):
+    # Substitute only the endpoint after its validation. Loopback addresses are
+    # inappropriate for a real deployment because they bypass Chromium proxies.
+    seen = []
+
+    async def route(req):
+        seen.append((req.method, req.path, dict(req.cookies)))
+        if req.path == "/check":
+            return web.Response(
+                status=status,
+                headers={
+                    "Location": "/redirect",
+                    "Set-Cookie": "probe=private; Path=/",
+                },
+            )
+        return web.Response(text="<h1>ok</h1>", content_type="text/html")
+
+    app = web.Application()
+    app.router.add_route("*", "/{item}", route)
+    async with (
+        TestServer(app, host="127.0.0.1") as site,
+        Driver(tmp_path, max_instances=1) as driver,
+    ):
+        monkeypatch.setattr(
+            proxy_check, "endpoint", lambda: str(site.make_url("/check"))
+        )
+        ident = driver.configure(
+            mode="temporary",
+            startup={"requireNetwork": True},
+            urls=[str(site.make_url("/start"))],
+            startupCookies=[{"cookie": "stage=example", "hostname": "127.0.0.1"}],
+        )
+        if status == 200:
+            async with await driver.launch(ident) as session:
+                assert session.browser.contexts == [session.context]
+                assert seen[:2] == [
+                    ("HEAD", "/check", {}),
+                    ("GET", "/start", {"stage": "example"}),
+                ]
+        else:
+            with pytest.raises(Error, match="^network_check_failed$"):
+                await driver.launch(ident)
+            assert seen == [("HEAD", "/check", {})]
+        assert not driver.running and not list(tmp_path.glob("bb-*"))

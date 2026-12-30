@@ -58,7 +58,17 @@ async function checkBrowsing(session) {
         .end(
           '<link rel="icon" href="data:,"><audio src="/media" preload="auto"></audio>',
         );
-    else res.writeHead(404).end();
+    else if (req.url === "/small" || req.url === "/large") {
+      const svg =
+        '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>';
+      const body = svg.padEnd(req.url === "/small" ? 1023 : 1024);
+      res
+        .writeHead(200, {
+          "Content-Type": "image/svg+xml",
+          "Content-Length": String(body.length),
+        })
+        .end(body);
+    } else res.writeHead(404).end();
   });
   await new Promise((resolve) => site.listen(0, "127.0.0.1", resolve));
   try {
@@ -69,6 +79,27 @@ async function checkBrowsing(session) {
       await page.goto("http://127.0.0.1:" + site.address().port + "/");
       await page.waitForFunction(() => !!document.querySelector("audio").error);
       assert.deepEqual(received, [["/", "1"]]);
+      const loaded = await page.evaluate(() =>
+        Promise.all(
+          ["/small", "/large"].map(
+            (src) =>
+              new Promise((resolve) => {
+                const el = new Image();
+                const timer = setTimeout(() => resolve("timeout"), 8000);
+                el.onload = () => {
+                  clearTimeout(timer);
+                  resolve(el.naturalWidth);
+                };
+                el.onerror = () => {
+                  clearTimeout(timer);
+                  resolve(0);
+                };
+                el.src = src;
+              }),
+          ),
+        ),
+      );
+      assert.deepEqual(loaded, [1, 0]);
       const [location, read, write] = await page.evaluate(() =>
         Promise.all(
           ["geolocation", "clipboard-read", "clipboard-write"].map(
@@ -98,6 +129,8 @@ const client = Client.local({
 try {
   const browsing = {
     blockLocation: true,
+    blockImages: true,
+    imageLimitKiB: 1,
     blockMedia: true,
     blockClipboardRead: true,
     limitAutoplay: true,

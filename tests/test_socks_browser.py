@@ -200,3 +200,16 @@ async def test_socks_browser_contexts(tmp_path, remote):
         await visit(session.page, "/three", "instance")
         assert "/one" in a and "/three" in a and "/two" not in a
         assert "/two" in b and "denied" in b and "/blocked" not in a + b
+
+
+async def test_launch_check_reuses_socks_adapter(tmp_path, monkeypatch):
+    monkeypatch.setenv("BB_PROXY_CHECK_URL", "http://probe.test/check")
+    async with (
+        socks_peer("launch-check", check_only=True) as (config, hits),
+        Driver(tmp_path, max_instances=1) as driver,
+    ):
+        ident = driver.configure(proxy=config, startup={"requireNetwork": True})
+        async with await driver.launch(ident) as session:
+            assert session.browser.contexts == [session.context]
+            assert hits == ["HEAD /check"]
+        assert not driver.running

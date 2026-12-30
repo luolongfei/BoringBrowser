@@ -34,7 +34,9 @@ function preferences(config: Partial<WebPreferences>) {
 }
 function browsing(options: Env["browsing"]) {
   const labels: Record<string, string> = {
-    blockImages: t("禁止加载图片"),
+    blockImages: options?.imageLimitKiB
+      ? t("拦截 ≥ {n} KiB 的图片", { n: options.imageLimitKiB })
+      : t("禁止加载图片"),
     blockMedia: t("禁止音视频请求"),
     muteAudio: t("静音"),
     blockTranslation: t("禁止翻译提示"),
@@ -62,6 +64,7 @@ const startup = computed(() => {
   const temporary = props.env.mode === "temporary";
   return [
     settings?.showHome && t("显示本地工作台"),
+    settings?.requireNetwork && t("网络不通时停止启动"),
     !temporary && settings?.restoreTabs && t("恢复上次标签页"),
     !temporary && settings?.clearHistory && t("清除浏览历史"),
     settings?.clearCookies && t("清除 Cookie"),

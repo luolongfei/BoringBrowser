@@ -57,17 +57,18 @@ Cookie 接口仅接受 `/v1/instances` 列出的 `context`。CDP 创建的上下
 - 新建或编辑时直接传 `locale`、`timezoneId`、`colorScheme`、`reducedMotion`。启动和新上下文用 `preferences` 覆盖选定字段。
 - `wait_ms` 默认继承 `startup.waitMs`，未设置时为 0。取值 0 至 3600000 毫秒。显式 0 立即返回占用状态。
 - `platform` 为平台名称，`tags` 为标签 ID 数组。平台账号仅管理员可用。
-- `startup` 支持 `waitMs`、`showHome`、`restoreTabs`、`clearCookies`、`clearHistory`、`cache`（`keep`、`resources`、`all`）。恢复标签与清除历史互斥。
+- `startup` 支持 `waitMs`、`showHome`、`requireNetwork`、`restoreTabs`、`clearCookies`、`clearHistory`、`cache`（`keep`、`resources`、`all`）。恢复标签与清除历史互斥。
+- `requireNetwork` 使用本次连接检测 [BB_PROXY_CHECK_URL](deployment.md)。配置无效返回 `proxy_check_unavailable`。检测未通过返回 `network_check_failed`，待导入 Cookie 保留。
 - `startupCookies` 接受 Cookie 对象数组，成功启动后清空。详情仅返回 `pendingCookieCount`。
-- `browsing` 为布尔开关。保存时整组替换，启动时逐项覆盖。详见[编辑器](editor.md)。
+- `browsing` 的开关为布尔值，图片阈值为整数。保存时整组替换，启动时逐项覆盖。详见[编辑器](editor.md)。
 
 | 浏览设置 | 键 |
 | --- | --- |
-| 加载与声音 | `blockImages`、`blockMedia`、`limitAutoplay`、`muteAudio` |
+| 加载与声音 | `blockImages`、`imageLimitKiB`、`blockMedia`、`limitAutoplay`、`muteAudio` |
 | 权限与隐私 | `blockNotifications`、`blockClipboard`、`blockClipboardRead`、`blockCamera`、`blockLocation`、`blockMicrophone`、`doNotTrack` |
 | 浏览器 | `disableGpu`、`memorySaver`、`blockTranslation`、`blockPasswordPrompt` |
 
-`limitAutoplay` 限制有声自动播放。`blockMedia` 拦截音视频请求。`blockClipboardRead` 禁止读取，`blockClipboard` 禁止读写。
+`blockImages=true` 时，`imageLimitKiB` 默认为 0，禁止加载所有图片。设为正整数时，按响应声明大小拦截。`limitAutoplay` 限制有声自动播放。`blockMedia` 拦截音视频请求。`blockClipboardRead` 禁止读取，`blockClipboard` 禁止读写。
 
 ```python
 prefs = {"locale": "zh-CN", "timezoneId": "Asia/Shanghai", "colorScheme": "dark"}

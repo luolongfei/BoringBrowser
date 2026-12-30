@@ -1,5 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-only
 export const profileText: Record<string, string[]> = {
+  网络不通时停止启动: [
+    "Stop launch if the network check fails",
+    "網路不通時停止啟動",
+    "網絡不通時停止啟動",
+    "接続テスト失敗時に起動を中止",
+    "네트워크 확인 실패 시 시작 중지",
+  ],
+  "使用本次连接检测自有地址，最长等待 12 秒。": [
+    "Check your endpoint over the launch connection. Wait up to 12 seconds.",
+    "透過本次連線檢查自有網址，最多等候 12 秒。",
+    "使用本次連線檢查自有網址，最多等候 12 秒。",
+    "起動時の接続で指定の URL を確認します。最大 12 秒待ちます。",
+    "시작할 때 사용할 연결로 지정한 주소를 확인합니다. 최대 12초 동안 기다립니다.",
+  ],
+  "网络检测未通过，已停止启动。": [
+    "Network check failed. Launch stopped.",
+    "網路檢查失敗，已停止啟動。",
+    "網絡檢查失敗，已停止啟動。",
+    "接続テストに失敗したため、起動を中止しました。",
+    "네트워크 확인에 실패하여 시작을 중지했습니다.",
+  ],
   保存后移除账号: [
     "Account will be removed on save",
     "儲存後移除帳號",

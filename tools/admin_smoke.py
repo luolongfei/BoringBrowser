@@ -209,6 +209,7 @@ def exercise(page, api, password):
     }
     browsing = {
         "blockImages": True,
+        "imageLimitKiB": 32,
         "blockCamera": True,
         "blockClipboardRead": True,
         "limitAutoplay": True,
@@ -320,6 +321,25 @@ def exercise(page, api, password):
         dialog.locator(".setting").filter(has_text="禁止加载图片").get_by_role(
             "switch"
         ).click()
+        limit = dialog.locator("#image-limit")
+        expect(limit).to_have_value("0")
+        for value in ("", "-1", "1.5", "2 3", "2097152"):
+            limit.fill(value)
+            limit.press("Tab")
+            expect(limit).to_have_value(value)
+            expect(limit).to_have_attribute("aria-invalid", "true")
+        dialog.get_by_role("button", name="基础设置").click()
+        page.keyboard.press("Control+Shift+M")
+        expect(limit).to_have_count(0)
+        page.keyboard.press("Control+Shift+M")
+        dialog.get_by_role("button", name="保存环境").click()
+        expect(limit).to_be_focused()
+        expect(limit).to_have_value("2097152")
+        expect(dialog.get_by_role("alert")).to_contain_text("拦截阈值")
+        limit.fill("３２ KiB")
+        limit.press("Tab")
+        expect(limit).to_have_attribute("aria-invalid", "false")
+        expect(limit).to_have_value("32")
         more = dialog.locator(".common-fields details.more > summary")
         more.click()
         autoplay = (
@@ -343,6 +363,7 @@ def exercise(page, api, password):
         require(profile["pendingCookieCount"] == 1)
         require(profile["browsing"] == browsing)
         row.get_by_title("编辑环境").click()
+        expect(limit).to_have_value("32")
         expect(dialog).to_contain_text("已加密保存平台账号")
         expect(dialog).to_contain_text("待导入 1 条 Cookie")
         dialog.get_by_role("button", name="查看账号").click()

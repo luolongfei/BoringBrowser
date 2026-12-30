@@ -82,7 +82,7 @@ async def test_actual_window_and_extension(tmp_path):
         "document.querySelector('h1').textContent = 'Extension loaded'"
     )
     async with pages(asyncio.Event()) as site, Driver(tmp_path / "user") as driver:
-        assert Path(driver.pw.chromium.executable_path).is_file()
+        assert Path(driver.executable or driver.pw.chromium.executable_path).is_file()
         async with await driver.launch(headed=True, extensions=[sample]) as task:
             page = task.page
             assert page.viewport_size is None

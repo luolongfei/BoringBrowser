@@ -12,6 +12,7 @@ from boringbrowser import Driver, Error, settings
 from boringbrowser.browsing import (
     configure_context,
     launch_options,
+    merge_browsing,
     normalize_browsing,
     prepare_browsing,
 )
@@ -263,3 +264,26 @@ async def test_clipboard_read_can_be_denied_without_denying_writes(tmp_path):
                 grants = await permissions(page)
                 assert grants["clipboard-read"] == "denied"
                 assert grants["clipboard-write"] != "denied"
+
+
+@pytest.mark.parametrize("limit", [-1, 1.5, "12", True, None, 2**21, [], {}])
+def test_invalid_image_threshold(limit):
+    with pytest.raises(Error, match="invalid_browsing"):
+        normalize_browsing({"blockImages": True, "imageLimitKiB": limit})
+
+
+def test_image_threshold_only_replaces_global_image_flag_when_enabled():
+    limited = {"blockImages": True, "imageLimitKiB": 42}
+    assert normalize_browsing(limited) == limited
+    assert launch_options(limited) == {}
+    assert merge_browsing(limited, {"imageLimitKiB": 7}) == {
+        **limited,
+        "imageLimitKiB": 7,
+    }
+    assert merge_browsing(limited, {"blockImages": False}) == {}
+    assert launch_options(merge_browsing(limited, {"imageLimitKiB": 0})) == {
+        "args": ["--blink-settings=imagesEnabled=false"]
+    }
+    assert limited == {"blockImages": True, "imageLimitKiB": 42}
+    with pytest.raises(Error, match="invalid_browsing"):
+        normalize_browsing({"imageLimitKiB": 1})

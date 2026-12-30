@@ -57,17 +57,18 @@ Pass `id` and `instanceId` for running tasks. The latter protects against stale 
 - Set `locale`, `timezoneId`, `colorScheme` and `reducedMotion` directly on a profile. Use `preferences` for per-launch or per-context overrides.
 - `wait_ms` inherits `startup.waitMs` or defaults to zero. Pass 0–3,600,000 milliseconds. Explicit zero fails immediately if busy.
 - Set `platform` to a label and `tags` to an array of tag IDs. Account data requires the admin console.
-- `startup` accepts `waitMs`, `showHome`, `restoreTabs`, `clearCookies`, `clearHistory`, and `cache` (`keep`, `resources`, `all`). Tab restoration and history clearing are mutually exclusive.
+- `startup` accepts `waitMs`, `showHome`, `requireNetwork`, `restoreTabs`, `clearCookies`, `clearHistory`, and `cache` (`keep`, `resources`, `all`). Tab restoration and history clearing are mutually exclusive.
+- `requireNetwork` checks [BB_PROXY_CHECK_URL](deployment.en.md) over the launch route. An invalid endpoint returns `proxy_check_unavailable`. A failed probe returns `network_check_failed` and keeps staged cookies.
 - Set `startupCookies` to a cookie array consumed on successful launch. Reads return only `pendingCookieCount`.
-- `browsing` holds boolean settings. Profile edits replace the object. Launch options override individual keys. See the [editor](editor.en.md).
+- `browsing` holds boolean settings and an integer image threshold. Profile edits replace the object. Launch options override individual keys. See the [editor](editor.en.md).
 
 | Scope | Keys |
 | --- | --- |
-| Loading and audio | `blockImages`, `blockMedia`, `limitAutoplay`, `muteAudio` |
+| Loading and audio | `blockImages`, `imageLimitKiB`, `blockMedia`, `limitAutoplay`, `muteAudio` |
 | Permissions and privacy | `blockNotifications`, `blockClipboard`, `blockClipboardRead`, `blockCamera`, `blockLocation`, `blockMicrophone`, `doNotTrack` |
 | Browser | `disableGpu`, `memorySaver`, `blockTranslation`, `blockPasswordPrompt` |
 
-`limitAutoplay` restricts autoplay with sound. `blockMedia` blocks media requests. `blockClipboardRead` denies reads. `blockClipboard` denies reads and writes.
+`blockImages=true` blocks all images. Set `imageLimitKiB` above zero to block only declared sizes at or above this threshold. `limitAutoplay` restricts autoplay with sound. `blockMedia` blocks media requests. `blockClipboardRead` denies reads. `blockClipboard` denies reads and writes.
 
 ```python
 prefs = {"locale": "en-GB", "timezoneId": "Europe/London", "colorScheme": "dark"}

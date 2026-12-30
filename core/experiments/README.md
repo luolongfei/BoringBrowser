@@ -6,9 +6,10 @@
 BB_EXPERIMENT=image-limit bash core/build.sh --probe
 python core/experiments/smoke_image_limit.py
 python core/experiments/smoke_image_limit.py --patched /path/to/patched/chrome
+python -m core.experiments.measure_images --patched /path/to/patched/chrome --rounds 6
 ```
 
-首条命令仅编译对象并回退。后两条分别验证原版和带补丁的浏览器，使用本地 SVG，无外部请求。候选代码不参与默认编译。
+首条命令仅编译对象并回退。其余命令用回环 SVG 验证。`measure_images` 轮换默认、CDP 和原生拦截，统计加载耗时与服务器正文写入量。写入量不等于客户端接收量。`--executable` 可对照原版与 CDP。
 
 # 0001 · 页面预测加载
 
