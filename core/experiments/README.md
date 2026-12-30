@@ -1,3 +1,15 @@
+# 0002 · 图片响应大小
+
+[补丁](0002-image-response-limit.patch)默认关闭。开启时，在 Blink 解码前按 HTTP(S) 响应头拦截图片。`max_bytes` 为正整数。声明长度小于阈值、缺少有效长度或使用分块传输时放行。
+
+```sh
+BB_EXPERIMENT=image-limit bash core/build.sh --probe
+python core/experiments/smoke_image_limit.py
+python core/experiments/smoke_image_limit.py --patched /path/to/patched/chrome
+```
+
+首条命令仅编译对象并回退。后两条分别验证原版和带补丁的浏览器，使用本地 SVG，无外部请求。候选代码不参与默认编译。
+
 # 0001 · 页面预测加载
 
 [补丁](0001-default-no-preloading.patch)仅改变[注册默认值](https://chromium.googlesource.com/chromium/src/+/320e043c27115e490236803d38a3bac84239eff5/chrome/browser/preloading/preloading_prefs.cc)，保留显式偏好和管理策略。**暂不启用**，点击预测目标时等待更久。

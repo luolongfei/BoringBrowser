@@ -12,6 +12,12 @@ on:
         required: true
         type: boolean
         default: false
+      experiment:
+        description: "Which C++ change to test when probe is enabled"
+        type: choice
+        required: true
+        options: [preloading, image-limit]
+        default: preloading
       probe:
         description: "Compile the candidate C++ change and verify rollback"
         required: true
@@ -50,6 +56,7 @@ jobs:
       - name: Compile the experimental object and verify rollback
         if: inputs.probe
         env:
+          BB_EXPERIMENT: ${{ inputs.experiment }}
           BB_BUILD_ROOT: ${{ runner.temp }}/chromium
         run: |
           set -eo pipefail

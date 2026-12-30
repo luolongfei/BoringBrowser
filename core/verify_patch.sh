@@ -3,10 +3,22 @@
 # Called from a freshly configured Chromium src checkout.
 set -euo pipefail
 root="$(cd "$(dirname "$0")" && pwd)"
-patch="$root/experiments/0001-default-no-preloading.patch"
-target=chrome/browser/preloading/preloading_prefs.cc
+case "${BB_EXPERIMENT:-preloading}" in
+  preloading)
+    patch="$root/experiments/0001-default-no-preloading.patch"
+    target=chrome/browser/preloading/preloading_prefs.cc
+    ;;
+  image-limit)
+    patch="$root/experiments/0002-image-response-limit.patch"
+    target=third_party/blink/renderer/platform/loader/fetch/resource_loader.cc
+    ;;
+  *) echo 'Unknown C++ experiment' >&2; exit 2 ;;
+esac
+object="$(basename "$target" .cc).o"
 results="${BB_REPORT_DIR:-$PWD/../report}"
 mkdir -p "$results"
+sha256sum "$patch" | cut -d ' ' -f1 > "$results/experiment-patch.sha256"
+echo "$target" > "$results/experiment-target.txt"
 git diff --exit-code HEAD -- "$target"
 git apply --check "$patch"
 
@@ -15,11 +27,12 @@ snapshot() {
   local -a objects
   echo "### $phase"
   autoninja -C out/BB -j "${BB_JOBS:-3}" "../../$target^"
-  mapfile -t objects < <(find out/BB/obj -type f -name 'preloading_prefs.o' | LC_ALL=C sort)
-  (( ${#objects[@]} > 0 )) || { echo "No preloading_prefs object"; exit 1; }
-  for object in "${objects[@]}"; do
-    test -s "$object"
-    readelf -h "$object" > /dev/null
+  mapfile -t objects < <(find out/BB/obj -type f -name "$object" | LC_ALL=C sort)
+  (( ${#objects[@]} > 0 )) || { echo "No $object"; exit 1; }
+  local output
+  for output in "${objects[@]}"; do
+    test -s "$output"
+    readelf -h "$output" > /dev/null
   done
   sha256sum "${objects[@]}" | tee "$results/$phase.sha256"
 }
