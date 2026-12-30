@@ -20,6 +20,12 @@ jobs:
       - name: Measure Linux x64 runner
         run: |
           bash core/build.sh --check | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Reclaim unused SDKs on the disposable GitHub runner
+        if: inputs.compile && runner.environment == 'github-hosted'
+        run: |
+          test "$GITHUB_ACTIONS" = true
+          sudo rm -rf -- /usr/local/lib/android/sdk /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h . | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Build from pinned source
         if: inputs.compile
         env:
