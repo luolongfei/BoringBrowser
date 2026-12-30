@@ -6,6 +6,7 @@ import os
 import secrets
 import sys
 from contextlib import contextmanager
+from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -1336,6 +1337,11 @@ def main():
                 locale="zh-CN", viewport={"width": 1280, "height": 850}
             )
             exercise(page, api, password)
+            if "--review" in sys.argv[1:]:
+                page.context.close()
+                from console_review import exercise_review
+
+                exercise_review(browser, ADMIN, Path("/tmp/console-review"))
         finally:
             browser.close()
             api.dispose()

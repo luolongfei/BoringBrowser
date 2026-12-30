@@ -1,0 +1,235 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Review the shipped console with fixed local responses and no login."""
+
+import re
+
+from playwright.sync_api import expect
+
+
+def _snapshot():
+    groups = [
+        {"id": "default", "groupName": "未分组"},
+        {"id": "automation", "groupName": "自动化测试"},
+        {"id": "daily", "groupName": "日常浏览"},
+        {"id": "acceptance", "groupName": "应用验收"},
+    ]
+    names = [
+        "下载与导出",
+        "扩展验证",
+        "文档查阅",
+        "首页巡检",
+        "会员中心",
+        "结算流程",
+        *(f"回归样例 {i:02}" for i in range(1, 45)),
+        "订单回归",
+        "打印预览",
+        "界面缩放",
+        "表单校验",
+        "搜索结果",
+        "收藏夹整理",
+    ]
+    sizes = {2: [1440, 900], 3: [1366, 768], 4: [1280, 800], 5: [1536, 864]}
+    modes = {1: "temporary", 4: "temporary", 6: "resident"}
+    proxies = {2: "http://proxy.test:8080", 3: "socks5://relay.test:1080"}
+    rows = []
+    for seq, name in enumerate(names, 1):
+        group = groups[{1: 1, 3: 2, 4: 1, 6: 1}.get(seq, 3)]
+        mode = modes.get(seq, "persistent")
+        rows.append(
+            {
+                "id": f"demo-{seq:06d}",
+                "seq": seq,
+                "name": name,
+                "revision": f"row-{seq}",
+                "groupId": group["id"],
+                "groupName": group["groupName"],
+                "mode": mode,
+                "policy": "auto",
+                "effectivePolicy": "random" if mode == "temporary" else "fixed",
+                "size": sizes.get(seq, [1280, 720]),
+                "locale": "zh-CN",
+                "timezoneId": "Asia/Shanghai",
+                "colorScheme": "dark",
+                "reducedMotion": "reduce",
+                "urls": [],
+                "remark": "",
+                "proxy": {"server": proxies[seq], "authenticated": False}
+                if seq in proxies
+                else None,
+                "instance": None,
+            }
+        )
+    rows[5]["instance"] = {
+        "id": rows[5]["id"],
+        "instanceId": "demo-resident",
+        "mode": "resident",
+        "state": "running",
+        "policy": "fixed",
+        "size": [1280, 720],
+        "proxyServer": None,
+    }
+    return {
+        "revision": "demo-view",
+        "profilesRevision": "demo-profiles",
+        "catalogRevision": "demo-groups",
+        "groups": groups,
+        "environments": rows,
+    }
+
+
+def exercise_review(browser, admin, shots):
+    """Capture three views in a new context. No credentials or API client."""
+    stage = "isolated context"
+    problems = []
+    frames = {}
+    desktop = {"width": 1280, "height": 900}
+    data = _snapshot()
+    titles = [row["name"] for row in data["environments"]]
+    static = re.compile(re.escape(admin) + r"/assets/[\w.-]+\.(?:js|css|svg|woff2|txt)")
+
+    def intercept(route):
+        request = route.request
+        url = request.url
+        if request.method == "GET" and (url == admin + "/" or static.fullmatch(url)):
+            # Never follow a redirect out of the static allowlist.
+            response = route.fetch(
+                headers={"Accept-Encoding": "identity"}, max_redirects=0, timeout=15000
+            )
+            if response.status == 200 and "set-cookie" not in response.headers:
+                return route.fulfill(response=response)
+        elif request.method == "POST":
+            if url == admin + "/api/v1/console/sync":
+                same = request.post_data_json.get("revision") == data["revision"]
+                body = {"revision": data["revision"]} if same else data
+                return route.fulfill(json={"success": True, "data": body})
+            if url == admin + "/api/v1/health":
+                return route.fulfill(json={"success": True, "data": {"ok": True}})
+        problems.append("blocked request")
+        route.abort()
+
+    def capture(name):
+        page.mouse.move(2, 2)
+        page.evaluate("document.fonts.ready.then(() => true)")
+        page.wait_for_function("""() => !document.getAnimations().some(a =>
+            a.playState === 'running' && Number.isFinite(a.effect?.getComputedTiming().endTime))""")
+        expect(page.locator("input[type=password]")).to_have_count(0)
+        if problems or context.cookies() or len(context.pages) != 1:
+            raise RuntimeError
+        frames[name] = page.screenshot(animations="disabled", caret="hide")
+
+    def button(name):
+        return page.get_by_role("button", name=name, exact=True)
+
+    def box(name):
+        return rows.filter(has=button(name)).locator("input[type=checkbox]")
+
+    def block_socket(socket):
+        problems.append("blocked socket")
+        socket.close()
+
+    try:
+        with browser.new_context(
+            locale="zh-CN",
+            viewport=desktop,
+            service_workers="block",
+            accept_downloads=False,
+            reduced_motion="reduce",
+            color_scheme="light",
+        ) as context:
+            page = context.new_page()
+            page.set_default_timeout(15000)
+            page.route("**/*", intercept)
+            page.route_web_socket("**/*", block_socket)
+            page.on("pageerror", lambda _: problems.append("page error"))
+            stage = "synthetic first page"
+            page.goto(admin + "/", wait_until="domcontentloaded")
+            rows = page.locator(".profiles tbody tr")
+            names = rows.locator(".profile-link")
+            pager = page.locator(".pagination [aria-live]")
+            count = page.locator(".organize-bar [role=status]")
+            expect(names).to_have_text(titles[:50], timeout=15000)
+            expect(pager).to_have_text("1 / 2")
+            expect(box("结算流程")).to_be_disabled()
+            for name in ("文档查阅", "首页巡检"):
+                expect(box(name)).to_be_enabled()
+                box(name).press("Space")
+                expect(box(name)).to_be_checked()
+
+            stage = "cross-page selection"
+            button("下一页").click()
+            expect(names).to_have_text(titles[50:])
+            expect(pager).to_have_text("2 / 2")
+            expect(count).to_contain_text("其他页已选 2")
+            box("订单回归").press("Space")
+            expect(count).to_contain_text("已选 3 / 100")
+            review = button("只看已选")
+            review.press("Enter")
+            expect(review).to_have_attribute("aria-pressed", "true")
+            expect(names).to_have_text(["文档查阅", "首页巡检", "订单回归"])
+            expect(rows.locator("input:checked")).to_have_count(3)
+            expect(pager).to_have_count(0)
+            capture("selection.png")
+
+            stage = "compact selection"
+            for width in (320, 390):
+                page.set_viewport_size({"width": width, "height": 844})
+                expect(review).to_be_in_viewport()
+                expect(button("取消选择")).to_be_in_viewport()
+                page.wait_for_function("""() => ['html','.co-content','.organize-bar','.profiles']
+                    .every(s => { const el = document.querySelector(s);
+                    return el && el.scrollWidth <= el.clientWidth + 1; })""")
+            capture("selection-mobile.png")
+
+            stage = "deselect and restore page"
+            box("文档查阅").press("Space")
+            expect(names).to_have_text(["首页巡检", "订单回归"])
+            expect(box("首页巡检")).to_be_focused()
+            review.press("Space")
+            expect(review).to_have_attribute("aria-pressed", "false")
+            expect(names).to_have_text(titles[50:])
+            expect(pager).to_have_text("2 / 2")
+            expect(box("订单回归")).to_be_checked()
+            expect(count).to_contain_text("其他页已选 1")
+            button("上一页").click()
+            expect(box("文档查阅")).not_to_be_checked()
+            expect(box("首页巡检")).to_be_checked()
+            button("取消选择").click()
+            expect(review).to_have_count(0)
+            expect(rows.locator("input:checked")).to_have_count(0)
+
+            stage = "one-off address preview"
+            page.set_viewport_size(desktop)
+            button("首页巡检").click()
+            dialog = page.get_by_role("dialog", name="环境详情", exact=True)
+            once = dialog.locator(".start-once")
+            once.locator("summary").click()
+            once.get_by_text("指定网址", exact=True).click()
+            address = once.locator("#start-once-url")
+            launch = once.get_by_role("button", name="用此网址启动", exact=True)
+            expect(launch).to_be_disabled()
+            address.fill("https://example.test/once?part=1,2#section")
+            expect(launch).to_be_enabled()
+            expect(address).to_be_in_viewport()
+            expect(launch).to_be_in_viewport()
+            capture("once.png")
+
+        stage = "save verified screenshots"
+        if problems:
+            raise RuntimeError
+        shots.mkdir(parents=True, exist_ok=True)
+        if any(shots.iterdir()):
+            raise FileExistsError
+        for name, image in frames.items():
+            with (shots / name).open("xb") as output:
+                output.write(image)
+    except Exception as exc:
+        # Assertions can include page content. Report only our stage and line.
+        trace = exc.__traceback__
+        line = None
+        while trace:
+            if trace.tb_frame.f_code.co_filename == __file__:
+                line = trace.tb_lineno
+            trace = trace.tb_next
+        raise SystemExit(
+            f"Console review failed during {stage} ({type(exc).__name__}, console_review.py line {line})"
+        ) from None

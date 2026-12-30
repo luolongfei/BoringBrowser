@@ -108,6 +108,7 @@ def test_stack(compose, key, password):
 
 
 def main():
+    review = os.getenv("BB_CONSOLE_REVIEW")
     project = "bb-smoke-" + secrets.token_hex(8)
     key, password = secrets.token_hex(32), secrets.token_hex(32)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("BB_", "COMPOSE_"))}
@@ -146,21 +147,38 @@ def main():
         test_stack(compose, key, password)
         print("Checking the packaged web console on desktop and mobile", flush=True)
         compose("cp", "tools/admin_smoke.py", "driver:/tmp/admin_smoke.py")
+        args = ["exec", "-T", "driver", "python", "/tmp/admin_smoke.py"]
+        if review:
+            compose("cp", "tools/console_review.py", "driver:/tmp/console_review.py")
+            args.append("--review")
         # Secrets go over stdin, never through arguments or the browser environment.
         ui = subprocess.run(
-            command + ["exec", "-T", "driver", "python", "/tmp/admin_smoke.py"],
+            command + args,
             cwd=ROOT,
             env=env,
             input=json.dumps({"key": key, "password": password}),
             text=True,
             capture_output=True,
-            timeout=180,
+            timeout=240,
         )
         if ui.returncode:
             for line in ui.stderr.splitlines():
-                if line.startswith("Console check failed during "):
+                if line.startswith(
+                    ("Console check failed during ", "Console review failed during ")
+                ):
                     print(line, flush=True)
             raise RuntimeError("console checks failed")
+        if review:
+            output = Path(review).resolve()
+            output.mkdir(mode=0o700)
+            for name in ("selection.png", "selection-mobile.png", "once.png"):
+                path = output / name
+                compose("cp", f"driver:/tmp/console-review/{name}", str(path))
+                require(path.is_file() and not path.is_symlink())
+                require(8 < path.stat().st_size < 4 * 1024 * 1024)
+                with path.open("rb") as png:
+                    require(png.read(8) == b"\x89PNG\r\n\x1a\n")
+            print("Cross-page review and one-off launch preview passed", flush=True)
     finally:
         compose("down", "--volumes", "--rmi", "local", "--timeout", "15")
     print("Compose smoke test passed")
