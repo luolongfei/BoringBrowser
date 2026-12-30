@@ -2,7 +2,7 @@
 
 **English** · [简体中文](sdk.md)
 
-Use the 0.3.10 SDK with a [shared driver](deployment.en.md). Set `BB_API_KEY`. The default `BB_API_URL` is `http://127.0.0.1:8831`. The Web console is optional.
+Use matching versions of the SDK and [shared driver](deployment.en.md). Set `BB_API_KEY`. The default `BB_API_URL` is `http://127.0.0.1:8831`. The Web console is optional.
 
 Omit `ids` to list all matches. Both `client.environments(ids=[])` and `client.environments({ ids: [] })` select none. In Node.js, `ids: undefined` is invalid.
 

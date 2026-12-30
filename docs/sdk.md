@@ -2,7 +2,7 @@
 
 [English](sdk.en.md) · **简体中文**
 
-使用 0.3.10 SDK 和[共享驱动](deployment.md)。设置 `BB_API_KEY`，服务地址 `BB_API_URL` 默认是 `http://127.0.0.1:8831`。无需 Web 后台。
+SDK 和[共享驱动](deployment.md)请使用相同版本。设置 `BB_API_KEY`，服务地址 `BB_API_URL` 默认是 `http://127.0.0.1:8831`。无需 Web 后台。
 
 查询环境时，省略 `ids` 返回所有匹配项。`client.environments(ids=[])` 和 `client.environments({ ids: [] })` 均返回空列表。Node.js 传入 `ids: undefined` 会报错。
 

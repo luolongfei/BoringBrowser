@@ -11,6 +11,8 @@
 | 资源用量 | Linux 按需测量浏览器进程树 PSS 与 CPU。控制台每页最多测量 12 个实例 | 并发测量共用进程表，重启后丢弃旧结果。缺测不计入小计，不轮询 |
 | 程序连接 | [Python 和 Node.js 可临时连接已有实例](sdk.md)，退出只断开本次连接 | 单次票据、启动归属检查、取消回收。直接 CDP 不订阅事件。两端可通过 HTTP 直接结束指定任务，无需先连接 CDP |
 | 按需加载 | 只调用 HTTP 管理接口时，Python 和 Node SDK 不加载 Playwright | 独立进程验证查询与首次 CDP 连接 |
+| 环境查询 | `/v1/environments` 按单一 ID 直接查询，多 ID 保持库内顺序 | [回归测试](../tests/test_profile_retention.py)覆盖重复 ID、分组授权、名称筛选和缺失项 |
+| 窗口列表 | `/browser/list` 未指定 `opened` 时，按当前页查实例状态 | 仍筛选全部环境。指定 `opened` 时，先筛选运行状态再分页 |
 | 空闲服务 | HTTP 和 Node.js 本地驱动按需启动 Playwright，最后一个实例退出 60 秒后回收 | 并发首启、启动失败、取消、闲置后重启，控制器异常退出后可再次启动 |
 | 自动化 | Docker 默认安装 Chromium Headless Shell | Linux x64 与 ARM64 实测见[基准](benchmark.md) |
 | 日常浏览 | [本机完整 Chromium](desktop.md)（[内存与 CPU](windows.md)），窗口随系统缩放，支持可信本地 MV3 扩展 | Linux 已测扩展、前进后退、下载、环境复用、书签隔离、PDF 标题与下载内容。未核对 PDF 像素 |
@@ -38,4 +40,4 @@
 | 预测加载 | [候选 C++ 补丁](../core/experiments/README.md)默认禁用 | 编译与回退通过，关闭后候选链接导航变慢 |
 | 翻译、阅读列表、云服务、闲置页回收 | 未从内核移除，完整 Chromium 可禁用翻译提示或启用内存节省 | 测得收益且不损害扩展、表单和接管状态后再裁剪 |
 
-未单独注明的运行记录来自 Playwright 分发版。[0.3.9 常规验收](https://github.com/luolongfei/BoringBrowser/actions/runs/52782256643)通过。[自编 Chromium 159 复验](https://github.com/luolongfei/BoringBrowser/actions/runs/52783062767)通过 175 项功能测试、2 项原生驱动测试和 3 个图片场景。本轮未压测。
+未单独注明的运行记录来自 Playwright 分发版。[0.3.11 常规验收](https://github.com/luolongfei/BoringBrowser/actions/runs/52861535202)通过 Python 测试 1,398 项、前端 205 项、虚拟显示器桌面测试 44 项。[自编 Chromium 159 复验](https://github.com/luolongfei/BoringBrowser/actions/runs/52862490900)通过 175 项功能测试、3 项驱动测试和 3 个图片场景。各组覆盖有重叠，本轮未压测。
