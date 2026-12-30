@@ -14,6 +14,8 @@ from .settings import check
 def proc_stat(path):
     # /proc/<pid>/stat field 2 (comm) can contain spaces and parentheses.
     fields = (path / "stat").read_bytes().rsplit(b") ", 1)[1].split()
+    if fields[0] in (b"Z", b"X", b"x"):
+        raise ProcessLookupError("Process has exited")
     return int(fields[1]), int(fields[19]), int(fields[11]) + int(fields[12])
 
 

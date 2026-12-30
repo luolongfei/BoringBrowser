@@ -1,7 +1,8 @@
-import { Client } from "./dist/index.js";
+import { Client, Session } from "./dist/index.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -33,6 +34,116 @@ function readPreferences(page) {
     matchMedia("(prefers-color-scheme: dark)").matches,
     matchMedia("(prefers-reduced-motion: reduce)").matches,
   ]);
+}
+
+async function checkTasks(client, data) {
+  const { id } = await client.create({ name: "Scoped", mode: "persistent" });
+  await assert.rejects(client.task(id, null), /invalid_callback/);
+  const title = await client.task(
+    id,
+    async (session) => {
+      assert.equal(session.info.mode, "temporary");
+      await assert.rejects(client.delete(id), /environment_busy/);
+      await session.page.setContent("<title>Scoped</title>");
+      return session.page.title();
+    },
+    { mode: "temporary", waitMs: 0 },
+  );
+  assert.equal(title, "Scoped");
+  assert.deepEqual(await client.instances(), []);
+  assert(!(await readdir(data)).some((name) => name.startsWith("bb-")));
+
+  const failure = new Error("synthetic");
+  await assert.rejects(
+    client.task(id, (session) => {
+      assert.equal(session.info.mode, "persistent");
+      throw failure;
+    }),
+    (error) => error === failure,
+  );
+  assert.deepEqual(await client.instances(), []);
+  assert((await readdir(join(data, "profiles"))).includes(id));
+  let generation;
+  await assert.rejects(
+    client.task(
+      id,
+      async (session) => {
+        generation = session.info.instanceId;
+        await session.page.setContent("<title>Still open</title>");
+        throw failure;
+      },
+      { mode: "resident" },
+    ),
+    (error) => error === failure,
+  );
+  assert.equal((await client.detail(id)).instance.instanceId, generation);
+  await assert.rejects(
+    client.connect(id, { instanceId: "old" }),
+    /instance_changed/,
+  );
+  const live = await client.connect(id, { instanceId: generation });
+  assert.equal(await live.page.title(), "Still open");
+  await live.stop();
+
+  // A replacement can start during the callback. Mutating public metadata
+  // must never redirect automatic cleanup to that new generation.
+  let replacement;
+  await assert.rejects(
+    client.task(id, async (session) => {
+      await session.stop();
+      replacement = await client.launch(id);
+      session.info.instanceId = replacement.info.instanceId;
+      throw failure;
+    }),
+    (error) => error === failure,
+  );
+  assert.equal(
+    (await client.detail(id)).instance.instanceId,
+    replacement.info.instanceId,
+  );
+  await replacement.stop();
+  assert.deepEqual(await client.delete(id), {});
+  await assert.rejects(client.detail(id), /not_found/);
+  assert(!(await readdir(join(data, "profiles"))).includes(id));
+}
+
+async function checkCleanupFailures() {
+  const cli = Client.remote("http://127.0.0.1:1", "synthetic-credential");
+  const primary = new Error("callback");
+  const cleanup = new Error("finish");
+  const calls = [];
+  cli.launch = async (id, options) => {
+    assert.equal(id, "env");
+    assert.equal(options.requireAttachment, true);
+    return {
+      async finish() {
+        calls.push("finish");
+        throw cleanup;
+      },
+      async disconnect() {
+        calls.push("disconnect");
+        throw new Error("disconnect");
+      },
+    };
+  };
+  try {
+    for (const failure of [primary, null, 0]) {
+      await assert.rejects(
+        cli.task("env", () => {
+          throw failure;
+        }),
+        (error) => error === failure,
+      );
+      assert.deepEqual(calls.splice(0), ["finish", "disconnect"]);
+    }
+    await assert.rejects(
+      cli.task("env", () => 123),
+      (error) => error === cleanup,
+    );
+    assert.deepEqual(calls, ["finish", "disconnect"]);
+  } finally {
+    await cli.close();
+  }
 }
 
 async function checkInheritedProxy(client, id) {
@@ -121,6 +232,11 @@ async function checkContextProxies(session, expected) {
 }
 
 async function checkBrowsing(session) {
+  const original = structuredClone(session.info);
+  // Mutating exposed metadata cannot change the next context's effective settings.
+  session.info.size[0] += 100;
+  session.info.preferences.locale = "ja-JP";
+  session.info.browsing.doNotTrack = false;
   const received = [];
   const site = createServer((req, res) => {
     received.push([req.url, req.headers.dnt]);
@@ -148,6 +264,14 @@ async function checkBrowsing(session) {
     try {
       assert.equal(ctx.pages().length, 0);
       const page = await ctx.newPage();
+      assert.deepEqual(page.viewportSize(), {
+        width: original.size[0],
+        height: original.size[1],
+      });
+      assert.equal(
+        (await readPreferences(page))[0],
+        original.preferences.locale,
+      );
       await page.goto("http://127.0.0.1:" + site.address().port + "/");
       await page.waitForFunction(() => !!document.querySelector("audio").error);
       assert.deepEqual(received, [["/", "1"]]);
@@ -186,6 +310,7 @@ async function checkBrowsing(session) {
       await ctx.close();
     }
   } finally {
+    Object.assign(session.info, original);
     site.close();
     site.closeAllConnections();
   }
@@ -273,6 +398,13 @@ try {
     client.arrangeWindows({ flexible: "false" }),
     /invalid_request/,
   );
+  assert.deepEqual(await client.cacheUsage([id]), {
+    profiles: 1,
+    directories: 0,
+    files: 0,
+    bytes: 0,
+    partial: false,
+  });
   assert.deepEqual(await client.clearCache([id]), {
     profiles: 1,
     directories: 0,
@@ -327,6 +459,7 @@ try {
   await assert.rejects(client.launch(id), /wait_timeout/);
   await assert.rejects(client.launch(id, { waitMs: 0 }), /environment_busy/);
   await assert.rejects(client.clearCache([id]), /environment_busy/);
+  await assert.rejects(client.cacheUsage([id]), /environment_busy/);
   const alternative = await client.create({
     name: "Queued",
     mode: "temporary",
@@ -441,7 +574,26 @@ try {
   ]);
   assert.notEqual(next.info.instanceId, fixed.info.instanceId);
   await next.stop();
+  const raw = await client.call("/browser/open", { id: alternative.id });
+  const token = new URL(raw.ws).pathname.split("/").at(-1);
+  const original = JSON.stringify(raw);
+  const attached = await Session.attach(client, raw);
+  try {
+    assert.equal(attached.info.ws, "");
+    assert(!("http" in attached.info || "httpUrl" in attached.info));
+    assert(!inspect(attached).includes(token));
+    attached.info.size[0] += 100;
+    attached.info.browsing.doNotTrack = true;
+    assert(JSON.stringify(raw) === original);
+    assert(
+      [raw.ws, raw.http, raw.httpUrl].every((value) => value.includes(token)),
+    );
+  } finally {
+    await attached.stop();
+  }
   await checkInheritedProxy(client, id);
+  await checkTasks(client, data);
+  await checkCleanupFailures();
   assert.deepEqual(await client.instances(), []);
   assert.deepEqual(await client.detail(id), saved);
   await client.launch(id, { mode: "temporary" });
@@ -463,8 +615,97 @@ const failed = Client.local({ python: join(data, "missing-python") });
 await assert.rejects(failed.call("/v1/groups"), /driver_disconnected/);
 await failed.close();
 
+async function checkRemoteWaits() {
+  const paths = [
+    "/v1/start",
+    "/browser/open",
+    "/v1/checkpoint",
+    "/v1/ack-pause",
+  ];
+  const held = [...paths, "/v1/health"];
+  const received = [];
+  let closed = 0,
+    redirects = 0;
+  const peer = createServer((req, res) => {
+    req.resume();
+    const key = req.headers["x-api-key"];
+    if (key === "closing-test") {
+      received.push(req.url);
+      res.once("close", () => {
+        if (++closed === held.length) peer.emit("released");
+      });
+      // Cover cancellation both before headers and partway through JSON.
+      if (req.url !== "/v1/start") res.write('{"success":true,');
+      if (received.length === held.length) peer.emit("pending");
+      return;
+    }
+    if (key === "redirect-test") {
+      redirects++;
+      return res.writeHead(307, { location: "/untrusted" }).end();
+    }
+    const timer = setTimeout(() => {
+      res.end(JSON.stringify({ success: true, data: req.url }));
+    }, 160);
+    res.once("close", () => clearTimeout(timer));
+  });
+  await new Promise((resolve) => peer.listen(0, "127.0.0.1", resolve));
+  const url = "http://127.0.0.1:" + peer.address().port;
+  const closing = Client.remote(url, "closing-test");
+  const other = Client.remote(url + "/prefix/", "waiting-test", {
+    timeoutMs: 60,
+  });
+  const redirect = Client.remote(url, "redirect-test");
+  try {
+    // The driver may apply a saved wait to both launch endpoints.
+    const delayed = Promise.all(
+      paths.map((path) => other.call(path, { id: "测试" })),
+    );
+    const pending = once(peer, "pending", {
+      signal: AbortSignal.timeout(3000),
+    });
+    const cancelled = held.map((path) =>
+      assert.rejects(closing.call(path), /driver_disconnected/),
+    );
+    await pending;
+    const released = once(peer, "released", {
+      signal: AbortSignal.timeout(3000),
+    });
+    await Promise.all([
+      closing.close(),
+      closing.close(),
+      released,
+      ...cancelled,
+    ]);
+    assert.deepEqual(received.sort(), held.sort());
+    assert.deepEqual(
+      await delayed,
+      paths.map((path) => "/prefix" + path),
+    );
+    await assert.rejects(
+      other.call("/v1/start", { wait_ms: 0 }),
+      /request_timeout/,
+    );
+    await assert.rejects(
+      other.call("/v1/start", { wait_ms: null }),
+      /invalid_wait/,
+    );
+    await assert.rejects(
+      redirect.call("/v1/checkpoint"),
+      /driver_disconnected/,
+    );
+    assert.equal(redirects, 1);
+    await assert.rejects(closing.call("/v1/health"), /driver_disconnected/);
+  } finally {
+    await Promise.all([closing.close(), other.close(), redirect.close()]);
+    peer.close();
+    peer.closeAllConnections();
+  }
+}
+
+await checkRemoteWaits();
 const layoutRequests = [];
 const resourceRequests = [];
+const lifecycleRequests = [];
 const ref = { id: "environment", instanceId: "current" };
 const sample = {
   ...ref,
@@ -481,6 +722,33 @@ const server = createServer(async (req, res) => {
       .writeHead(401)
       .end(JSON.stringify({ success: false, code: "unauthorized" }));
   res.setHeader("Content-Type", "application/json");
+  if (
+    [
+      "/v1/connect",
+      "/v1/start",
+      "/v1/stop",
+      "/v1/environments/delete",
+    ].includes(req.url)
+  ) {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const args = JSON.parse(body);
+    lifecycleRequests.push([req.url, args]);
+    const instance = {
+      id: args.id,
+      instanceId: "current",
+      ws: "ws://127.0.0.1:1/connect/synthetic-ticket",
+    };
+    if (args.id === "malformed") delete instance.instanceId;
+    if (args.id === "mismatched") instance.id = "other";
+    return res.end(
+      JSON.stringify({
+        success: true,
+        data:
+          req.url === "/v1/connect" || req.url === "/v1/start" ? instance : {},
+      }),
+    );
+  }
   if (req.url === "/v1/instances/resources") {
     let body = "";
     for await (const chunk of req) body += chunk;
@@ -492,23 +760,19 @@ const server = createServer(async (req, res) => {
     for await (const chunk of req) body += chunk;
     layoutRequests.push([req.url, JSON.parse(body)]);
   }
-  res.end(
-    JSON.stringify({
-      success: true,
-      data:
-        req.url === "/v1/connect"
-          ? { ws: "ws://127.0.0.1:1/connect/synthetic-ticket" }
-          : { ok: true },
-    }),
-  );
+  res.end(JSON.stringify({ success: true, data: { ok: true } }));
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const base = "http://127.0.0.1:" + server.address().port;
+for (const suffix of ["?", "#", "?token=test", "#fragment"])
+  assert.throws(() => Client.remote(base + suffix, "test"), /invalid_api_url/);
 for (const missing of [undefined, "", " "])
   assert.throws(() => Client.remote(base, missing), /invalid_api_key/);
 const remote = Client.remote(base, "synthetic-credential");
 try {
   assert(!inspect(remote).includes("synthetic-credential"));
+  for (const path of ["//other", "/../v1/start", "/v1/start?", "/v1/%20"])
+    await assert.rejects(remote.call(path), /invalid_api_path/);
   assert.deepEqual(await remote.call("/v1/health"), { ok: true });
   assert.deepEqual(
     await remote.resources({
@@ -553,6 +817,30 @@ try {
       err.message === "cdp_connect_failed" &&
       !err.stack.includes("synthetic-ticket"),
   );
+  await assert.rejects(
+    remote.connect("test", { instanceId: "" }),
+    /invalid_request/,
+  );
+  await assert.rejects(
+    remote.connect("test", { instanceId: "old" }),
+    /instance_changed/,
+  );
+  await assert.rejects(
+    remote.task("test", () => assert.fail()),
+    /cdp_connect_failed/,
+  );
+  await assert.rejects(remote.launch("malformed"), /invalid_response/);
+  await assert.rejects(remote.launch("mismatched"), /invalid_response/);
+  await remote.delete("test");
+  assert.deepEqual(lifecycleRequests, [
+    ["/v1/connect", { id: "test" }],
+    ["/v1/connect", { id: "test", instanceId: "old" }],
+    ["/v1/start", { id: "test", requireAttachment: true }],
+    ["/v1/stop", { id: "test", instanceId: "current" }],
+    ["/v1/start", { id: "malformed" }],
+    ["/v1/start", { id: "mismatched" }],
+    ["/v1/environments/delete", { id: "test" }],
+  ]);
   console.log("TypeScript HTTP error handling, timeout and redaction passed");
 } finally {
   await remote.close();

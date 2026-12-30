@@ -19,7 +19,9 @@ Create and edit use the same right drawer. Select a section or scroll. Back, swi
 | Performance | Hardware acceleration, Memory Saver, suppress translation and password prompts | The last three require full Chromium. Savings depend on workload and idle time. |
 | Browser settings | System info, viewport, language, time zone, appearance, motion, permissions and DNT | Only the test viewport can be randomized. Browser, hardware, graphics, media and automation identifiers remain native. |
 
-Tab enters the selected section. Pasting comma-separated start URLs offers a split preview and a literal paste.
+Tab enters the selected section. Paste one URL per line, or preview comma splitting. In the list, remove duplicates or reorder with Alt + ↑ / ↓.
+
+Select up to 100 stopped profiles across pages. Preview group and tag changes before saving the whole batch. Estimate cache size before clearing it.
 
 Select **Measure** in a running profile’s details for Linux browser tree PSS, CPU and process count. Missing readings show as “—”.
 

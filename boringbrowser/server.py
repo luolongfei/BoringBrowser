@@ -19,6 +19,7 @@ from aiohttp import (
 )
 
 from . import context_proxy
+from ._lifecycle import protected
 from .api import API
 from .driver import Driver
 from .gateway import api_error, desktop_mode, envelope, json_errors
@@ -61,6 +62,7 @@ class Relay:
     def __init__(self, host="127.0.0.1", port=8830, public_url=None):
         self.host, self.port, self.url = host, port, public_url
         self.tickets = {}
+        self._unclaimed = {}
         self._expiry = None
         self._lifetime = 60
 
@@ -69,15 +71,38 @@ class Relay:
         # One timer for the whole relay, including when the last client vanished.
         self._expiry = None
         now = time.monotonic()
-        while self.tickets:
-            token = next(iter(self.tickets))
-            deadline = self.tickets[token][1]
-            if deadline > now:
-                self._expiry = asyncio.get_running_loop().call_later(
-                    deadline - now, self._expire
-                )
-                break
-            del self.tickets[token]
+        next_deadline = None
+        # A ticket is consumed before the handshake. A launch is claimed only
+        # after both WebSockets are established. Share one timer for both.
+        for queue in (self.tickets, self._unclaimed):
+            while queue:
+                key = next(iter(queue))
+                ref, deadline, binding = queue[key]
+                if deadline > now:
+                    if next_deadline is None or deadline < next_deadline:
+                        next_deadline = deadline
+                    break
+                del queue[key]
+                if queue is self._unclaimed and (s := ref()) is not None:
+                    cleanup = s.driver.schedule(self._reclaim(s, binding))
+                    cleanup.add_done_callback(s.driver._observe)
+        if next_deadline is not None:
+            self._expiry = asyncio.get_running_loop().call_later(
+                next_deadline - now, self._expire
+            )
+
+    async def _reclaim(self, s, binding):
+        # A reconnect, a handoff or a replacement may race the timer.
+        if (
+            s.driver.running.get(s.env) is s
+            and self._binding(s) == binding
+            and s.attachment_pending
+            # A request without an acknowledged checkpoint owns no page.
+            and s.phase in ("running", "pause_requested")
+            and not s.connections
+            and not s.stopping
+        ):
+            await s.stop()
 
     @staticmethod
     def _binding(s):
@@ -87,22 +112,28 @@ class Relay:
     def _url(self, token):
         return f"{self.url.rstrip('/')}/connect/{token}"
 
-    def grant(self, s):
+    def grant(self, s, *, require_attachment=False):
         token = secrets.token_urlsafe(32)
         loop = asyncio.get_running_loop()
+        binding = self._binding(s)
 
         def revoke(_):
             # Cyclic GC can run off the event-loop thread.
             if not loop.is_closed():
                 loop.call_soon_threadsafe(self.tickets.pop, token, None)
+                if require_attachment:
+                    loop.call_soon_threadsafe(self._unclaimed.pop, binding, None)
 
         # Driver.running owns live sessions. An unused grant must never pin a
         # stopped browser's object graph for the rest of the discovery window.
         self.tickets[token] = (
             weakref.ref(s, revoke),
             time.monotonic() + self._lifetime,
-            self._binding(s),
+            binding,
         )
+        if require_attachment:
+            s.attachment_pending = True
+            self._unclaimed[binding] = self.tickets[token]
         if self._expiry is None:
             self._expire()
         return {"ws": self._url(token)}
@@ -136,6 +167,7 @@ class Relay:
             self._expiry.cancel()
             self._expiry = None
         self.tickets.clear()
+        self._unclaimed.clear()
         await self.runner.cleanup()
 
     def _valid(self, entry):
@@ -210,6 +242,9 @@ class Relay:
                     asyncio.create_task(pipe(upstream, downstream)),
                 ]
                 s.connections.add(downstream)
+                if getattr(s, "attachment_pending", False):
+                    s.attachment_pending = False
+                    self._unclaimed.pop(entry[2], None)
                 try:
                     await asyncio.wait(streams, return_when=asyncio.FIRST_COMPLETED)
                 finally:
@@ -260,12 +295,27 @@ def unix_app(api, keys):
             return api_error(e.status, e.code)
         except (ValueError, LookupError, RecursionError):
             raise web.HTTPBadRequest() from None
-        res, status = await handle(api, req.path, data, scope, admin)
+        operation = handle(api, req.path, data, scope, admin)
+        # Propagate abandoned launches and waits through both HTTP hops.
+        # A delivery failure must not interrupt a committed stop or data edit.
+        if req.path in (
+            "/v1/start",
+            "/browser/open",
+            "/v1/checkpoint",
+            "/v1/ack-pause",
+            "/v1/environments/cache-usage",
+            "/v1/instances/resources",
+            "/v1/console/sync",
+            "/v1/health",
+        ):
+            res, status = await operation
+        else:
+            res, status = await protected(operation)
         return web.json_response(
             res, status=status, headers={"Cache-Control": "no-store"}
         )
 
-    app = web.Application()
+    app = web.Application(handler_args={"handler_cancellation": True})
     app.router.add_post("/{path:.*}", route)
     return app
 

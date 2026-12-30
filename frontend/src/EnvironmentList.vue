@@ -1,6 +1,16 @@
 <script setup lang="ts">
 import { t } from "./i18n";
 import { computed, ref, watch } from "vue";
+import { Checkbox as ACheckbox, Button as AButton } from "ant-design-vue";
+import { notify } from "./toasts";
+import {
+  selectable,
+  changeSelection,
+  resolveSelection,
+  pageState,
+  batchLimit,
+  type Selection,
+} from "./selection";
 import {
   PhEye,
   PhPlay,
@@ -18,6 +28,7 @@ import {
 import { modes, policies, proxyServer, type Env } from "./api";
 const props = defineProps<{
   rows: Env[];
+  masked: boolean;
   starting: string;
   loading: boolean;
 }>();
@@ -29,6 +40,8 @@ const emit = defineEmits<{
   ];
   start: [env: Env];
   copy: [env: Env];
+  organize: [rows: Env[]];
+  caches: [rows: Env[]];
 }>();
 const perPage = 50;
 const page = ref(1);
@@ -48,6 +61,34 @@ const sorted = computed(() =>
 const visible = computed(() =>
   sorted.value.slice((page.value - 1) * perPage, page.value * perPage),
 );
+const picked = ref<Selection>(new Map());
+const batchable = computed(
+  () => !props.masked && props.rows.length > 1 && props.rows.some(selectable),
+);
+const current = computed(() => resolveSelection(props.rows, picked.value));
+const stateOnPage = computed(() => pageState(visible.value, picked.value));
+function clearSelection() {
+  picked.value = new Map();
+}
+defineExpose({ clearSelection });
+watch([current, batchable], ([rows, ok]) => {
+  if (!picked.value.size) return;
+  if (!ok || !rows.length) {
+    clearSelection();
+    if (!props.masked) notify(t("列表已变更，请重新选择环境。"), "info");
+  }
+});
+function pickPage() {
+  const { eligible, all, disabled } = stateOnPage.value;
+  if (!disabled) picked.value = changeSelection(picked.value, eligible, !all);
+}
+function pickOne(row: Env) {
+  picked.value = changeSelection(
+    picked.value,
+    [row],
+    !picked.value.has(row.id),
+  );
+}
 function reverseOrder() {
   descending.value = !descending.value;
   page.value = 1;
@@ -74,24 +115,69 @@ function state(e: Env) {
 </script>
 <template>
   <div class="compact-order" v-if="rows.length > 1">
-    <span>{{ t("{n} 个环境", { n: rows.length }) }}</span><button
-      class="sort"
-      :title="t('切换排列顺序')"
-      @click="reverseOrder"
-    >
+    <div class="compact-total">
+      <ACheckbox
+        v-if="batchable"
+        class="pick-page"
+        :aria-label="t('选择本页已停止的环境')"
+        :title="t('选择本页已停止的环境')"
+        :disabled="loading || stateOnPage.disabled"
+        :checked="stateOnPage.all"
+        :indeterminate="stateOnPage.indeterminate"
+        @change="pickPage"
+      /><span>{{ t("{n} 个环境", { n: rows.length }) }}</span>
+    </div>
+    <button class="sort" :title="t('切换排列顺序')" @click="reverseOrder">
       {{ descending ? t("序号降序") : t("序号升序")
       }}<component :is="descending ? PhArrowDown : PhArrowUp" />
     </button>
+  </div>
+  <div v-if="current.length && batchable" class="organize-bar">
+    <span role="status">{{
+      t("已选 {n} / {limit}", { n: current.length, limit: batchLimit })
+    }}</span>
+    <AButton type="text" @click="clearSelection" :disabled="loading">{{
+      t("取消选择")
+    }}</AButton>
+    <AButton
+      :aria-label="t('批量清理缓存')"
+      :title="t('批量清理缓存')"
+      @click="emit('caches', current)"
+      :disabled="loading"
+      ><template #icon><PhBroom aria-hidden="true" /></template
+    ></AButton>
+    <AButton
+      type="primary"
+      @click="emit('organize', current)"
+      :disabled="loading"
+      >{{ t("批量整理") }}</AButton
+    >
   </div>
   <div class="table profiles" ref="table" tabindex="-1">
     <table :aria-label="t('浏览器环境')">
       <thead>
         <tr>
           <th :aria-sort="descending ? 'descending' : 'ascending'">
-            <button class="sort" :title="t('按序号排序')" @click="reverseOrder">
-              {{ t("序号 / 环境名称") }}
-              <component :is="descending ? PhArrowDown : PhArrowUp" />
-            </button>
+            <div class="pick-heading">
+              <ACheckbox
+                v-if="batchable"
+                class="pick-page"
+                :aria-label="t('选择本页已停止的环境')"
+                :title="t('选择本页已停止的环境')"
+                :disabled="loading || stateOnPage.disabled"
+                :checked="stateOnPage.all"
+                :indeterminate="stateOnPage.indeterminate"
+                @change="pickPage"
+              />
+              <button
+                class="sort"
+                :title="t('按序号排序')"
+                @click="reverseOrder"
+              >
+                {{ t("序号 / 环境名称") }}
+                <component :is="descending ? PhArrowDown : PhArrowUp" />
+              </button>
+            </div>
           </th>
           <th>{{ t("状态") }}</th>
           <th>{{ t("生命周期") }}</th>
@@ -101,27 +187,47 @@ function state(e: Env) {
         </tr>
       </thead>
       <tbody>
-        <tr v-for="e in visible" :key="e.id" :aria-busy="starting === e.id">
+        <tr
+          v-for="e in visible"
+          :key="e.id"
+          :class="{ chosen: picked.has(e.id) && batchable }"
+          :aria-busy="starting === e.id"
+        >
           <td>
-            <button
-              class="profile-link"
-              :title="e.name"
-              @click="emit('show', e, 'details')"
-            >
-              {{ e.name }}
-            </button>
-            <div class="identity">
-              <small :title="e.groupName"
-                >#{{ e.seq }} · {{ e.groupName }}</small
-              >
-              <button
-                class="copy"
-                :title="t('复制环境 ID')"
-                :aria-label="t('复制环境 ID')"
-                @click="emit('copy', e)"
-              >
-                <PhCopy />
-              </button>
+            <div class="pick-name">
+              <ACheckbox
+                v-if="batchable"
+                :aria-label="t('选择环境 #{n}', { n: e.seq })"
+                :checked="picked.has(e.id)"
+                :disabled="
+                  loading ||
+                  !selectable(e) ||
+                  (!picked.has(e.id) && picked.size >= batchLimit)
+                "
+                @change="pickOne(e)"
+              />
+              <div>
+                <button
+                  class="profile-link"
+                  :title="e.name"
+                  @click="emit('show', e, 'details')"
+                >
+                  {{ e.name }}
+                </button>
+                <div class="identity">
+                  <small :title="e.groupName"
+                    >#{{ e.seq }} · {{ e.groupName }}</small
+                  >
+                  <button
+                    class="copy"
+                    :title="t('复制环境 ID')"
+                    :aria-label="t('复制环境 ID')"
+                    @click="emit('copy', e)"
+                  >
+                    <PhCopy />
+                  </button>
+                </div>
+              </div>
             </div>
           </td>
           <td>
@@ -235,3 +341,72 @@ function state(e: Env) {
     </button>
   </nav>
 </template>
+<style scoped>
+.pick-name,
+.pick-heading,
+.organize-bar,
+.compact-total {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.pick-name > div {
+  min-width: 0;
+  flex: 1;
+}
+.pick-name :deep(.ant-checkbox-wrapper),
+.pick-heading :deep(.ant-checkbox-wrapper),
+.compact-total :deep(.ant-checkbox-wrapper) {
+  margin: 0;
+  align-items: center;
+  flex: none;
+}
+.organize-bar {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  background: var(--co-selected);
+  border: 1px solid var(--co-border-secondary);
+  border-radius: var(--co-radius-lg);
+  color: var(--co-secondary-text);
+  padding: 8px 12px;
+  font-size: 13px;
+}
+.organize-bar > span {
+  margin-right: auto;
+  font-variant-numeric: tabular-nums;
+}
+.profiles tr.chosen td {
+  background: var(--co-selected);
+}
+@container workspace (max-width:1040px) {
+  .pick-heading .pick-page {
+    display: none;
+  }
+  .pick-name :deep(.ant-checkbox-wrapper),
+  .compact-total :deep(.ant-checkbox-wrapper) {
+    min-height: 38px;
+    padding: 0 5px;
+    margin: 0 -5px;
+  }
+  .profiles tr.chosen {
+    background: var(--co-selected);
+  }
+}
+@container workspace (max-width:520px) {
+  .organize-bar {
+    gap: 4px;
+    padding: 6px 8px;
+  }
+  .organize-bar :deep(.ant-btn) {
+    padding-inline: 7px;
+    font-size: 13px;
+  }
+  .pick-name,
+  .compact-total {
+    gap: 8px;
+  }
+}
+</style>

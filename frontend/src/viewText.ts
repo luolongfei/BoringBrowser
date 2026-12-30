@@ -14,6 +14,13 @@ export const viewText: Record<string, string[]> = {
     "スクロール・矢印キー対応 · 閉じた後の再接続には時間制限があります",
     "스크롤·방향키 사용 가능 · 창을 닫으면 재연결 시간이 제한됩니다",
   ],
+  "可滚动或用方向键 · 断线重连时限 {seconds} 秒": [
+    "Scroll or use arrow keys · Reconnect within {seconds} s of disconnecting",
+    "可捲動或用方向鍵 · 斷線後 {seconds} 秒內可重新連線",
+    "可捲動畫面或用方向鍵 · 斷線後 {seconds} 秒內可重新連線",
+    "スクロール・矢印キー対応 · 切断後 {seconds} 秒以内に再接続",
+    "스크롤·방향키 사용 가능 · 연결이 끊긴 후 {seconds}초 이내에 재연결",
+  ],
   "等待脚本确认暂停，确认前只能查看。": [
     "View only until the script confirms the pause.",
     "等待指令碼確認暫停，確認前只能檢視。",

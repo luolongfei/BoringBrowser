@@ -51,6 +51,7 @@ import AccountFields from "./AccountFields.vue";
 import ProfileTags from "./ProfileTags.vue";
 import ProxyFields from "./ProxyFields.vue";
 import CookieFields from "./CookieFields.vue";
+import StartUrlFields from "./StartUrlFields.vue";
 import CommonFields from "./CommonFields.vue";
 import {
   newProxyDraft,
@@ -59,7 +60,12 @@ import {
   validateProxyDraft,
 } from "./proxyFields";
 import { cookiePayload } from "./cookieFields";
-import { maxStartUrls, previewUrlPaste, startUrls } from "./startUrls";
+import {
+  maxStartUrls,
+  pasteUrlLines,
+  previewUrlPaste,
+  startUrls,
+} from "./startUrls";
 import {
   parseDimension,
   parseWaitSeconds,
@@ -77,6 +83,7 @@ const emit = defineEmits<{
   dismiss: [];
   saved: [];
   groupCreated: [item: Group];
+  tagCreated: [];
 }>();
 const operation = ref<"save" | "preview" | "check">();
 const loading = computed(() => Boolean(operation.value));
@@ -85,6 +92,7 @@ const invalid = ref("");
 const proxyResult = ref("");
 const fallbackId = ref(false);
 const urlPaste = ref<ReturnType<typeof previewUrlPaste>>();
+const urlListOpen = ref(false);
 const newGroup = ref<{ name: string; error: string }>();
 const creatingGroup = ref(false);
 const proxyFields = ref<InstanceType<typeof ProxyFields>>();
@@ -97,6 +105,10 @@ const meta = ref<{
   arch: string;
   canCheckProxy: boolean;
 }>({ tags: [], proxies: [], system: "", arch: "", canCheckProxy: false });
+function tagCreated(tag: Tag) {
+  meta.value.tags.push(tag);
+  emit("tagCreated");
+}
 const controller = new AbortController();
 onMounted(async () => {
   try {
@@ -536,18 +548,24 @@ function pasteUrls(event: ClipboardEvent) {
     masked.value
   )
     return;
-  const preview = previewUrlPaste(
+  const args = [
     field.value,
     field.selectionStart,
     field.selectionEnd,
     text,
-  );
-  if (!preview) return;
+  ] as const;
+  const preview = previewUrlPaste(...args);
+  if (!preview) {
+    const lines = pasteUrlLines(...args);
+    if (!lines) return;
+    event.preventDefault();
+    return insertUrls(lines);
+  }
   event.preventDefault();
   clearError();
   urlPaste.value = preview;
 }
-async function acceptPaste(choice: "split" | "original") {
+function acceptPaste(choice: "split" | "original") {
   const preview = urlPaste.value;
   if (
     !preview ||
@@ -556,8 +574,11 @@ async function acceptPaste(choice: "split" | "original") {
     (choice === "split" ? preview.tooMany : preview.originalTooLong)
   )
     return;
-  const { text, caret } = preview[choice];
   urlPaste.value = undefined;
+  return insertUrls(preview[choice]);
+}
+async function insertUrls({ text, caret }: { text: string; caret: number }) {
+  clearError();
   draft.value.urls = text;
   await nextTick();
   const field = document.querySelector<HTMLTextAreaElement>("#urls");
@@ -876,7 +897,7 @@ async function save() {
                   v-model="draft.tags"
                   :choices="meta.tags"
                   :disabled="loading || !metaReady"
-                  @created="(item) => meta.tags.push(item)"
+                  @created="tagCreated"
                 />
                 <div class="preference">
                   <label for="env-group">{{ t("分组") }}</label>
@@ -983,6 +1004,12 @@ async function save() {
                       ><template #icon><PhPlus :size="17" /></template
                     ></AButton>
                   </div>
+                  <StartUrlFields
+                    v-model="draft.urls"
+                    v-model:expanded="urlListOpen"
+                    :disabled="loading"
+                    @change="clearError"
+                  />
                 </div>
               </div>
             </section>

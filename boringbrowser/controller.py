@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Private Playwright controller for processes shared with external CDP clients.
+"""Observe Playwright controller exits and isolate external CDP attachments.
 
 The public launch API has no hook for target ownership. Only this adapter
 depends on the transport in the pinned Python package. It never edits a shared
@@ -73,7 +73,28 @@ class _Client(PlaywrightClient):
         return await super()._run(connection)
 
 
-async def start_controller():
+def _watch_exit(client, runtime, callback):
+    # Playwright 1.66.1 resolves this after joining the Node transport. A pipe
+    # loss can skip the usual per-browser disconnection events.
+    if not isinstance(client, PlaywrightClient):
+        return
+
+    def closed(_):
+        error = client._transport.on_error_future
+        if error.done() and not error.cancelled():
+            error.exception()  # EOF after initialization has no other waiter.
+        if callback is not None:
+            callback(runtime)
+
+    client._close_promise.add_done_callback(closed)
+
+
+async def start_controller(on_exit=None, *, manager=None):
+    if manager is not None:
+        runtime = await manager.start()
+        _watch_exit(getattr(manager, "_client", None), runtime, on_exit)
+        return runtime
+
     node, cli = compute_driver_executable()
     private = tempfile.TemporaryDirectory(prefix="bb-controller-")
     client = None
@@ -88,10 +109,14 @@ async def start_controller():
         raise
 
     async def stop():
+        nonlocal private
         try:
             await protected(client.stop())
         finally:
-            private.cleanup()
+            if private is not None:
+                private.cleanup()
+                private = None
 
     playwright.stop = stop
+    _watch_exit(client, playwright, on_exit)
     return playwright

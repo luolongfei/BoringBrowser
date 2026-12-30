@@ -36,6 +36,10 @@ python -m tools.benchmark --counts 1 4 8 --seconds 5 --rounds 3
 python -m tools.soak --count 4 --rounds 5 --seconds 3
 python -m tools.idle_benchmark --rounds 3 --idle-seconds 1
 python -m tools.controller_benchmark --count 1 --rounds 4
+for flag in 0 1 1 0; do
+  BB_COMPACT_CONTROLLER=$flag python -m tools.resident_benchmark \
+    --count 2 --cycles 3 --iterations 60 --interval 0.02
+done
 ```
 
 Run as a non-root user with the sandbox enabled. Set `BB_CHROME` to compare builds on the same machine with identical flags and workloads.

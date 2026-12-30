@@ -392,3 +392,25 @@ async def test_desktop_mismatch_and_forged_header(socket_path):
         headers = {"X-Api-Key": KEY, "X-Internal-Desktop": "1"}
         assert (await standard.post("/health", json={}, headers=headers)).status == 200
         assert (await desktop.post("/health", json={}, headers=headers)).status == 403
+
+
+@pytest.mark.parametrize("path", ["/v1/checkpoint", "/v1/ack-pause"])
+async def test_pause_deadline_belongs_to_driver(socket_path, monkeypatch, path):
+    deadlines = {}
+    post = ClientSession.post
+
+    def record(self, url, *args, **kwargs):
+        if isinstance(self.connector, UnixConnector):
+            deadlines[url.removeprefix("http://localhost")] = self.timeout
+        return post(self, url, *args, **kwargs)
+
+    monkeypatch.setattr(ClientSession, "post", record)
+    async with TestClient(TestServer(frontend(socket_path))) as client:
+        for route in (path, "/v1/start", "/v1/health"):
+            response = await client.post(route, json={}, headers={"X-Api-Key": KEY})
+            assert response.ok
+            await response.read()
+    assert deadlines[path].total is None
+    assert deadlines[path].sock_connect == 20
+    assert deadlines["/v1/start"].total == 3900
+    assert deadlines["/v1/health"].total is not None

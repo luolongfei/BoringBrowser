@@ -25,7 +25,8 @@ async def api(tmp_path):
 async def snapshot(api, previous=None):
     body = {"revision": previous["revision"]} if previous else {}
     result = await api.dispatch(SYNC, body, "*", True)
-    assert set(result) == {"revision", "groups", "environments"}
+    assert set(result) == {"revision", "catalogRevision", "groups", "environments"}
+    assert re.fullmatch("[0-9a-f]{64}", result["catalogRevision"])
     assert re.fullmatch("[0-9a-f]{64}", result["revision"])
     assert result["revision"] != body.get("revision")
     for key in ("groups", "environments"):

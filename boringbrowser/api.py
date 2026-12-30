@@ -51,6 +51,57 @@ def save_maps(store, **changes):
         raise
 
 
+def organize(db, running, data, revision):
+    """Validate the entire selection before touching the encrypted store."""
+    items = data.get("items")
+    check(
+        data.keys()
+        <= {"items", "groupId", "addTagIds", "removeTagIds", "catalogRevision"}
+        and isinstance(items, list)
+        and 0 < len(items) <= 100
+    )
+    # A profile revision contains group/tag IDs. Their displayed names may
+    # change independently while the operator is reviewing a batch.
+    check(
+        data.get("catalogRevision") == revision([db["groups"], db["tags"]]),
+        "profile_changed",
+        409,
+    )
+    if "groupId" in data:
+        check(key_id(data["groupId"]) in db["groups"], "group_forbidden", 403)
+    add, remove = (
+        selected_ids(data, field, limit=20) if field in data else {}
+        for field in ("addTagIds", "removeTagIds")
+    )
+    check("groupId" in data or add or remove)
+    check(
+        not add.keys() & remove.keys()
+        and add.keys() | remove.keys() <= db["tags"].keys(),
+        "invalid_tags",
+    )
+    changes = {}
+    seen = set()
+    for item in items:
+        check(isinstance(item, dict) and item.keys() == {"id", "revision"})
+        ident = key_id(item["id"])
+        check(ident not in seen)
+        seen.add(ident)
+        p = db["profiles"].get(ident)
+        check(p, "not_found", 404)
+        check(ident not in running, "environment_busy", 409)
+        check(item["revision"] == revision(p), "profile_changed", 409)
+        # Imported profiles can have more tags than the UI permits. Group
+        # moves and removals must never silently discard existing labels.
+        tags = [k for k in p["tags"] if k not in remove]
+        new_tags = [k for k in add if k not in tags]
+        check(not new_tags or len(tags) + len(new_tags) <= 3, "invalid_tags")
+        tags.extend(new_tags)
+        group = data.get("groupId", p["groupId"])
+        if group != p["groupId"] or tags != p["tags"]:
+            changes[ident] = {**p, "groupId": group, "tags": tags}
+    return changes
+
+
 class API:
     def __init__(self, driver, relay, grace=300, *, desktop=False):
         self.desktop = desktop
@@ -165,6 +216,12 @@ class API:
 
         if path == "/v1/groups":
             return group_list()
+        if path == "/v1/console/organize":
+            check(admin and scope == "*", "forbidden", 403)
+            changes = organize(db, running, d, self._revision)
+            if changes:
+                save_maps(drv.store, profiles={**profiles, **changes})
+            return {"updated": len(changes)}
         if path == "/v1/console/sync":
             check(admin and scope == "*", "forbidden", 403)
             previous = d.get("revision")
@@ -185,6 +242,7 @@ class API:
                 return {"revision": revision}
             return {
                 "revision": revision,
+                "catalogRevision": self._revision([groups, db["tags"]]),
                 "groups": group_list(),
                 "environments": [view(p) for p in profiles.values()],
             }
@@ -197,7 +255,7 @@ class API:
             return {
                 "system": platform.system(),
                 "arch": platform.machine(),
-                "tags": list(db["tags"].values()),
+                "tags": [tag.copy() for tag in db["tags"].values()],
                 "proxies": [
                     proxy_library.record_view(record) for record in proxies.values()
                 ],
@@ -289,10 +347,11 @@ class API:
             return {"id": g}
         if path == "/browser/list":
             return window_page(
-                (p for p in profiles.values() if authorized(p)),
+                profiles.values(),
                 {s.env for s in visible()},
                 d,
                 view,
+                authorized,
             )
         if path == "/v1/environments":
             return [
@@ -303,6 +362,10 @@ class API:
                 and (not d.get("name") or d["name"] in p["name"])
                 and (not d.get("ids") or p["id"] in d["ids"])
             ]
+        if path in ("/browser/add", "/browser/update", "/browser/modify"):
+            check(not d.keys() & {"ids", "browserIds"})
+            if path == "/browser/add":
+                check(d.get("id") in (None, ""))
         if path in ("/v1/environments/create", "/browser/add") or (
             path == "/browser/update" and not d.get("id")
         ):
@@ -336,6 +399,9 @@ class API:
             "/browser/group/update",
             "/browser/remark/update",
         ):
+            # Reject mixed selectors before lookup. They might refer to
+            # different profiles, even if every profile is authorized.
+            check(len(d.keys() & {"id", "ids", "browserIds"}) == 1)
             rows = (
                 ids("browserIds" if "browserIds" in d else "ids")
                 if "id" not in d
@@ -356,6 +422,8 @@ class API:
             "/browser/delete/ids",
             "/v1/environments/delete",
         ):
+            expected = "ids" if path.endswith("/ids") else "id"
+            check(d.keys() & {"id", "ids", "browserId", "browserIds"} == {expected})
             if admin and path == "/v1/environments/delete" and "revision" in d:
                 rows = [snapshot(d.get("id"))]
             else:
@@ -375,12 +443,31 @@ class API:
             "/cache/clear",
             "/cache/clear/exceptExtensions",
             "/v1/environments/clear-cache",
+            "/v1/environments/cache-usage",
         ):
-            native = path == "/v1/environments/clear-cache"
+            native = path.startswith("/v1/")
             options = {"ids", "includeExtensionCache"} if native else {"ids"}
+            if native and admin:
+                options.add("revisions")
             check(d.keys() <= options, "unsupported_field")
             batch = ids("ids", 100)
-            return await drv.clear_cache(
+            if "revisions" in d:
+                revisions = d["revisions"]
+                check(
+                    isinstance(revisions, dict)
+                    and revisions.keys() == {p["id"] for p in batch}
+                )
+                check(
+                    all(revisions[p["id"]] == self._revision(p) for p in batch),
+                    "profile_changed",
+                    409,
+                )
+            operation = (
+                drv.cache_usage
+                if path == "/v1/environments/cache-usage"
+                else drv.clear_cache
+            )
+            return await operation(
                 *(p["id"] for p in batch),
                 include_extension_cache=d.get(
                     "includeExtensionCache", path == "/cache/clear"
@@ -430,6 +517,8 @@ class API:
         if path == "/v1/start":
             p = get(d.get("id"))
             headed = d.get("headed", self.desktop)
+            require_attachment = d.get("requireAttachment", False)
+            check(type(require_attachment) is bool)
             check(type(headed) is bool)
             check(not headed or self.desktop, "desktop_disabled", 403)
             opts = {
@@ -448,7 +537,12 @@ class API:
             if headed:
                 opts["headed"] = True
             s = await drv.launch(p["id"], **opts)
-            return {**s.info(), **self.relay.grant(s)}
+            connection = (
+                self.relay.grant(s, require_attachment=True)
+                if require_attachment
+                else self.relay.grant(s)
+            )
+            return {**s.info(), **connection}
         if path == "/v1/context-route":
             s = target(get(d.get("id")))
             check(d.get("instanceId") == s.id, "instance_changed", 409)
@@ -544,11 +638,14 @@ def catalog(path, d, store, get, writable):
     profiles = store.data["profiles"]
     ident = str(d.get("id", ""))
     if action == "list":
-        entries = list(rows.values())
-        return entries if tags else log_page(entries, d)
+        if tags:
+            return [tag.copy() for tag in rows.values()]
+        page = log_page(list(rows.values()), d)
+        page["list"] = [row.copy() for row in page["list"]]
+        return page
     if action == "detail" and not tags:
         check(ident in rows, "not_found", 404)
-        return rows[ident]
+        return rows[ident].copy()
     rows = rows.copy()
     if action in ("create" if tags else "add", "update"):
         if action == "update":
@@ -615,4 +712,4 @@ def catalog(path, d, store, get, writable):
     else:
         raise Error("unsupported", 501)
     save_maps(store, **{table: rows})
-    return rows.get(ident, {})
+    return rows.get(ident, {}).copy()

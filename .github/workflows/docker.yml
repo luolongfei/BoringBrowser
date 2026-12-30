@@ -56,6 +56,18 @@ jobs:
             --mount "type=bind,src=$PWD/tools,dst=/app/tools,readonly" \
             --entrypoint python bb-bench -m tools.soak \
             --count 4 --rounds 5 --seconds 3 | tee soak.json
+      - name: Check resident contexts with the default and compact controllers
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          for compact in 0 1 1 0; do
+            docker run --rm --init --network none --shm-size 1gb \
+              --security-opt seccomp="$PWD/deploy/seccomp_profile.json" \
+              --mount "type=bind,src=$PWD/tools,dst=/app/tools,readonly" \
+              -e BB_COMPACT_CONTROLLER="$compact" \
+              --entrypoint python bb-bench -m tools.resident_benchmark \
+              --count 2 --cycles 3 --iterations 60 --interval 0.02 | tee -a resident.jsonl
+          done
       - name: Measure the idle driver before and after controller release
         if: github.event_name != 'pull_request'
         run: |
@@ -72,6 +84,7 @@ jobs:
           path: |
             docker-metrics.jsonl
             controller.jsonl
+            resident.jsonl
             soak.json
             idle.json
           retention-days: 7

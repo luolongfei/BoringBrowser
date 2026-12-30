@@ -16,8 +16,15 @@ export function viewerPoll<T>(
 ) {
   let pending: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  function stop() {
+  let invalid = false;
+  // The driver shares an in-flight capture. Let it finish before asking for
+  // a post-input frame, but never display it or its error.
+  function invalidate() {
     clearTimeout(timer);
+    invalid = true;
+  }
+  function stop() {
+    invalidate();
     pending?.abort();
     pending = undefined;
   }
@@ -32,17 +39,18 @@ export function viewerPoll<T>(
     if (interval() === undefined) return;
     const request = new AbortController();
     pending = request;
+    invalid = false;
     try {
       const value = await read(request);
-      if (pending === request) accept(value);
+      if (pending === request && !invalid) accept(value);
     } catch (error) {
-      if (pending === request) failed(error);
+      if (pending === request && !invalid) failed(error);
     } finally {
       if (pending === request) {
         pending = undefined;
-        schedule();
+        schedule(invalid ? 0 : undefined);
       }
     }
   }
-  return { start, stop, schedule };
+  return { start, stop, schedule, invalidate };
 }

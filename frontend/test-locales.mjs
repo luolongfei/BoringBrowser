@@ -11,12 +11,14 @@ import { viewText } from "./src/viewText.ts";
 import { cookieText } from "./src/cookieText.ts";
 import { proxyText } from "./src/proxyText.ts";
 import { commonText } from "./src/commonText.ts";
+import { organizeText } from "./src/organizeText.ts";
 import { profileText } from "./src/profileText.ts";
 const keys = new Map();
 const placeholders = (s) => (s.match(/\{\w+\}/g) ?? []).sort();
 for (const [name, entries] of Object.entries({
   apiText,
   profileText,
+  organizeText,
   commonText,
   proxyText,
   cookieText,

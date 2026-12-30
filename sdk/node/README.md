@@ -48,19 +48,20 @@ try {
     startup: { waitMs: 5000 },
     browsing: { blockMedia: true },
   });
-  const session = await client.launch(id, {
-    preferences: { timezoneId: "UTC" },
-  });
-  try {
-    const context = await session.newContext({
-      preferences: { colorScheme: "dark" },
-    });
-    const page = await context.newPage();
-    await page.setContent("<h1>Ready</h1>");
-    console.log(await page.innerText("h1"));
-  } finally {
-    await session.finish();
-  }
+  const title = await client.task(
+    id,
+    async (session) => {
+      const context = await session.newContext({
+        preferences: { colorScheme: "dark" },
+      });
+      const page = await context.newPage();
+      await page.setContent("<h1>Ready</h1>");
+      return page.innerText("h1");
+    },
+    { preferences: { timezoneId: "UTC" } },
+  );
+  console.log(title);
+  await client.delete(id);
 } finally {
   await client.close();
 }
@@ -70,8 +71,11 @@ try {
 
 - `groups()`, `environments({ groupId, name, ids })` and `instances()` list authorized groups, profiles and active instances. All filters are optional.
 - `create`, `detail` and `edit` return one profile. Its `proxy` is `null` or `{ server, authenticated }`. Instance summaries omit CDP tickets.
+- `task(id, callback, options)` returns the callback result and calls `finish()` on success or failure. A callback error takes priority over cleanup errors. Temporary and persistent browsers stop. Resident browsers stay open. The driver reclaims a task after 60 seconds if neither CDP nor a human operator took control.
+- `delete(id)` permanently removes a stopped profile and its data directory. Active profiles return `environment_busy`.
 - `await session.resources()` or `await client.resources(instance)` samples the Linux process tree for about 0.5 s. Missing `pssMiB` or `cpuPercent` values are `null`. Other driver platforms return `resources_unavailable`.
-- `Client.local({ maxInstances: 4 })` caps concurrent instances. The default is unlimited.
+- `Client.local({ maxInstances: 4 })` caps concurrent instances. The default is unlimited. The local driver starts Playwright on the first launch and releases it after `BB_IDLE_SECONDS` of inactivity (default 60).
+- `await client.cacheUsage([id])` estimates logical bytes of stopped profiles. Check `partial` for incomplete scans. Pass `true` as the second argument to include extension packages in either cache operation.
 - `await client.clearCache([id])` clears web and graphics caches in stopped profiles. Cookies, site storage and extension settings remain intact.
 - `launch(id)` inherits `startup.waitMs` (default 0, maximum 3,600,000). Pass `{ waitMs: 0 }` to fail immediately when busy. The local driver reserves capacity for `finish()` and `stop()` while launches wait.
 - `create` and `edit` save `locale`, `timezoneId`, `colorScheme` and `reducedMotion`. Launch and context overrides apply only to that session or context.
@@ -79,6 +83,6 @@ try {
 - `ignoreUrls: true` skips startup pages. Choose either `startup.restoreTabs` or `startup.clearHistory`.
 - `startupCookies` queues authorized test cookies for one import before navigation on the next successful launch. Profiles expose only `pendingCookieCount`. Pass `[]` to cancel the import.
 - `newContext(proxy)` and `newContext({ proxy, preferences })` both accept HTTP or SOCKS5 proxies.
-- Call `checkpoint()` before handing control to the console. After `finish()`, reconnect to a resident session with `client.connect(id)`. Use `stop()` to end it. Closing a local client stops its driver.
+- Call `checkpoint()` before handing control to the console. After `finish()`, reconnect with `client.connect(id)` or pin the resident instance with `client.connect(id, { instanceId })`. A replacement returns `instance_changed`. Use `stop()` to end the instance. Closing a local client stops its driver. Closing a remote client cancels its pending requests and leaves the shared driver running.
 
 Run the local and HTTP tests from the repository root with `PYTHON="$PWD/.venv/bin/python" node sdk/node/test.mjs`.

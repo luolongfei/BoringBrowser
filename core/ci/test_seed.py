@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from parts import configure, seal, seed, seed_identity, verify
+from parts import configure, quota, seal, seed, seed_identity, verify
 
 REPO = "example/project"
 PREVIOUS = "a" * 40
@@ -18,12 +18,24 @@ RUN = {
     "id": 123,
     "run_attempt": 1,
     "head_sha": PREVIOUS,
-    "head_repository": {"full_name": REPO},
+    "head_repository": {"full_name": REPO, "id": 42},
     "head_branch": "main",
     "event": "workflow_dispatch",
     "status": "completed",
     "path": ".github/workflows/chromium-parts.yml",
 }
+KEY = "bb-linux-v1-123-1-common"
+REPORT = dict(
+    name="chromium-report-common",
+    expired=False,
+    workflow_run=dict(
+        id=123,
+        head_branch="main",
+        head_sha=PREVIOUS,
+        repository_id=42,
+        head_repository_id=42,
+    ),
+)
 
 
 class SeedTest(unittest.TestCase):
@@ -84,6 +96,81 @@ class SeedTest(unittest.TestCase):
             )
             self.assertIn("core/patches", run.call_args_list[1].args[0])
             self.assertEqual(run.call_count, 2)
+
+    def quota_with(self, keys, reports):
+        caches = [
+            {"ref": "refs/heads/main", "key": key, "size_in_bytes": 20} for key in keys
+        ]
+        caches.append({"ref": "refs/heads/dev", "key": KEY, "size_in_bytes": 20})
+        responses = [
+            {"active_caches_size_in_bytes": 40},
+            [{"actions_caches": caches}],
+            {**RUN, "run_attempt": 2},
+            [{"artifacts": reports[:1]}, {"artifacts": reports[1:]}],
+        ]
+        with (
+            patch.dict(
+                os.environ,
+                BB_SEED_RUN="123",
+                GITHUB_RUN_ID="456",
+                GITHUB_RUN_ATTEMPT="1",
+            ),
+            patch(
+                "parts.subprocess.check_output", side_effect=map(json.dumps, responses)
+            ) as api,
+            patch("parts.subprocess.run") as run,
+            patch("parts.emit") as emit,
+        ):
+            try:
+                quota()
+            except ValueError:
+                self.assertTrue(all(c.args[0][0] == "git" for c in run.call_args_list))
+                raise
+            self.assertIn("runs/123/artifacts?", api.call_args.args[0][-1])
+            self.assertEqual(
+                run.call_args.args[0][:4], ["gh", "run", "download", "123"]
+            )
+            emit.assert_any_call("seed_revision", PREVIOUS)
+            emit.assert_any_call("prefix", "bb-linux-v1-456-1")
+            return emit
+
+    def test_reuse_unique_common_after_downstream_retry(self):
+        for attempt in (1, 2):
+            with self.subTest(attempt=attempt):
+                prefix = f"bb-linux-v1-123-{attempt}"
+                emit = self.quota_with(
+                    [prefix + "-common"], [{"name": "other"}, REPORT]
+                )
+                emit.assert_any_call("seed_prefix", prefix)
+
+    def test_keys_must_identify_one_real_attempt_of_this_run(self):
+        for keys in (
+            [],
+            ["bb-linux-v1-123-0-common", "bb-linux-v1-123-3-common"],
+            ["bb-linux-v1-123-01-common", "bb-linux-v1-1234-1-common", KEY + "-other"],
+            [KEY, KEY],
+            [KEY, "bb-linux-v1-123-2-common"],
+        ):
+            with self.subTest(keys=keys), self.assertRaises(ValueError):
+                self.quota_with(keys, [REPORT])
+
+    def test_missing_duplicate_expired_or_foreign_report_stops_before_download(self):
+        def changed(**fields):
+            return dict(REPORT, workflow_run={**REPORT["workflow_run"], **fields})
+
+        for reports in (
+            [],
+            [REPORT, REPORT],
+            [dict(REPORT, expired=True)],
+            [dict(REPORT, workflow_run=None)],
+            [changed(id=124)],
+            [changed(head_branch="dev")],
+            [changed(head_sha=CURRENT)],
+            [changed(head_repository_id=41)],
+            [changed(head_repository_id=41, repository_id=41)],
+        ):
+            with self.subTest(reports=reports), self.assertRaises(ValueError):
+                self.quota_with([KEY], reports)
 
     def prepare(self):
         graph = "a" * 64

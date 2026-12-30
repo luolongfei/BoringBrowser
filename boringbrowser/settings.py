@@ -200,6 +200,10 @@ def validate_profile(raw):
             check(u.hostname and u.username is None and u.port != 0, "invalid_url")
         except ValueError:
             raise Error("invalid_url") from None
+    # An application may reuse and later edit the lists passed to configure().
+    for field in ("size", "urls", "tags", "lastTabs"):
+        if field in p:
+            p[field] = list(p[field])
     p["proxy"] = proxy_config(p["proxy"])
     p.update(normalize_preferences(p))
     return p
@@ -212,21 +216,30 @@ def policy(mode, setting):
     )
 
 
-def public(p):
+def profile_snapshot(p):
+    """Detach mutable settings without copying private data or cookie queues."""
     from .startup import PRIVATE
 
+    result = {k: v for k, v in p.items() if k not in PRIVATE and k != "proxy"}
+    proxy = p.get("proxy")
+    result["proxy"] = (
+        {"server": proxy["server"], "authenticated": bool(proxy.get("username"))}
+        if proxy
+        else None
+    )
+    for key in ("size", "urls", "tags", "browsing", "startup"):
+        if (value := result.get(key)) is not None:
+            result[key] = value.copy()
+    if "windowSize" in result.get("startup", {}):
+        result["startup"]["windowSize"] = list(result["startup"]["windowSize"])
+    return result
+
+
+def public(p):
     return {
-        **{k: v for k, v in p.items() if k not in PRIVATE},
+        **profile_snapshot(p),
         "pendingCookieCount": len(p.get("startupCookies", [])),
         "effectivePolicy": policy(p["mode"], p["policy"]),
-        "proxy": (
-            {
-                "server": p["proxy"]["server"],
-                "authenticated": bool(p["proxy"].get("username")),
-            }
-            if p["proxy"]
-            else None
-        ),
     }
 
 

@@ -1,6 +1,13 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, ref, watch } from "vue";
+import {
+  computed,
+  onMounted,
+  onBeforeUnmount,
+  ref,
+  shallowRef,
+  watch,
+} from "vue";
 import { Button as AButton, Input as AInput } from "ant-design-vue";
 import {
   PhArrowLineDown,
@@ -13,28 +20,42 @@ import {
   PhWarningCircle,
 } from "@phosphor-icons/vue";
 import { api, ApiError, type Env } from "./api";
-import { useControlTicket } from "./controlTickets";
+import { useControlTicket, type ControlGrant } from "./controlTickets";
 import { t } from "./i18n";
 import { heartbeatDelay, viewerPoll } from "./viewerPoll";
 
 const props = defineProps<{ env: Env }>();
-const id = props.env.id,
-  instanceId = props.env.instance!.instanceId;
-const { token, signal } = useControlTicket(instanceId);
+const lease = shallowRef(useControlTicket(props.env.instance!.instanceId));
+const { signal } = lease.value;
+const token = computed(() => lease.value.token.value);
+const seconds = computed(() => lease.value.reconnectSeconds.value);
+const renewAfter = computed(() => heartbeatDelay(seconds.value));
 const unavailable = ref(false),
   state = ref(""),
   image = ref(""),
   warning = ref(""),
   text = ref(""),
-  visible = ref(!document.hidden),
+  visible = ref(false),
   verified = ref(false),
   sending = ref(false);
 const controlling = computed(
   () => active() && verified.value && !!token.value && state.value === "paused",
 );
 const interactive = computed(() => controlling.value && !!image.value);
+const canRequest = computed(
+  () =>
+    !sending.value &&
+    !token.value &&
+    state.value === "running" &&
+    !lease.value.requesting.value,
+);
 const status = computed(() => {
-  if (interactive.value) return t("可滚动或用方向键 · 关闭画面后限时重连");
+  if (interactive.value)
+    return seconds.value
+      ? t("可滚动或用方向键 · 断线重连时限 {seconds} 秒", {
+          seconds: seconds.value,
+        })
+      : t("可滚动或用方向键 · 关闭画面后限时重连");
   if (controlling.value) return t("正在获取画面…");
   if (token.value) return t("等待脚本确认暂停，确认前只能查看。");
   if (state.value === "paused" || state.value === "pause_requested")
@@ -46,9 +67,11 @@ const status = computed(() => {
 let generation = 0,
   lastFrame = 0,
   releasing = false,
-  renewAfter = heartbeatDelay();
+  input: AbortController | undefined;
 function active() {
-  return visible.value && !signal.aborted && !unavailable.value;
+  return (
+    visible.value && !document.hidden && !signal.aborted && !unavailable.value
+  );
 }
 
 async function action<T = unknown>(
@@ -63,7 +86,12 @@ async function action<T = unknown>(
   try {
     return await api<T>(
       "v1/window/" + op,
-      { id, instanceId, ticket: token.value, ...body },
+      {
+        id: props.env.id,
+        instanceId: props.env.instance!.instanceId,
+        ticket: op === "snapshot" ? undefined : token.value || undefined,
+        ...body,
+      },
       controller.signal,
     );
   } finally {
@@ -71,22 +99,25 @@ async function action<T = unknown>(
     signal.removeEventListener("abort", abort);
   }
 }
+function stopped(e: unknown) {
+  return (
+    e instanceof ApiError &&
+    [
+      "not_found",
+      "not_running",
+      "instance_changed",
+      "instance_mismatch",
+    ].includes(e.code)
+  );
+}
 function failed(e: unknown) {
   if (signal.aborted || unavailable.value) return;
-  if (e instanceof ApiError) {
-    if (
-      [
-        "not_found",
-        "not_running",
-        "instance_changed",
-        "instance_mismatch",
-      ].includes(e.code)
-    ) {
-      unavailable.value = true;
-      suspend();
-      token.value = "";
-    } else if (e.code === "control_expired") token.value = "";
-  }
+  if (stopped(e)) {
+    unavailable.value = true;
+    suspend();
+    lease.value.clear(token.value);
+  } else if (e instanceof ApiError && e.code === "control_expired")
+    lease.value.clear(token.value);
   warning.value =
     e instanceof ApiError && e.message && e.message !== e.code
       ? e.message
@@ -101,10 +132,10 @@ const renewal = viewerPoll(
       "heartbeat",
       {},
       controller,
-      renewAfter,
+      renewAfter.value,
     ),
   (data) => {
-    renewAfter = heartbeatDelay(data.reconnectSeconds);
+    lease.value.renew(data.reconnectSeconds);
     verified.value = true;
     if (!image.value) state.value = data.state;
   },
@@ -120,12 +151,17 @@ const renewal = viewerPoll(
     verified.value = false;
     failed(error);
   },
-  () => (active() && token.value ? renewAfter : undefined),
+  () => (active() && token.value ? renewAfter.value : undefined),
 );
 const frames = viewerPoll(
   (controller) =>
     action<{ image: string; state: string }>("snapshot", {}, controller),
   (snap) => {
+    if (token.value && ["running", "ended", "expiring"].includes(snap.state)) {
+      // Automation has resumed. Keep this frame as the first read-only snapshot.
+      lease.value.clear(token.value);
+      frames.schedule();
+    }
     lastFrame = performance.now();
     state.value = snap.state;
     image.value = "data:image/jpeg;base64," + snap.image;
@@ -144,7 +180,7 @@ watch(
   () => {
     renewal.stop();
     frames.stop();
-    cancelWheel();
+    cancelInput();
     verified.value = false;
     state.value = image.value = text.value = "";
     if (token.value) void renewal.start();
@@ -155,20 +191,22 @@ watch(
 
 async function send(op: string, body: Record<string, unknown> = {}) {
   if (!active() || sending.value) return;
+  if (op === "request") {
+    if (!canRequest.value) return;
+  } else if (op === "release" ? !token.value : !interactive.value) return;
+  if (op === "text" && !body.text) return;
   const turn = generation;
+  const owner = lease.value;
   const ticket = token.value;
+  let command: AbortController | undefined;
   sending.value = true;
   if (op !== "wheel") cancelWheel();
   if (op === "request" || op === "release") frames.stop();
   try {
     if (op === "request") {
-      const data = await action<{ ticket: string; reconnectSeconds?: number }>(
-        op,
-      );
-      if (ticket !== token.value || signal.aborted) return;
-      renewAfter = heartbeatDelay(data.reconnectSeconds);
-      token.value = data.ticket;
-      if (turn !== generation) return;
+      const grant = await owner.request(() => action<ControlGrant>(op));
+      if (!grant || grant.ticket !== owner.token.value || turn !== generation)
+        return;
       verified.value = true;
       state.value = "pause_requested";
     } else if (op === "release") {
@@ -176,26 +214,38 @@ async function send(op: string, body: Record<string, unknown> = {}) {
       releasing = true;
       await action(op);
       // A reopened viewer may have obtained another lease while this reply was pending.
-      if (ticket !== token.value) return;
-      token.value = "";
+      owner.clear(ticket);
     } else {
-      if (!interactive.value) return;
-      await action(op, body);
+      frames.invalidate();
+      input = command = new AbortController();
+      await action(op, body, command);
       if (ticket !== token.value || turn !== generation) return;
       if (op === "text" && body.text === text.value) text.value = "";
     }
     if (turn === generation) warning.value = "";
   } catch (e) {
+    if (
+      turn !== generation &&
+      (stopped(e) || (e instanceof ApiError && e.code === "control_expired"))
+    )
+      owner.clear(ticket);
     if (turn !== generation || ticket !== token.value) return;
     failed(e);
     if (op === "release" && token.value) void renewal.start();
   } finally {
-    releasing = false;
-    sending.value = false;
-    // Let scrolling settle before capturing, but keep showing progress on long gestures.
-    frames.schedule(
-      turn !== generation ? 0 : performance.now() - lastFrame >= 300 ? 32 : 90,
-    );
+    if (owner === lease.value && command === input) {
+      input = undefined;
+      releasing = false;
+      sending.value = false;
+      // Let scrolling settle before capturing, but keep showing progress on long gestures.
+      frames.schedule(
+        turn !== generation
+          ? 0
+          : performance.now() - lastFrame >= 300
+            ? 32
+            : 90,
+      );
+    }
   }
 }
 
@@ -216,6 +266,14 @@ function cancelWheel() {
   clearTimeout(wheelTimer);
   wheelTimer = 0;
   pending = undefined;
+}
+function cancelInput() {
+  cancelWheel();
+  if (input) {
+    input.abort();
+    input = undefined;
+    sending.value = false;
+  }
 }
 function flushWheel() {
   if (!interactive.value || !pending) return cancelWheel();
@@ -288,12 +346,13 @@ function suspend() {
   visible.value = false;
   renewal.stop();
   frames.stop();
-  cancelWheel();
+  cancelInput();
   state.value = image.value = "";
   verified.value = false;
 }
 function visibilityChanged() {
-  if (unavailable.value || signal.aborted) return;
+  if (unavailable.value || signal.aborted || visible.value === !document.hidden)
+    return;
   if (document.hidden) suspend();
   else {
     visible.value = true;
@@ -301,6 +360,20 @@ function visibilityChanged() {
     void frames.start();
   }
 }
+watch(
+  [() => props.env.id, () => props.env.instance?.instanceId],
+  ([, instanceId]) => {
+    suspend();
+    sending.value = releasing = false;
+    unavailable.value = !instanceId;
+    warning.value = instanceId ? "" : t("实例已停止。");
+    text.value = "";
+    if (!instanceId) return;
+    lease.value = useControlTicket(instanceId);
+    visibilityChanged();
+  },
+  { flush: "sync" },
+);
 onMounted(() => {
   document.addEventListener("visibilitychange", visibilityChanged);
   visibilityChanged();
@@ -342,7 +415,7 @@ onBeforeUnmount(() => {
         <AButton
           v-if="!token"
           type="primary"
-          :disabled="sending || state !== 'running'"
+          :disabled="!canRequest"
           @click="send('request')"
         >
           <template #icon

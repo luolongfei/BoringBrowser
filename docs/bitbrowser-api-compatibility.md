@@ -21,8 +21,8 @@
 | `/browser/close` | 基础实现 | 按环境 ID 关闭，已停止时重复调用仍成功。可附加 `instanceId` 校验目标。 |
 | `/browser/closing/reset` | 部分 | 检查关闭状态，实际仍在关闭时返回错误，不强制改写运行状态。 |
 | `/browser/delete` | 基础实现 | 永久删除已停止的环境及其本地配置目录。 |
-| `/browser/detail` | 部分 | 返回窗口设置、`opened`、代理类型、主机、端口与认证标志。隐藏平台账号、代理凭据和 Cookie 内容。 |
-| `/browser/list` | 部分 | 按组、ID、名称子串、备注、`opened` 和序号过滤。单管理员下 `ownedByMe` 不改变范围。 |
+| `/browser/detail` | 部分 | 返回窗口设置、`opened`、代理地址与认证标志。隐藏平台账号、代理凭据和 Cookie 内容。 |
+| `/browser/list` | 部分 | 先按授权组和条件筛选，再排序分页。支持 `groupId`、`ids`、名称子串、`remark` 精确匹配、`opened` 和序号。省略 `remark` 不限备注，传 `""` 只查空备注。 |
 | `/windowbounds` | 部分 | [本机 X11](desktop.md) 宫格或斜排。`ids` 优先于 `seqlist`。仅授权范围内的可见窗口。 |
 | `/windowbounds/flexable` | 部分 | 按屏幕工作区自适应排列。省略 `seqlist` 或传 `[]` 选中全部授权窗口。 |
 | `/browser/group/update` | 基础实现 | 按 `browserIds` 移动到 `groupId`，源和目标分组都需授权。 |
@@ -50,6 +50,8 @@
 | `/utils/readexcel` | 未支持 | 根据客户端路径读取主机上的表格文件。 |
 
 ### 窗口设置
+
+同一写请求只能使用一种目标字段（`id`、`ids` 或 `browserIds`）。混用时整批拒绝。
 
 新增、修改和批量修改共用以下字段。只提交要改的字段。布尔开关传 `true` 或 `false`，省略时保留各窗口原值。列表和详情返回保存的设置。
 
@@ -79,6 +81,7 @@
 
 ### 打开与连接
 
+- 窗口列表和详情只返回本地自建窗口。`belongToMe` 为 `true`，`isShare`、`isDelete`、`isRemove` 为 `0`。`ownedByMe` 不改变密钥授权范围。
 - 窗口按 `seq` 精确查找，或按 `minSeq`、`maxSeq` 闭区间过滤。两种方式互斥。`sort` 接受 `asc`（默认）和 `desc`。启动和停止中的窗口不计为已打开。
 - `queue=true` 串行处理排队启动，轮到时复核权限。已占用的环境仍报错。`ignoreDefaultUrls=true` 时可传仅本次生效的 HTTP(S) `newPageUrl`，不恢复或替换上次标签页。
 - `args` 只接受 `--headless`、`--headless=new` 和映射为临时模式的 `--incognito`，不透传命令行。

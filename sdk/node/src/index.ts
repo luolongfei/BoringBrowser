@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { request as http, type IncomingMessage } from "node:http";
+import { request as https } from "node:https";
 import { createInterface } from "node:readline";
+import { json } from "node:stream/consumers";
 import { chromium, type Browser, type BrowserContext } from "playwright-core";
 import { configureBrowsing, type Browsing } from "./browsing.js";
 
@@ -139,6 +142,13 @@ export type InstanceInfo = Readonly<
   }
 >;
 type InstanceRef = Pick<InstanceInfo, "id" | "instanceId">;
+export type CacheUsage = {
+  profiles: number;
+  directories: number;
+  files: number;
+  bytes: number;
+  partial: boolean;
+};
 export type InstanceResources = InstanceRef & {
   processes: number;
   pssMiB: number | null;
@@ -217,9 +227,54 @@ function deadline(value: number) {
   return value;
 }
 
+// fetch can time out waiting for headers before an inherited queue or a
+// checkpoint completes. Use a single, non-replayed request for these waits.
+async function waitResponse(
+  url: string,
+  headers: Record<string, string>,
+  body: string,
+  signal: AbortSignal,
+) {
+  const request = url.startsWith("https:") ? https : http;
+  const response = await new Promise<IncomingMessage>((resolve, reject) => {
+    request(
+      url,
+      {
+        method: "POST",
+        headers: { ...headers, "content-length": Buffer.byteLength(body) },
+        signal,
+        agent: false,
+      },
+      resolve,
+    )
+      .once("error", reject)
+      .end(body);
+  });
+  const status = response.statusCode ?? 0;
+  if (status >= 300 && status < 400) {
+    response.destroy();
+    throw new Error("unexpected_redirect");
+  }
+  return { ok: status >= 200 && status < 300, json: () => json(response) };
+}
+
+function checkInstance(info: Instance, id: string, expected?: string) {
+  // Don't attach to a different profile or issue cleanup without a generation.
+  if (
+    typeof id !== "string" ||
+    !id ||
+    info?.id !== id ||
+    typeof info.instanceId !== "string" ||
+    !info.instanceId
+  )
+    throw new Error("invalid_response");
+  if (expected !== undefined && info.instanceId !== expected)
+    throw new Error("instance_changed");
+}
+
 export class Client {
   #child?: ChildProcessWithoutNullStreams;
-  #remote?: { url: string; apiKey: string };
+  #remote?: { url: string; apiKey: string; pending: Set<AbortController> };
   #jobs = new Map<number, Job>();
   #nextId = 0;
   private closed = false;
@@ -299,19 +354,27 @@ export class Client {
       !["http:", "https:"].includes(base.protocol) ||
       base.username ||
       base.password ||
-      base.search ||
-      base.hash
+      base.href.includes("?") ||
+      base.href.includes("#")
     )
       throw new Error("invalid_api_url");
     if (typeof apiKey !== "string" || !apiKey.trim())
       throw new Error("invalid_api_key");
     const client = new Client(options.timeoutMs);
-    client.#remote = { url: base.href.replace(/\/$/, ""), apiKey };
+    client.#remote = {
+      url: base.href.replace(/\/$/, ""),
+      apiKey,
+      pending: new Set(),
+    };
     return client;
   }
   async call<T = unknown>(path: string, data: Payload = {}): Promise<T> {
     if (this.closed) throw new Error("driver_disconnected");
-    if (!path.startsWith("/") || path.startsWith("//"))
+    if (
+      typeof path !== "string" ||
+      !path.startsWith("/") ||
+      /\/\/|\.\.|[\\?#%\s]/.test(path)
+    )
       throw new Error("invalid_api_path");
     if (
       path === "/v1/environments/account" ||
@@ -320,12 +383,12 @@ export class Client {
       throw new Error("forbidden");
     // The saved wait is known only to the driver. Reserve its maximum in the
     // transport deadline without writing a launch override.
-    const wait =
-      path !== "/v1/start"
-        ? 0
-        : data.wait_ms === undefined
-          ? maxWaitMs
-          : data.wait_ms;
+    const opening = path === "/v1/start" || path === "/browser/open";
+    const wait = !opening
+      ? 0
+      : path === "/browser/open" || data.wait_ms === undefined
+        ? maxWaitMs
+        : data.wait_ms;
     if (
       typeof wait !== "number" ||
       !Number.isSafeInteger(wait) ||
@@ -340,41 +403,50 @@ export class Client {
         : this.timeoutMs + wait;
     let result: Envelope;
     if (this.#remote) {
-      const signal = timeout ? AbortSignal.timeout(timeout) : undefined;
       const body = JSON.stringify(data);
-      let response: Response;
+      const { url, apiKey, pending } = this.#remote;
+      const headers = {
+        "content-type": "application/json",
+        "x-api-key": apiKey,
+      };
+      const controller = new AbortController();
+      const { signal } = controller;
+      const timer = timeout
+        ? setTimeout(() => controller.abort(), timeout).unref()
+        : undefined;
+      pending.add(controller);
+      let ok: boolean | undefined;
       try {
-        response = await fetch(this.#remote.url + path, {
-          method: "POST",
-          redirect: "error",
-          signal,
-          headers: {
-            "content-type": "application/json",
-            "x-api-key": this.#remote.apiKey,
-          },
-          body,
-        });
-      } catch {
-        throw new Error(
-          signal?.aborted ? "request_timeout" : "driver_disconnected",
-        );
-      }
-      try {
+        const response =
+          opening || !timeout
+            ? await waitResponse(url + path, headers, body, signal)
+            : await fetch(url + path, {
+                method: "POST",
+                redirect: "error",
+                signal,
+                headers,
+                body,
+              });
+        ok = response.ok;
         result = (await response.json()) as Envelope;
       } catch {
+        // Native errors can contain the API URL, headers or a partial response.
+        if (this.closed) throw new Error("driver_disconnected");
+        if (signal.aborted) throw new Error("request_timeout");
         throw new Error(
-          signal?.aborted ? "request_timeout" : "invalid_response",
+          ok === undefined ? "driver_disconnected" : "invalid_response",
         );
+      } finally {
+        clearTimeout(timer);
+        pending.delete(controller);
       }
-      if (!response.ok && result?.success !== false)
-        throw new Error("request_failed");
+      if (!ok && result?.success !== false) throw new Error("request_failed");
     } else {
       const requestId = ++this.#nextId;
       const request = JSON.stringify({ requestId, path, data }) + "\n";
       if (Buffer.byteLength(request) > 1024 ** 2)
         throw new Error("request_too_large");
       // Reserve room for stop/finish even when every launch is waiting.
-      const opening = path === "/v1/start" || path === "/browser/open";
       if (this.#jobs.size >= (opening ? 32 : 64))
         throw new Error("driver_busy");
       result = await new Promise<Envelope>((resolve, reject) => {
@@ -442,11 +514,21 @@ export class Client {
       id,
     });
   }
+  /** Permanently remove a stopped profile and its data directory. */
+  async delete(id: string) {
+    return this.call<Record<string, never>>("/v1/environments/delete", { id });
+  }
   async clearCache(ids: string[], includeExtensionCache = false) {
     return this.call<{ profiles: number; directories: number }>(
       "/v1/environments/clear-cache",
       { ids, includeExtensionCache },
     );
+  }
+  async cacheUsage(ids: string[], includeExtensionCache = false) {
+    return this.call<CacheUsage>("/v1/environments/cache-usage", {
+      ids,
+      includeExtensionCache,
+    });
   }
   async displays() {
     return this.call<Display[]>("/alldisplays");
@@ -466,24 +548,54 @@ export class Client {
       ...(waitMs === undefined ? {} : { wait_ms: waitMs }),
       ...(ignoreUrls === undefined ? {} : { ignore_urls: ignoreUrls }),
     });
+    checkInstance(info, id);
     try {
       return await Session.attach(this, info);
     } catch (err) {
-      if (info?.instanceId)
-        await this.call("/v1/stop", { id, instanceId: info.instanceId }).catch(
-          () => {},
-        );
+      await this.call("/v1/stop", { id, instanceId: info.instanceId }).catch(
+        () => {},
+      );
       throw err;
     }
   }
-  async connect(id: string) {
-    return Session.attach(
-      this,
-      await this.call<Instance>("/v1/connect", { id }),
-    );
+  /** Finish even on callback failure. A resident browser stays available. */
+  async task<T>(
+    id: string,
+    callback: (session: Session) => T | PromiseLike<T>,
+    options: Options = {},
+  ): Promise<Awaited<T>> {
+    if (typeof callback !== "function") throw new TypeError("invalid_callback");
+    const start = { ...options, requireAttachment: true };
+    const session = await this.launch(id, start);
+    let completed = false;
+    try {
+      const result = await callback(session);
+      completed = true;
+      return result;
+    } finally {
+      try {
+        await session.finish();
+      } catch (error) {
+        // A failed finish request can leave the CDP transport attached.
+        // Release it locally without replaying a request or masking the task.
+        await session.disconnect().catch(() => {});
+        if (completed) throw error;
+      }
+    }
+  }
+  async connect(id: string, { instanceId }: { instanceId?: string } = {}) {
+    if (
+      instanceId !== undefined &&
+      (typeof instanceId !== "string" || !instanceId)
+    )
+      throw new Error("invalid_request");
+    const info = await this.call<Instance>("/v1/connect", { id, instanceId });
+    checkInstance(info, id, instanceId);
+    return Session.attach(this, info);
   }
   #disconnect() {
     this.closed = true;
+    for (const controller of this.#remote?.pending ?? []) controller.abort();
     for (const job of this.#jobs.values())
       job.reject(new Error("driver_disconnected"));
     this.#jobs.clear();
@@ -507,14 +619,37 @@ export class Client {
 }
 export class Session {
   readonly context: BrowserContext;
+  readonly #identity: InstanceRef;
+  readonly #size: Instance["size"];
+  readonly #preferences: Preferences;
+  readonly #browsing?: Browsing;
   private constructor(
     private client: Client,
     readonly info: Instance & { preferences: Preferences },
     private browser: Browser,
   ) {
     this.context = browser.contexts()[0];
+    // Public metadata is a snapshot. User edits must never retarget a command.
+    this.#identity = Object.freeze({
+      id: info.id,
+      instanceId: info.instanceId,
+    });
+    this.#size = [...info.size];
+    this.#preferences = { ...info.preferences };
+    this.#browsing = info.browsing && { ...info.browsing };
   }
   static async attach(client: Client, info: Instance) {
+    // BitBrowser-compatible replies repeat the single-use ticket in both
+    // HTTP discovery URLs. Keep the original response owned by the caller.
+    const snapshot: Instance & {
+      preferences: Preferences;
+      http?: string;
+      httpUrl?: string;
+    } = { ...info, preferences: { ...defaults, ...info.preferences }, ws: "" };
+    delete snapshot.http;
+    delete snapshot.httpUrl;
+    if (Array.isArray(info.size)) snapshot.size = [...info.size];
+    if (info.browsing) snapshot.browsing = { ...info.browsing };
     let browser: Browser;
     try {
       // A default CDP attachment would replace the driver's media settings.
@@ -530,11 +665,7 @@ export class Session {
       await browser.close().catch(() => {});
       throw new Error("missing_context");
     }
-    const preferences = { ...defaults, ...info.preferences };
-    return new Session(client, { ...info, preferences, ws: "" }, browser);
-  }
-  private ref() {
-    return { id: this.info.id, instanceId: this.info.instanceId };
+    return new Session(client, snapshot, browser);
   }
   get page() {
     return this.context.pages()[0];
@@ -543,7 +674,7 @@ export class Session {
     const settings: ContextOptions =
       "server" in options ? { proxy: options } : options;
     const preferences = contextPreferences(
-      this.info.preferences,
+      this.#preferences,
       settings.preferences,
     );
     let { proxy } = settings;
@@ -551,7 +682,7 @@ export class Session {
     if (proxy?.server.startsWith("socks5:") && proxy?.username) {
       const route = await this.client.call<Proxy & { routeId?: string }>(
         "/v1/context-route",
-        { ...this.ref(), proxy },
+        { ...this.#identity, proxy },
       );
       routeId = route.routeId;
       proxy = { server: route.server };
@@ -559,10 +690,10 @@ export class Session {
     const release = async () => {
       if (routeId)
         await this.client
-          .call("/v1/context-route/release", { ...this.ref(), routeId })
+          .call("/v1/context-route/release", { ...this.#identity, routeId })
           .catch(() => {});
     };
-    const [width, height] = this.info.size;
+    const [width, height] = this.#size;
     try {
       const context = await this.browser.newContext({
         proxy,
@@ -570,7 +701,7 @@ export class Session {
         ...preferences,
       });
       try {
-        await configureBrowsing(this.browser, context, this.info.browsing);
+        await configureBrowsing(this.browser, context, this.#browsing);
       } catch {
         await context.close().catch(() => {});
         throw new Error("invalid_browsing");
@@ -583,17 +714,17 @@ export class Session {
     }
   }
   async checkpoint() {
-    await this.client.call("/v1/checkpoint", this.ref());
+    await this.client.call("/v1/checkpoint", this.#identity);
   }
   async resources() {
-    return this.client.resources(this.ref());
+    return this.client.resources(this.#identity);
   }
   async disconnect() {
     if (this.browser.isConnected()) await this.browser.close();
   }
   private async end(path: string) {
     try {
-      await this.client.call(path, this.ref());
+      await this.client.call(path, this.#identity);
     } catch (error) {
       if (!(error instanceof Error && error.message === "not_running"))
         throw error;

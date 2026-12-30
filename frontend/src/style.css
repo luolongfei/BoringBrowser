@@ -549,6 +549,20 @@ td small {
     animation-iteration-count: 1 !important;
   }
 }
+@container workspace (1040px < width <= 1240px) {
+  .profiles :is(th, td) {
+    padding-inline: clamp(8px, 5cqi - 44px, 18px);
+  }
+  .profiles .clip {
+    max-width: 13cqi;
+  }
+  .profiles .identity small {
+    max-width: 11cqi;
+  }
+  .profiles td .profile-link {
+    max-width: 14cqi;
+  }
+}
 @container workspace (max-width: 1040px) {
   .compact-order {
     display: flex;

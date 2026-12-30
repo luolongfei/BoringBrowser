@@ -22,7 +22,7 @@ async def main():
 asyncio.run(main())
 ```
 
-清理已停止环境的缓存用 `await api.clear_cache(env_id)`。
+用 `await api.cache_usage(env_id)` 估算缓存，`await api.clear_cache(env_id)` 清理。两者都可传多个已停止环境的 ID。
 
 Linux 下，`await task.resources()` 或 `await api.resources(instance)` 测量约 0.5 秒，返回进程数 `processes`、总内存 `pssMiB`、单核百分比 `cpuPercent` 和采样时长 `sampleMs`。缺测返回 `null`。其他系统返回 `resources_unavailable`。
 
@@ -37,10 +37,11 @@ Linux 下，`await task.resources()` 或 `await api.resources(instance)` 测量�
 | `/v1/environments/create` | 新建环境，返回 `id` |
 | `/v1/environments/detail`、`/v1/environments/edit` | 传 `id`。停止后可提交变更字段 |
 | `/v1/environments/delete` | 永久删除已停止环境及其持久化目录 |
+| `/v1/environments/cache-usage` | 参数同清理接口。返回环境数、目录数、文件数和逻辑字节数 `bytes`。`partial=true` 表示统计不完整 |
 | `/v1/environments/clear-cache` | 传 `ids`（1–100 个已停止环境）。`includeExtensionCache` 可同时清理扩展安装包缓存。保留 Cookie、站点存储和扩展设置 |
 | `/v1/instances` | 列出授权实例和 `instanceId` |
 | `/v1/instances/resources` | 传 `id` 和 `instanceId`，按需采样 Linux 浏览器进程树 |
-| `/v1/start` | 必传 `id`，可选 `mode`、`policy`、`proxy`、`preferences`、`browsing`、`wait_ms`、`ignore_urls`、[桌面模式](desktop.md)的 `headed` |
+| `/v1/start` | 必传 `id`，可选 `mode`、`policy`、`proxy`、`preferences`、`browsing`、`wait_ms`、`ignore_urls`、`requireAttachment`、[桌面模式](desktop.md)的 `headed` |
 | `/v1/connect` | 为运行中实例签发新连接票据 |
 | `/v1/checkpoint` | 在安全位置确认人工接管请求 |
 | `/v1/finish`、`/v1/stop` | 前者结束任务，常驻实例保留。后者关闭实例 |
@@ -51,6 +52,8 @@ Linux 下，`await task.resources()` 或 `await api.resources(instance)` 测量�
 Cookie 接口仅接受 `/v1/instances` 列出的 `context`。CDP 创建的上下文直接调用 SDK 的 `context.cookies()`。
 
 操作运行中的任务时同时传 `id` 和 `instanceId`，防止误操作新实例。`data.ws` 仅可用一次，60 秒内连接。重连前先断开已有连接。禁止记录连接地址和凭据。
+
+`/v1/start` 默认允许独立运行。Python 和 Node.js 的 `client.task` 自动传 `requireAttachment: true`。启动后 60 秒内没有成功连接 CDP，也没有确认人工接管时，驱动回收该实例。已接管的任务按[接管规则](#人工接管)处理。关闭远程客户端会取消本客户端的等待，已提交的操作不会自动重试。
 
 ## 配置
 

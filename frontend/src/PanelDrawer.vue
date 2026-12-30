@@ -14,6 +14,7 @@ import { Drawer as ADrawer, Button as AButton } from "ant-design-vue";
 import {
   PhBrowsers,
   PhCookie,
+  PhFolders,
   PhMonitor,
   PhSlidersHorizontal,
   PhX,
@@ -29,6 +30,7 @@ const icons = {
   details: PhBrowsers,
   cookies: PhCookie,
   view: PhMonitor,
+  organize: PhFolders,
 };
 const props = defineProps<{
   title: string;

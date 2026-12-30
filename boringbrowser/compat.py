@@ -91,18 +91,26 @@ def merge_window_fields(profile, params, data):
     return result
 
 
-def paginate(rows, data, *, all_groups=False):
+def _page_params(data, *, all_groups=False):
     page = data.get("page", 0)
     size = data.get("pageSize", 10)
     check(type(page) is int and page >= 0 and type(size) is int and size > 0)
-    size = 100 if all_groups else min(size, 100)
-    return dict(
-        list=rows[page * size : (page + 1) * size],
-        totalNum=len(rows),
-        total=len(rows),
-        page=page,
-        pageSize=size,
-    )
+    return page, 100 if all_groups else min(size, 100)
+
+
+def _page(items, total, page, size):
+    return {
+        "list": items,
+        "totalNum": total,
+        "total": total,
+        "page": page,
+        "pageSize": size,
+    }
+
+
+def paginate(rows, data, *, all_groups=False):
+    page, size = _page_params(data, all_groups=all_groups)
+    return _page(rows[page * size : (page + 1) * size], len(rows), page, size)
 
 
 def selected_ids(data, field="ids", *, limit=1000, allow_empty=False):
@@ -126,8 +134,9 @@ def group_page(groups, order, allowed, data):
     return paginate(rows, data, all_groups=all_groups)
 
 
-def window_page(profiles, opened, data, view):
-    """Count and page profile references before building any public response."""
+def window_page(profiles, opened, data, view, authorized):
+    """Count authorized matches, keeping only the requested page in store order."""
+    page, size = _page_params(data)
     sort = data.get("sort", "asc")
     check(sort in ("asc", "desc"))
     for field in ("ownedByMe", "opened"):
@@ -142,22 +151,49 @@ def window_page(profiles, opened, data, view):
     check(high is None or high >= low)
     by_id = selected_ids(data, allow_empty=True) if "ids" in data else None
     name = data.get("name", "").casefold()
+    remark = data.get("remark")
+    group = data.get("groupId")
+    active = data.get("opened")
+
     # The local store has a single owner. ownedByMe never widens key scope.
-    rows = [
-        p
-        for p in profiles
-        if (by_id is None or p["id"] in by_id)
-        and (not data.get("groupId") or p["groupId"] == data["groupId"])
-        and (not name or name in p["name"].casefold())
-        and (not data.get("remark") or p["remark"] == data["remark"])
-        and p["seq"] >= low
-        and (high is None or p["seq"] <= high)
-        and ("opened" not in data or (p["id"] in opened) == data["opened"])
-    ]
-    rows.sort(key=lambda p: p["seq"], reverse=sort == "desc")
-    page = paginate(rows, data)
-    page["list"] = [view(p) for p in page["list"]]
-    return page
+    def matches(rows):
+        return (
+            p
+            for p in rows
+            if authorized(p)
+            and (by_id is None or p["id"] in by_id)
+            and (not group or p["groupId"] == group)
+            and (not name or name in p["name"].casefold())
+            and (remark is None or p["remark"] == remark)
+            and p["seq"] >= low
+            and (high is None or p["seq"] <= high)
+            and (active is None or (p["id"] in opened) == active)
+        )
+
+    # Store.put appends increasing sequence numbers. A reordered snapshot can
+    # still be served correctly by sorting its authorized matches on demand.
+    descending = sort == "desc"
+    start = page * size
+    stop = start + size
+    items = []
+    total = 0
+    previous = None
+    for p in matches(reversed(profiles) if descending else profiles):
+        seq = p["seq"]
+        if previous is not None and (
+            seq >= previous if descending else seq <= previous
+        ):
+            ordered = sorted(
+                matches(profiles), key=lambda row: row["seq"], reverse=descending
+            )
+            items = ordered[start:stop]
+            total = len(ordered)
+            break
+        previous = seq
+        if start <= total < stop:
+            items.append(p)
+        total += 1
+    return _page([view(p) for p in items], total, page, size)
 
 
 def window_fields(item):
@@ -171,6 +207,11 @@ def window_fields(item):
         "platform": platform if _public_platform(platform) else "",
         "url": ",".join(item["urls"]),
         "isSynOpen": 0,
+        # Single-admin profiles are never shared and deleted rows are removed.
+        "belongToMe": True,
+        "isShare": 0,
+        "isDelete": 0,
+        "isRemove": 0,
         "workbench": "localserver" if startup.get("showHome") else "disable",
         "abortImageMaxSize": browsing.get("imageLimitKiB", 0),
         **{key: browsing.get(name, False) for key, name in _BROWSING_FIELDS.items()},

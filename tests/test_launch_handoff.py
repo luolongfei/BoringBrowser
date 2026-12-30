@@ -1,0 +1,329 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""A launch that requires CDP belongs to the client only after a successful upgrade."""
+
+import asyncio
+import tempfile
+from collections import Counter
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import pytest
+from aiohttp import ClientSession, web
+from aiohttp.test_utils import TestClient, TestServer
+
+from boringbrowser import Client, Driver, Error, Session
+from boringbrowser.control import control
+from boringbrowser.server import frontend, supervise
+
+KEY = "synthetic-handoff-only"
+
+
+@asynccontextmanager
+async def gateway(sock):
+    async with (
+        TestServer(frontend(sock)) as server,
+        Client(server.make_url("/"), KEY) as client,
+    ):
+        yield client
+
+
+@pytest.fixture
+async def supervisor(monkeypatch):
+    monkeypatch.delenv("BB_TLS_CERT", raising=False)
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        root = Path(tmp)
+        sock = root / "run" / "driver.sock"
+        async with supervise(root, sock, {KEY: "*"}, port=0) as api:
+            api.relay._lifetime = 0.25
+            yield api, sock
+
+
+@pytest.fixture
+async def service(supervisor, monkeypatch):
+    async def echo(request):
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        async for msg in ws:
+            await ws.send_str(msg.data)
+        return ws
+
+    async def ready(*_):
+        pass
+
+    async def open_browser(session, *_):
+        session.endpoint = str(upstream.make_url("/cdp").with_scheme("ws"))
+        session.phase = "running"
+
+    peer = web.Application()
+    peer.router.add_get("/cdp", echo)
+    monkeypatch.setattr(Driver, "_ensure_runtime", ready)
+    monkeypatch.setattr(Session, "_open", open_browser)
+    async with TestServer(peer) as upstream:
+        yield supervisor
+
+
+async def until(condition):
+    async with asyncio.timeout(4):
+        while not condition():
+            await asyncio.sleep(0.01)
+
+
+async def drained(api):
+    await until(lambda: not api.relay.tickets and api.relay._expiry is None)
+
+
+@pytest.mark.parametrize("value", [None, 0, 1, "true", [], {}])
+async def test_attachment_flag_is_strict_before_launch(service, value):
+    api, sock = service
+    ident = api.driver.configure()
+    async with gateway(sock) as client:
+        with pytest.raises(Error) as failed:
+            await client.call("/v1/start", id=ident, requireAttachment=value)
+        assert failed.value.status == 400
+    assert not api.driver.running and not api.relay.tickets
+
+
+async def test_plain_and_console_launch_do_not_require_cdp(service, tmp_path):
+    api, sock = service
+    ids = [api.driver.configure() for _ in range(3)]
+    (tmp_path / "assets").mkdir()
+    password = "synthetic-test-admin"
+    csrf = {"X-BB-Request": "1"}
+    async with (
+        gateway(sock) as client,
+        TestClient(TestServer(frontend(sock, tmp_path, password))) as ui,
+    ):
+        await client.call("/v1/start", id=ids[0])
+        await client.call("/v1/start", id=ids[1], requireAttachment=False)
+        assert (
+            await ui.post("/api/login", json={"password": password}, headers=csrf)
+        ).ok
+        response = await ui.post("/api/v1/start", json={"id": ids[2]}, headers=csrf)
+        assert response.ok
+        await drained(api)
+        assert {row["id"] for row in await client.instances()} == set(ids)
+
+
+@pytest.mark.parametrize("mode", ["temporary", "persistent", "resident"])
+async def test_discovery_or_reissued_ticket_is_not_a_connection(service, mode):
+    api, sock = service
+    ident = api.driver.configure(mode=mode)
+    async with gateway(sock) as client, ClientSession() as http:
+        launch = await client.call("/v1/start", id=ident, requireAttachment=True)
+        session = api.driver.running[ident]
+        url = launch["ws"].replace("ws://", "http://", 1) + "/json/version"
+        async with http.get(url) as response:
+            assert response.status == 200
+        await client.call("/v1/connect", id=ident, instanceId=session.id)
+        # No further call or API process should be needed to trigger cleanup.
+    await asyncio.wait_for(session.closed.wait(), 4)
+    await drained(api)
+    assert not api.driver.running
+    assert not list(api.driver.store.root.glob("bb-*"))
+
+
+@pytest.mark.parametrize("reissued", [False, True])
+async def test_connected_then_detached_survives_the_original_deadline(
+    service, reissued
+):
+    api, sock = service
+    ident = api.driver.configure()
+    async with gateway(sock) as client:
+        launch = await client.call("/v1/start", id=ident, requireAttachment=True)
+        current = api.driver.running[ident]
+        ticket = await client.call("/v1/connect", id=ident) if reissued else launch
+        async with ClientSession() as http, http.ws_connect(ticket["ws"]) as ws:
+            await ws.send_str("test")
+            assert await ws.receive_str(timeout=2) == "test"
+        await until(lambda: not current.connections)
+        # Retain an unused ticket as a deadline marker even if the first was consumed.
+        await client.call("/v1/connect", id=ident)
+    await drained(api)
+    async with gateway(sock) as replacement:
+        assert [row["instanceId"] for row in await replacement.instances()] == [
+            current.id
+        ]
+        assert not current.stopping
+
+
+async def test_expired_grant_cannot_stop_replacement_for_same_environment(service):
+    api, sock = service
+    ident = api.driver.configure()
+    async with gateway(sock) as client:
+        first = await client.call("/v1/start", id=ident, requireAttachment=True)
+        old = api.driver.running[ident]
+        await client.stop(first)
+        second = await client.call("/v1/start", id=ident)
+        await drained(api)
+        assert old.closed.is_set() and old.id != second["instanceId"]
+        assert api.driver.running[ident].id == second["instanceId"]
+
+
+async def test_incomplete_upgrade_does_not_claim_launch(service):
+    api, sock = service
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def delayed(request):
+        entered.set()
+        await release.wait()
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        await ws.close()
+        return ws
+
+    ident = api.driver.configure()
+    peer = web.Application()
+    peer.router.add_get("/slow", delayed)
+    async with (
+        TestServer(peer) as upstream,
+        gateway(sock) as client,
+        ClientSession() as http,
+    ):
+        info = await client.call("/v1/start", id=ident, requireAttachment=True)
+        session = api.driver.running[ident]
+        session.endpoint = str(upstream.make_url("/slow").with_scheme("ws"))
+
+        async def connect():
+            async with http.ws_connect(info["ws"]) as ws:
+                await ws.receive(timeout=2)
+
+        pending = asyncio.create_task(connect())
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            await asyncio.wait_for(session.closed.wait(), 4)
+            assert not session.connections and ident not in api.driver.running
+        finally:
+            release.set()
+            await asyncio.gather(pending, return_exceptions=True)
+        await drained(api)
+
+
+async def test_resident_handoff_invalidates_deadline_of_previous_generation(service):
+    api, sock = service
+    ident = api.driver.configure(mode="resident")
+    async with gateway(sock) as client:
+        first = await client.call("/v1/start", id=ident, requireAttachment=True)
+        session = api.driver.running[ident]
+        await control(session, "request", {}, 0.04)
+        with pytest.raises(Error, match="task_ended"):
+            await asyncio.wait_for(session.checkpoint(), 2)
+        await until(lambda: session.phase == "ended")
+        assert session.id != first["instanceId"]
+        current = await client.call("/v1/connect", id=ident)
+        await drained(api)
+        assert api.driver.running[ident] is session and not session.stopping
+        assert current["instanceId"] == session.id
+
+
+async def test_unclaimed_real_browser_releases_capacity_and_temp_profile(supervisor):
+    api, sock = supervisor
+    api.relay._lifetime = 0.6
+    ident = api.driver.configure(mode="temporary")
+    async with gateway(sock) as client:
+        await client.call("/v1/start", id=ident, requireAttachment=True)
+        session = api.driver.running[ident]
+    await asyncio.wait_for(session.closed.wait(), 10)
+    assert not session.browser.is_connected()
+    assert ident not in api.driver.running
+    assert not list(api.driver.store.root.glob("bb-*"))
+    await drained(api)
+
+
+async def test_live_cdp_survives_restart_and_unclaimed_sibling_ticket(supervisor):
+    api, sock = supervisor
+    # Leave room for a real CDP handshake on a busy hosted runner.
+    api.relay._lifetime = 2
+    ident = api.driver.configure(mode="temporary")
+    async with gateway(sock) as client:
+        first = await client.call("/v1/start", id=ident, requireAttachment=True)
+        ticket = await client.call(
+            "/v1/connect", id=ident, instanceId=first["instanceId"]
+        )
+    # The API is now offline. Neither ticket lifetime nor CDP needs its process.
+    async with ClientSession() as http, http.ws_connect(ticket["ws"]) as ws:
+        await drained(api)
+        await ws.send_json({"id": 1, "method": "Browser.getVersion"})
+        reply = await ws.receive_json(timeout=3)
+        assert reply["id"] == 1 and reply["result"]["product"]
+    async with gateway(sock) as replacement:
+        await replacement.stop(first)
+    assert not api.driver.running
+
+
+async def test_deadline_reclaims_once_and_skips_deliberate_stop(service, monkeypatch):
+    api, sock = service
+    api.relay._lifetime = 0.5
+    stops = Counter()
+    original = Session.stop
+
+    async def count_stop(session):
+        stops[session.id] += 1
+        await original(session)
+
+    monkeypatch.setattr(Session, "stop", count_stop)
+    a, b, c = [api.driver.configure() for _ in range(3)]
+    async with gateway(sock) as client:
+
+        async def start(ident):
+            return await client.call("/v1/start", id=ident, requireAttachment=True)
+
+        launches = await asyncio.gather(*(start(ident) for ident in (a, b, c)))
+        abandoned, stopped, attached = (api.driver.running[k] for k in (a, b, c))
+        # Keep the session objects alive. Even a stopped session's weakref still
+        # resolves in this test, so cleanup must recheck ownership.
+        for _ in range(3):
+            await client.call("/v1/connect", id=a)
+        await client.stop(launches[1])
+        async with ClientSession() as http, http.ws_connect(launches[2]["ws"]) as ws:
+            await ws.send_str("connected")
+            assert await ws.receive_str(timeout=2) == "connected"
+        await until(lambda: not attached.connections)
+        await drained(api)
+        await asyncio.wait_for(abandoned.closed.wait(), 2)
+        assert stops == {abandoned.id: 1, stopped.id: 1}
+        assert not attached.stopping
+        await client.stop(launches[2])
+        assert stops[attached.id] == 1
+        assert not api.driver.running
+
+
+async def test_unconfirmed_pause_must_not_orphan_an_unclaimed_launch(service):
+    api, sock = service
+    ident = api.driver.configure()
+    async with gateway(sock) as client:
+        await client.call("/v1/start", id=ident, requireAttachment=True)
+        current = api.driver.running[ident]
+        # The admin requested control, but no caller ever reached a checkpoint.
+        await control(current, "request", {}, 0.4)
+        await asyncio.wait_for(current.closed.wait(), 3)
+        await drained(api)
+        assert ident not in api.driver.running and not current.connections
+
+
+@pytest.mark.parametrize("early_release", [False, True])
+async def test_confirmed_human_control_is_preserved_at_deadline(service, early_release):
+    api, sock = service
+    ident = api.driver.configure()
+    async with gateway(sock) as client:
+        info = await client.call("/v1/start", id=ident, requireAttachment=True)
+        current = api.driver.running[ident]
+        owner = await control(current, "request", {}, 8)
+        waiting = asyncio.create_task(current.checkpoint())
+        try:
+            await until(lambda: current.phase == "paused")
+            if not early_release:
+                await drained(api)
+            assert not current.stopping and not waiting.done()
+            await control(current, "release", owner, 8)
+            await asyncio.wait_for(waiting, 2)
+            if early_release:
+                assert api.relay._unclaimed
+                await drained(api)
+                # Allow the task scheduled by _expire to run.
+                await asyncio.sleep(0)
+            assert not current.stopping and api.driver.running[ident] is current
+        finally:
+            waiting.cancel()
+            await asyncio.gather(waiting, return_exceptions=True)
+        await client.stop(info)

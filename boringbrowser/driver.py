@@ -33,12 +33,30 @@ from .settings import (
     new_id,
     policy,
     private_dir,
+    profile_snapshot,
     proxy_config,
     validate_profile,
 )
-from .startup import PRIVATE, clear_history, home_page, restore_urls, store_private
+from .startup import clear_history, home_page, restore_urls, store_private
 
 _INHERIT = object()
+
+
+async def _wait_browser_exit(pid, birth, timeout=5):
+    # If Node died abruptly, Chromium may still be flushing its profile after
+    # the pipe closed. Bound the wait. Never send a termination signal.
+    if os.name != "posix" or type(pid) is not int or pid <= 0:
+        return
+    from .resources import process_start
+
+    delay = 0.01
+    with suppress(TimeoutError, ProcessLookupError, PermissionError):
+        async with asyncio.timeout(timeout):
+            while birth is None or process_start(pid) == birth:
+                if birth is None:
+                    os.kill(pid, 0)  # POSIX existence check without /proc.
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 0.25)
 
 
 async def _open_start_page(page, url, proxied):
@@ -107,14 +125,12 @@ class Session:
     def __init__(self, driver, profile, mode, setting, proxy, preferences=None):
         self.driver = driver
         self.id = new_id()
-        self.profile = {
-            key: value for key, value in profile.items() if key not in PRIVATE
-        }
+        self.profile = profile_snapshot(profile)
         self.browsing = normalize_browsing(profile.get("browsing"))
         self.env = profile["id"]
         self.mode = mode
         self.policy = policy(mode, setting)
-        self.size = choose_size() if self.policy == "random" else profile["size"]
+        self.size = choose_size() if self.policy == "random" else list(profile["size"])
         self.proxy = proxy
         self.preferences = normalize_preferences(profile, preferences)
         self.stack = AsyncExitStack()
@@ -134,6 +150,7 @@ class Session:
         self.paused_until = None
         self.timeout_task = None
         self.connections = set()
+        self.attachment_pending = False
         self._probe = self._probe_id = self._pid_start = None
 
     async def release_route(self, ident, *, remote=False):
@@ -294,7 +311,7 @@ class Session:
             if not urls and startup.get("showHome"):
                 await self.page.set_content(home_page(self.profile))
         self.phase = "running"
-        self.browser.on("disconnected", lambda *_: self.driver.schedule(self.stop()))
+        self.browser.once("disconnected", lambda *_: self.driver.schedule(self.stop()))
         check(self.browser.is_connected(), "browser_disconnected", 503)
 
     def _save_tabs(self, snapshot):
@@ -351,6 +368,7 @@ class Session:
 
     async def new_context(self, proxy=None, *, preferences=None):
         check(self.phase == "running", "instance_busy", 409)
+        generation = self.id
         overrides = context_options(self.preferences, preferences)
         ident = new_id()
         route = await self._route(proxy, ident) if proxy else None
@@ -363,6 +381,15 @@ class Session:
             context = await acquire_context(pending)
             try:
                 await configure_context(context, self.browsing)
+                # Closing can precede delivery of the new context. A listener
+                # added below would then miss the only close notification.
+                check(
+                    not self.stopping
+                    and generation == self.id
+                    and context.is_closed() is not True,
+                    "task_ended",
+                    409,
+                )
             except BaseException as failure:
                 await rollback(context.close(), failure)
                 raise
@@ -377,13 +404,16 @@ class Session:
             if ident in self.routes:
                 self.driver.schedule(self.release_route(ident))
 
-        context.on("close", on_close)
+        context.once("close", on_close)
         return context
 
     async def checkpoint(self):
         """Cooperative boundary before an automated step."""
         generation = self.id
         if self.phase == "pause_requested":
+            # A confirmed human handoff claims the task, even if it is
+            # released before the initial connection ticket expires.
+            self.attachment_pending = False
             self.phase = "paused"
             self.ready.clear()
         await self.ready.wait()
@@ -400,8 +430,18 @@ class Session:
         self.stopping = True
         self.phase = "stopping"
         self.ready.set()
-        if self.timeout_task and self.timeout_task != asyncio.current_task():
-            self.timeout_task.cancel()
+        if self.timeout_task is not None:
+            from .control import _forget
+
+            _forget(self)
+        opening = getattr(self.driver, "_opening", {}).get(self)
+        if opening and opening is not asyncio.current_task() and not opening.done():
+            # The launch may still own a browser reply. Join its rollback first,
+            # before closing routes, deleting the profile or releasing capacity.
+            opening.cancel()
+            self.stack.push_async_callback(
+                asyncio.gather, opening, return_exceptions=True
+            )
         try:
             await protected(self.stack.aclose())
         finally:
@@ -456,13 +496,14 @@ class Driver:
         self.idle_seconds = idle_seconds
         self.running = {}
         self.tasks = set()
+        self._cache_measuring = False
         self.pw = None
         self._entered = False
         self._closing = None
         self._transition = None
         self._timer = None
         self._waiters = 0
-        self._opening = set()
+        self._opening = {}
 
     def schedule(self, coro):
         t = asyncio.create_task(coro)
@@ -517,23 +558,44 @@ class Driver:
             old, self.pw = self.pw, None
             self._begin_transition(old)
 
+    def _controller_exited(self, runtime):
+        if self.pw is not runtime:
+            return
+        for item in self.running.values():
+            if pid := getattr(item, "pid", None):
+                item.stack.push_async_callback(_wait_browser_exit, pid, item._pid_start)
+        if self._entered:
+            self._cancel_idle()
+            self.pw = None
+            self._begin_transition(runtime)
+
     def _begin_transition(self, old=None):
-        task = self.schedule(self._change_runtime(old))
+        # A new launch can reserve a slot while awaiting this transition. Only
+        # sessions present at disconnection belong to the departing controller.
+        retiring = tuple(self.running.values()) if old is not None else ()
+        task = self.schedule(self._change_runtime(old, retiring))
         # An eager task factory may complete the operation inside create_task.
         self._transition = None if task.done() else task
         task.add_done_callback(self._observe)
         return task
 
-    async def _change_runtime(self, old=None):
+    async def _change_runtime(self, old, retiring):
         try:
             if old is not None:
-                await old.stop()
-            elif self.external_cdp:
+                try:
+                    await old.stop()
+                finally:
+                    if retiring:
+                        await asyncio.gather(
+                            *(s.stop() for s in retiring), return_exceptions=True
+                        )
+            else:
                 from .controller import start_controller
 
-                self.pw = await start_controller()
-            else:
-                self.pw = await async_playwright().start()
+                self.pw = await start_controller(
+                    self._controller_exited,
+                    manager=None if self.external_cdp else async_playwright(),
+                )
         finally:
             self._transition = None
             self._arm_idle()
@@ -564,7 +626,7 @@ class Driver:
     async def _shutdown(self):
         try:
             # Do not tear down an exit stack while _open still adds resources.
-            await asyncio.gather(*self._opening, return_exceptions=True)
+            await asyncio.gather(*self._opening.values(), return_exceptions=True)
             await asyncio.gather(
                 *(s.stop() for s in list(self.running.values())), return_exceptions=True
             )
@@ -577,17 +639,45 @@ class Driver:
                 self.pw = None
                 self.store.close()
 
-    async def clear_cache(self, *environments, include_extension_cache=False):
-        """Clear local browser caches for up to 100 stopped profiles."""
-        from .cache import discard
-
+    def _cache_targets(self, environments, include_extension_cache):
         self.store.ensure_owner()
+        check(self._closing is None, "driver_closed", 409)
         check(type(include_extension_cache) is bool)
         check(0 < len(environments) <= 100)
         ids = dict.fromkeys(key_id(v) for v in environments)
         for ident in ids:
             check(ident in self.store.data["profiles"], "not_found", 404)
             check(ident not in self.running, "environment_busy", 409)
+        return ids
+
+    async def cache_usage(self, *environments, include_extension_cache=False):
+        """Estimate logical bytes in rebuildable caches without reserving a browser."""
+        from .cache import usage
+
+        ids = self._cache_targets(environments, include_extension_cache)
+        check(not self._cache_measuring, "cache_usage_busy", 429)
+        before = {k: self.store.data["profiles"][k] for k in ids}
+        self._cache_measuring = True
+        try:
+            result = await self.schedule(
+                usage(self.store.root, ids, include_extension_cache)
+            )
+            # A launch or edit takes precedence over this optional measurement.
+            self._cache_targets(environments, include_extension_cache)
+            check(
+                all(self.store.data["profiles"][k] is p for k, p in before.items()),
+                "profile_changed",
+                409,
+            )
+            return result
+        finally:
+            self._cache_measuring = False
+
+    async def clear_cache(self, *environments, include_extension_cache=False):
+        """Clear local browser caches for up to 100 stopped profiles."""
+        from .cache import discard
+
+        ids = self._cache_targets(environments, include_extension_cache)
         return await discard(self.store.root, ids, include_extension_cache)
 
     @property
@@ -735,16 +825,20 @@ class Driver:
             opening = asyncio.create_task(
                 item._open(directory, ignore_urls, headed, full_browser, extensions)
             )
-            self._opening.add(opening)
+            self._opening[item] = opening
             try:
                 await opening
+            except asyncio.CancelledError:
+                # Stopping the session does not cancel the caller's task.
+                if item.stopping and not asyncio.current_task().cancelling():
+                    raise Error("task_ended", 409) from None
+                raise
             finally:
-                self._opening.discard(opening)
+                del self._opening[item]
                 self._arm_idle()
             check(self._entered, "driver_not_started")
             check(not item.stopping, "task_ended", 409)
-            if p.get("startupCookies"):
-                store_private(self.store, env, "startupCookies", [])
+            snapshot = None
             if (
                 not ignore_urls
                 and launch_profile.get("startup", {}).get("restoreTabs")
@@ -753,6 +847,11 @@ class Driver:
                 from .startup import TabSnapshot
 
                 snapshot = TabSnapshot(item.context, self.schedule)
+            # Consume the queue only after every fallible startup step. A
+            # failed vault write must not replace the previous tab history.
+            if p.get("startupCookies"):
+                store_private(self.store, env, "startupCookies", [])
+            if snapshot is not None:
                 item.stack.callback(item._save_tabs, snapshot)
             return item
         except BaseException as failure:

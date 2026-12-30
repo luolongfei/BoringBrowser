@@ -9,6 +9,7 @@ import koKR from "ant-design-vue/es/locale/ko_KR";
 import { appText } from "./appText";
 import { editorText } from "./editorText";
 import { viewText } from "./viewText";
+import { organizeText } from "./organizeText";
 import { profileText } from "./profileText";
 import { apiText } from "./apiText";
 import { cookieText } from "./cookieText";
@@ -28,6 +29,7 @@ export type Locale = (typeof languages)[number]["code"];
 const text: Record<string, string[]> = {
   ...appText,
   ...profileText,
+  ...organizeText,
   ...commonText,
   ...proxyText,
   ...cookieText,

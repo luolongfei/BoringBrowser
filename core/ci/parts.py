@@ -77,18 +77,56 @@ def trusted_revision(revision):
     )
 
 
+def seed_report(url, run, revision):
+    # A report is named per run, not per attempt. Never let a name-based
+    # download choose between two versions of the common manifest.
+    name = "chromium-report-common"
+    pages = json.loads(
+        subprocess.check_output(
+            ["gh", "api", "--paginate", "--slurp", f"{url}/artifacts?per_page=100"]
+        )
+    )
+    reports = [a for p in pages for a in p["artifacts"] if a["name"] == name]
+    if len(reports) != 1:
+        raise ValueError("Expected one common cache report")
+    report = reports[0]
+    origin = report.get("workflow_run") or {}
+    repository = run["head_repository"].get("id")
+    if not (
+        report.get("expired") is False
+        and origin.get("id") == run["id"]
+        and origin.get("head_branch") == "main"
+        and origin.get("head_sha") == revision
+        and type(repository) is int
+        and origin.get("repository_id")
+        == origin.get("head_repository_id")
+        == repository
+    ):
+        raise ValueError("Expired or mismatched common cache report")
+    return name
+
+
 def seed(source, keys):
     if not re.fullmatch("[1-9][0-9]{0,19}", source):
         raise ValueError("Expected a workflow run number")
     repo = os.environ["GITHUB_REPOSITORY"]
-    run = json.loads(
-        subprocess.check_output(["gh", "api", f"repos/{repo}/actions/runs/{source}"])
-    )
-    revision, prefix = seed_identity(run, source, repo)
-    if f"{prefix}-common" not in keys:
+    url = f"repos/{repo}/actions/runs/{source}"
+    run = json.loads(subprocess.check_output(["gh", "api", url]))
+    revision, _ = seed_identity(run, source, repo)
+    # Retrying downstream jobs leaves the original common cache in place.
+    pattern = re.compile(rf"bb-linux-v1-{source}-([1-9][0-9]*)-common")
+    matches = [
+        key.removesuffix("-common")
+        for key in keys
+        if (m := pattern.fullmatch(key)) and int(m[1]) <= run["run_attempt"]
+    ]
+    if not matches:
         raise ValueError("Prior common cache unavailable")
+    if len(matches) != 1:
+        raise ValueError("Ambiguous main-branch common cache")
     trusted_revision(revision)
     # Compare the restored cache against the original job's independent report.
+    name = seed_report(url, run, revision)
     subprocess.run(
         [
             "gh",
@@ -98,13 +136,13 @@ def seed(source, keys):
             "--repo",
             repo,
             "--name",
-            "chromium-report-common",
+            name,
             "--dir",
             str(Path(os.environ["RUNNER_TEMP"]) / "bb-seed"),
         ],
         check=True,
     )
-    emit("seed_prefix", prefix)
+    emit("seed_prefix", matches[0])
     emit("seed_revision", revision)
 
 
@@ -142,12 +180,12 @@ def quota():
     if source := os.environ.get("BB_SEED_RUN"):
         seed(
             source,
-            {
+            (
                 item["key"]
                 for page in pages
                 for item in page["actions_caches"]
                 if item["ref"] == "refs/heads/main"
-            },
+            ),
         )
     emit(
         "prefix",

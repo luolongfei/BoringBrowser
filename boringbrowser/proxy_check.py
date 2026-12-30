@@ -5,9 +5,10 @@ import asyncio
 import os
 import re
 import time
+from contextlib import AsyncExitStack, asynccontextmanager
 from urllib.parse import unquote
 
-from ._lifecycle import acquire_context, protected
+from ._lifecycle import acquire_context, protected, rollback
 from .settings import Error, proxy_config
 
 _TIMEOUT = 12
@@ -89,17 +90,29 @@ async def _probe(context, page, url):
     )
 
 
+@asynccontextmanager
+async def _probe_scope():
+    """Finish cleanup without replacing a cancellation with a browser error."""
+    async with asyncio.timeout(_TIMEOUT):
+        stack = AsyncExitStack()
+        try:
+            yield stack
+        except BaseException as failure:
+            await rollback(stack.aclose(), failure)
+            raise
+        else:
+            await protected(stack.aclose())
+
+
 async def require_network(browser, route, url):
     """Use the resolved launch route without reading or writing profile data."""
     try:
-        async with asyncio.timeout(_TIMEOUT):
+        async with _probe_scope() as stack:
             context = await acquire_context(
                 browser.new_context(proxy=route, service_workers="block")
             )
-            try:
-                ok = await _probe(context, await context.new_page(), url)
-            finally:
-                await protected(context.close())
+            stack.push_async_callback(context.close)
+            ok = await _probe(context, await context.new_page(), url)
     except Exception:
         raise Error("network_check_failed", 502) from None
     if not ok:
@@ -117,12 +130,10 @@ async def check_proxy(driver, proxy: dict) -> dict:
 
     start = time.monotonic()
     try:
-        async with (
-            asyncio.timeout(_TIMEOUT),
-            await driver.launch(
-                mode="temporary", proxy=config, ignore_urls=True
-            ) as session,
-        ):
+        async with _probe_scope() as stack:
+            session = await stack.enter_async_context(
+                await driver.launch(mode="temporary", proxy=config, ignore_urls=True)
+            )
             ok = await _probe(session.context, session.page, url)
     except Exception as exc:
         if isinstance(exc, Error) and exc.code in {

@@ -198,6 +198,64 @@ def exercise_proxy_library(page, api, row, ident):
         require(not post(api, "environments", ids=[saved["id"]]))
 
 
+def exercise_organization(page, api, group_id, group_name, tag):
+    prefix = "Batch-" + secrets.token_hex(5)
+    created = []
+    search = page.get_by_label("搜索环境")
+    chosen = page.locator(".profiles tbody input[type=checkbox]")
+    modal = page.get_by_role("dialog")
+    classes = page.get_by_role("button", name="批量整理", exact=True)
+    try:
+        for n in range(2):
+            created.append(post(api, "environments/create", name=f"{prefix}-{n}")["id"])
+        page.get_by_role("button", name="刷新", exact=True).click()
+        search.fill(prefix)
+        expect(chosen).to_have_count(2)
+        page.get_by_role("checkbox", name="选择本页已停止的环境").click()
+        page.get_by_role("button", name="批量清理缓存").click()
+        expect(modal.locator(".cache-targets li")).to_have_count(2)
+        with page.expect_response(ADMIN + "/api/v1/environments/cache-usage") as result:
+            modal.get_by_role("button", name="估算大小").click()
+        counted = result.value.json()["data"]
+        require(
+            counted["profiles"] == 2
+            and counted["bytes"] == 0
+            and not counted["partial"]
+        )
+        expect(modal.get_by_role("status")).to_contain_text("0 B")
+        modal.get_by_role("checkbox").click()
+        expect(modal.get_by_role("status")).to_have_count(0)
+        modal.get_by_role("button", name="取消", exact=True).click()
+        classes.click()
+        expect(modal).to_have_accessible_name("批量整理")
+        select_field(page, "organize-group", group_name)
+        modal.locator(".ant-select:has(#organize-add) .ant-select-selector").click()
+        page.locator(".ant-select-dropdown:visible").get_by_text(
+            "QA-" + group_name, exact=True
+        ).click()
+        modal.locator(".ant-drawer-title").click()
+        page.keyboard.press("Control+Shift+M")
+        expect(modal).not_to_contain_text(prefix)
+        page.keyboard.press("Control+Shift+M")
+        expect(modal).to_contain_text(prefix)
+        fit(modal)
+        with page.expect_response(ADMIN + "/api/v1/console/organize") as result:
+            modal.get_by_role("button", name="保存", exact=True).click()
+        require(result.value.json()["data"] == {"updated": 2})
+        modal.wait_for(state="hidden")
+        expect(classes).to_have_count(0)
+        changed = post(api, "environments", ids=created)
+        require(
+            len(changed) == 2
+            and all(p["groupId"] == group_id and p["tags"] == [tag] for p in changed)
+        )
+    finally:
+        for ident in created:
+            post(api, "environments/delete", id=ident)
+    search.fill("")
+    page.get_by_role("button", name="刷新", exact=True).click()
+
+
 def exercise(page, api, password):
     name = "Smoke-" + secrets.token_hex(5)
     errors = []
@@ -595,6 +653,21 @@ def exercise(page, api, password):
                 page.set_viewport_size(viewport)
                 expect(field).to_have_value("https://existing.test/keep")
             expect(field).to_be_focused()
+        order = dialog.locator("#url-order li")
+        field.fill("\n".join([*urls, urls[0]]))
+        dialog.get_by_role("button", name="去重（1）", exact=True).click()
+        expect(field).to_have_value("\n".join(urls))
+        dialog.locator('[aria-controls="url-order"]').click()
+        order.nth(1).locator(".edit").press("Alt+ArrowUp")
+        expect(field).to_have_value("\n".join(reversed(urls)))
+        order.nth(1).locator(".remove").click()
+        expect(field).to_have_value(urls[1])
+        field.fill("\n".join(f"https://example.test/{n}" for n in range(13)))
+        dialog.get_by_role("button", name="选择超出的网址").click()
+        require(
+            field.evaluate("el=>el.value.slice(el.selectionStart,el.selectionEnd)")
+            == "https://example.test/12"
+        )
         field.fill("")
         dialog.get_by_role("button", name="常用设置").click()
         more = dialog.locator(".common-fields details.more")
@@ -638,6 +711,9 @@ def exercise(page, api, password):
             fit(page.locator(".body"))
             fit(page.locator(".profiles"))
             fit(row)
+
+    with stage("organize stopped profiles and inspect caches without deleting them"):
+        exercise_organization(page, api, group_id, name, profile["tags"][0])
 
     with stage("mobile profile editing"):
         page.set_viewport_size({"width": 390, "height": 844})

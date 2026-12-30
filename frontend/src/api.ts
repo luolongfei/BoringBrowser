@@ -92,6 +92,7 @@ export const policies: Record<Policy, string> = {
 export const messages: Record<string, string> = {
   instance_limit: "实例数已达上限，请先停止其他实例。",
   environment_busy: "环境已占用，请先停止实例。",
+  cache_usage_busy: "缓存正在统计，请稍后再试。",
   cache_directory_unavailable: "缓存目录不可用，请检查路径和权限。",
   cache_cleanup_failed: "未能清理所有缓存，请检查磁盘和目录权限。",
   verification_failed: "管理员密码错误。",
@@ -103,6 +104,7 @@ export const messages: Record<string, string> = {
   invalid_startup: "请检查启动与清理设置。",
   invalid_browsing: "此浏览器未能应用浏览设置。",
   native_image_limit_unavailable: "当前内核无法启用原生图片限制。",
+  invalid_tags: "标签已失效或超过了 3 个。",
   invalid_platform: "平台名称格式无效。",
   invalid_wait: "等待时间应为 0 至 3600 秒。",
   history_unavailable: "浏览历史无法安全清理。",

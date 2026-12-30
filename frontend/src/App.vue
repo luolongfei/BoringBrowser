@@ -29,7 +29,7 @@ import {
   PhWarningCircle,
   PhEyeSlash,
 } from "@phosphor-icons/vue";
-import { api, type Env, type Group } from "./api";
+import { api, ApiError, type Env, type Group } from "./api";
 import { effectiveTheme } from "./appearance";
 import { t, locale, antLocale } from "./i18n";
 import { buildConsoleTheme } from "./theme";
@@ -38,6 +38,7 @@ import { record, activity } from "./activity";
 import markUrl from "./mark.svg?no-inline";
 
 import Modal from "./Modal.vue";
+import CacheReview from "./CacheReview.vue";
 import PrivacyNotice from "./PrivacyNotice.vue";
 import { clearControlTickets } from "./controlTickets";
 import PanelDrawer from "./PanelDrawer.vue";
@@ -46,6 +47,11 @@ import ThemeButton from "./ThemeButton.vue";
 import LanguageSwitcher from "./LanguageSwitcher.vue";
 import EnvironmentList from "./EnvironmentList.vue";
 const Workspace = defineAsyncComponent(() => import("./Workspace.vue"));
+const OrganizeDrawer = defineAsyncComponent(
+  () => import("./OrganizeDrawer.vue"),
+);
+const envList = ref<InstanceType<typeof EnvironmentList>>();
+const selection = ref<Env[]>([]);
 const EnvironmentEditor = defineAsyncComponent(
   () => import("./EnvironmentEditor.vue"),
 );
@@ -100,7 +106,7 @@ const groups = ref<Group[]>([]),
 const search = ref<HTMLInputElement>();
 type Action =
   "details" | "view" | "cookies" | "stop" | "cache" | "delete" | "edit" | "id";
-const modal = ref<Action | "group" | "deleteGroup" | "">(""),
+const modal = ref<Action | "organize" | "group" | "deleteGroup" | "">(""),
   selected = ref<Env>(),
   groupName = ref(""),
   groupEdit = ref("");
@@ -108,7 +114,8 @@ const cookies = ref(""),
   context = ref("default"),
   confirmClear = ref(false),
   nextContext = ref(""),
-  cleared = ref<number>();
+  cleared = ref<number>(),
+  cacheBlocked = ref(false);
 
 const displayGroups = computed(() =>
   groups.value.map((g, i) => ({
@@ -230,6 +237,7 @@ const heading = computed(() =>
           cache: "清理缓存",
           delete: "删除环境",
           cookies: "管理 Cookie",
+          organize: "批量整理",
           edit: "",
           "": "",
         }[modal.value],
@@ -253,9 +261,12 @@ function close() {
   modal.value = "";
   error.value = "";
   selected.value = undefined;
+  selection.value = [];
+  selectedCatalog.value = "";
   groupName.value = groupEdit.value = cookies.value = nextContext.value = "";
   confirmClear.value = false;
   cleared.value = undefined;
+  cacheBlocked.value = false;
 }
 function show(e: Env | undefined, key: Action) {
   if (!allowDetails()) return;
@@ -263,6 +274,25 @@ function show(e: Env | undefined, key: Action) {
   selected.value = e;
   modal.value = key;
   context.value = "default";
+}
+function openBatch(rows: Env[], kind: "organize" | "cache") {
+  if (!allowDetails() || loading.value || !rows.length) return;
+  if (kind === "organize" && !catalogRevision) {
+    void run(refresh, false);
+    return;
+  }
+  close();
+  selection.value = rows;
+  selectedCatalog.value = catalogRevision;
+  modal.value = kind;
+}
+function organized(updated: number) {
+  if (!auth.value || modal.value !== "organize") return;
+  envList.value?.clearSelection();
+  close();
+  record("批量整理");
+  notify(t("已更新 {n} 个环境", { n: updated }));
+  void run(refresh, false);
 }
 function groupForm(g?: Group, remove = false) {
   if (!allowDetails()) return;
@@ -273,10 +303,12 @@ function groupForm(g?: Group, remove = false) {
 }
 
 type ConsoleSync = { revision: string } & (
-  | { groups: Group[]; environments: Env[] }
+  | { groups: Group[]; environments: Env[]; catalogRevision: string }
   | { groups?: never; environments?: never }
 );
 let revision: string | undefined;
+let catalogRevision = "";
+const selectedCatalog = ref("");
 let refreshController: AbortController | undefined;
 function cancelRefresh() {
   refreshController?.abort();
@@ -300,6 +332,7 @@ async function refresh(probe = false, incremental = false) {
     );
     if (read !== refreshController) return;
     if (next.groups) {
+      catalogRevision = next.catalogRevision;
       groups.value = next.groups;
       envs.value = next.environments;
       if (group.value && !next.groups.some((g) => g.id === group.value))
@@ -331,6 +364,7 @@ function signOut() {
   close();
   auth.value = stale.value = false;
   revision = undefined;
+  catalogRevision = "";
   envs.value = [];
   groups.value = [];
   clearToasts();
@@ -443,9 +477,17 @@ function saved() {
   feedback(message);
   void run(refresh, false);
 }
-function groupCreated(item: Group) {
-  // An older list response must not remove the editor's new selection.
+function catalogChanged() {
+  // Groups and tags persist even if the operator discards the profile.
   cancelRefresh();
+  catalogRevision = "";
+}
+function dismissEditor() {
+  close();
+  if (!catalogRevision && auth.value) void run(refresh, false);
+}
+function groupCreated(item: Group) {
+  catalogChanged();
   if (!groups.value.some((g) => g.id === item.id)) groups.value.push(item);
   feedback("已创建分组");
 }
@@ -472,14 +514,46 @@ async function confirmAction() {
     });
   close();
 }
-async function clearCache() {
-  const profile = selected.value;
-  if (!profile) return;
-  const result = await api<{ directories: number }>(
-    "v1/environments/clear-cache",
-    { ids: [profile.id] },
-  );
-  if (selected.value === profile && modal.value === "cache") {
+const cacheRows = computed(() =>
+  selected.value ? [selected.value] : selection.value,
+);
+function invalidateCacheReview(reason: Error) {
+  cacheBlocked.value = true;
+  error.value = reason.message;
+  envList.value?.clearSelection();
+  if (!(reason instanceof ApiError && reason.code === "profile_changed"))
+    refreshAfterConflict();
+}
+async function clearCache(includeExtensionCache: boolean) {
+  const profiles = cacheRows.value;
+  if (!profiles.length || cacheBlocked.value) return;
+  // A timed out write may already have committed. Require a fresh review.
+  const controller = new AbortController();
+  const deadline = window.setTimeout(() => controller.abort(), 30000);
+  let result: { directories: number };
+  try {
+    result = await api<{ directories: number }>(
+      "v1/environments/clear-cache",
+      {
+        ids: profiles.map((p) => p.id),
+        revisions: Object.fromEntries(profiles.map((p) => [p.id, p.revision])),
+        includeExtensionCache,
+      },
+      controller.signal,
+    );
+  } catch (reason) {
+    if (cacheRows.value !== profiles || modal.value !== "cache") return;
+    const failure =
+      reason instanceof ApiError
+        ? reason
+        : new Error(t("清理结果未知，请重新估算缓存。"));
+    invalidateCacheReview(failure);
+    throw failure;
+  } finally {
+    window.clearTimeout(deadline);
+  }
+  if (cacheRows.value === profiles && modal.value === "cache") {
+    if (!selected.value) envList.value?.clearSelection();
     cleared.value = result.directories;
     record("清理缓存");
     await nextTick();
@@ -731,7 +805,11 @@ const blankTitle = computed(() =>
         <EnvironmentList
           v-else-if="rows.length"
           :key="JSON.stringify([section, group, query])"
+          ref="envList"
           :rows="rows"
+          :masked="masked"
+          @organize="openBatch($event, 'organize')"
+          @caches="openBatch($event, 'cache')"
           :loading="loading"
           :starting="starting"
           @show="show"
@@ -761,8 +839,18 @@ const blankTitle = computed(() =>
         :groups="groups"
         :group="group"
         @group-created="groupCreated"
-        @dismiss="close"
+        @tag-created="catalogChanged"
+        @dismiss="dismissEditor"
         @saved="saved"
+      />
+      <OrganizeDrawer
+        v-else-if="modal === 'organize'"
+        v-model:masked="masked"
+        :rows="selection"
+        :catalog-revision="selectedCatalog"
+        :groups="displayGroups"
+        @dismiss="close"
+        @saved="organized"
       />
       <PanelDrawer
         v-else-if="
@@ -945,27 +1033,17 @@ const blankTitle = computed(() =>
             </div>
           </div>
           <div v-else-if="modal === 'cache'">
-            <template v-if="cleared === undefined">
-              <p>
-                {{
-                  t(
-                    "清理「{name}」的网页和图形缓存？Cookie、站点数据和扩展设置会保留。",
-                    { name: selected!.name },
-                  )
-                }}
-              </p>
-              <div class="actions">
-                <AButton autofocus :disabled="loading" @click="close">{{
-                  t("取消")
-                }}</AButton>
-                <AButton
-                  type="primary"
-                  :loading="loading"
-                  @click="run(clearCache, false)"
-                  >{{ t("确认清理缓存") }}</AButton
-                >
-              </div>
-            </template>
+            <CacheReview
+              v-if="cleared === undefined"
+              :rows="cacheRows"
+              :busy="loading"
+              :blocked="cacheBlocked"
+              @stale="invalidateCacheReview"
+              @dismiss="close"
+              @confirm="
+                (extensions) => run(() => clearCache(extensions), false)
+              "
+            />
             <template v-else>
               <p role="status">
                 {{

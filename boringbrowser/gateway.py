@@ -7,6 +7,7 @@ import secrets
 import ssl
 import sys
 import time
+from contextlib import AsyncExitStack
 from pathlib import Path
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, UnixConnector, web
@@ -81,16 +82,36 @@ def frontend(sock, static=None, password=None, *, desktop=False):
             raise ValueError("admin_password_too_short")
     sessions = {}
     failures = {}
-    app = web.Application(client_max_size=1024**2)
+    app = web.Application(
+        client_max_size=1024**2, handler_args={"handler_cancellation": True}
+    )
 
     async def transport(app):
-        async with ClientSession(
-            connector=UnixConnector(path=str(sock)), timeout=ClientTimeout(total=3700)
-        ) as client:
-            app[client_key] = client
+        # A full queue must still allow a held task to pause, resume or stop.
+        # Connectors open Unix sockets on demand and release them on cleanup.
+        async with AsyncExitStack() as stack:
+            for key in (client_key, launches, pauses):
+                app[key] = await stack.enter_async_context(
+                    ClientSession(
+                        connector=UnixConnector(path=str(sock)),
+                        # Heartbeats can extend confirmed control indefinitely.
+                        # Only the driver can decide when a checkpoint ends.
+                        timeout=ClientTimeout(
+                            total=None if key is pauses else 3900, sock_connect=20
+                        ),
+                    )
+                )
             yield
 
     client_key = web.AppKey("driver", ClientSession)
+    launches = web.AppKey("launches", ClientSession)
+    pauses = web.AppKey("pauses", ClientSession)
+    pools = {
+        "/v1/start": launches,
+        "/browser/open": launches,
+        "/v1/checkpoint": pauses,
+        "/v1/ack-pause": pauses,
+    }
     app.cleanup_ctx.append(transport)
 
     @json_errors
@@ -184,7 +205,7 @@ def frontend(sock, static=None, password=None, *, desktop=False):
         if admin and sessions.get(token, 0) <= time.monotonic():
             raise web.HTTPUnauthorized()
         try:
-            async with req.app[client_key].post(
+            async with req.app[pools.get(path, client_key)].post(
                 "http://localhost" + path,
                 data=payload,
                 headers=headers,
@@ -247,6 +268,7 @@ def start(admin, socket_path, host):
         app,
         host=host,
         port=8832 if admin else int(os.getenv("BB_API_PORT", "8831")),
+        shutdown_timeout=3,
         access_log=None,
         ssl_context=tls(),
     )

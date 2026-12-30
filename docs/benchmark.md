@@ -36,6 +36,10 @@ python -m tools.benchmark --counts 1 4 8 --seconds 5 --rounds 3
 python -m tools.soak --count 4 --rounds 5 --seconds 3
 python -m tools.idle_benchmark --rounds 3 --idle-seconds 1
 python -m tools.controller_benchmark --count 1 --rounds 4
+for flag in 0 1 1 0; do
+  BB_COMPACT_CONTROLLER=$flag python -m tools.resident_benchmark \
+    --count 2 --cycles 3 --iterations 60 --interval 0.02
+done
 ```
 
 使用非 root 账户并保留沙箱。通过 `BB_CHROME` 指定对照版本，保持机器、参数和负载一致。[历史 ARM64 记录](https://github.com/luolongfei/BoringBrowser/blob/e677605/docs/benchmark.md)

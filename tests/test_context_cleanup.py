@@ -48,7 +48,7 @@ async def test_new_context_releases_listener(session, fail):
             await session.new_context(PROXY)
     else:
         ctx = await session.new_context(PROXY)
-        event, callback = ctx.on.call_args.args
+        event, callback = ctx.once.call_args.args
         assert event == "close"
         callback(ctx)
         await asyncio.gather(*session.driver.tasks)

@@ -5,6 +5,8 @@ from contextlib import suppress
 from importlib import import_module
 from urllib.parse import urlsplit
 
+from ._lifecycle import protected, rollback
+
 HANDSHAKE_TIMEOUT = 12
 WRITE_TIMEOUT = 60
 HALF_CLOSE_IDLE = 60
@@ -42,30 +44,43 @@ class AuthSocks:
         self.password = proxy["password"].encode()
         self.clients = set()
         self.finishing = set()
+        self._started = False
         self.closing = False
         self.server = None
 
     async def start(self):
-        if self.server is not None or self.closing:
+        if self._started or self.closing:
             raise RuntimeError("adapter is single-use")
-        self.server = await asyncio.start_server(self.accept, "127.0.0.1", 0)
-        if self.closing:
-            self.server.close()
-            await self.server.wait_closed()
-            raise RuntimeError("adapter closed during startup")
-        port = self.server.sockets[0].getsockname()[1]
-        return {"server": f"socks5://127.0.0.1:{port}"}
+        self._started = True
+        try:
+            # Own the socket before activation can yield with a live listener.
+            self.server = await asyncio.start_server(
+                self.accept, "127.0.0.1", 0, start_serving=False
+            )
+            if not self.closing:
+                await self.server.start_serving()
+            if self.closing:
+                raise RuntimeError("adapter closed during startup")
+            port = self.server.sockets[0].getsockname()[1]
+            return {"server": f"socks5://127.0.0.1:{port}"}
+        except BaseException as failure:
+            await rollback(self.close(), failure)
+            raise
 
     async def close(self):
         # Python 3.12+ can wait for active TCP clients in wait_closed().
         # Cancel their session tasks before waiting for the listener.
+        if self.server is not None:
+            self.server.close()
         if not self.closing:
             self.closing = True
             self.user = self.password = b""
-            if self.server is not None:
-                self.server.close()
             for task in self.clients:
                 task.cancel()
+        # A cancelled caller must not cancel the handlers' stream cleanup.
+        await protected(self._wait_closed())
+
+    async def _wait_closed(self):
         await asyncio.gather(*self.clients, *self.finishing, return_exceptions=True)
         if self.server is not None:
             await self.server.wait_closed()

@@ -22,7 +22,7 @@ async def main():
 asyncio.run(main())
 ```
 
-Clear one stopped profile with `await api.clear_cache(env_id)`.
+Estimate cache with `await api.cache_usage(env_id)`. Clear it with `await api.clear_cache(env_id)`. Both accept one or more stopped profile IDs.
 
 On Linux, `await task.resources()` or `await api.resources(instance)` samples for about 0.5 s. Read `processes`, `pssMiB`, `cpuPercent` (100% per core) and `sampleMs`. Missing measurements are `null`. Other platforms return `resources_unavailable`.
 
@@ -37,10 +37,11 @@ Send JSON POST requests with `Content-Type: application/json` and `X-Api-Key`. S
 | `/v1/environments/create` | Save settings and return a profile `id` |
 | `/v1/environments/detail`, `/v1/environments/edit` | Pass `id` and any changes. Stop before editing. |
 | `/v1/environments/delete` | Permanently delete a stopped profile and its files |
+| `/v1/environments/cache-usage` | Same inputs as cleanup. Returns `profiles`, `directories`, `files` and logical `bytes`. Check `partial` for an incomplete scan. |
 | `/v1/environments/clear-cache` | Pass `ids` (1–100 stopped profiles). Set `includeExtensionCache` to also clear downloaded extension packages. Keeps cookies, site storage and extension settings. |
 | `/v1/instances` | List visible processes and their `instanceId` values |
 | `/v1/instances/resources` | Pass `id` and `instanceId` for a single Linux browser tree sample |
-| `/v1/start` | Pass `id`, optional `mode`, `policy`, `proxy`, `preferences`, `browsing`, `wait_ms`, `ignore_urls`, [desktop](desktop.md) `headed` |
+| `/v1/start` | Pass `id`, optional `mode`, `policy`, `proxy`, `preferences`, `browsing`, `wait_ms`, `ignore_urls`, `requireAttachment`, [desktop](desktop.md) `headed` |
 | `/v1/connect` | Obtain a fresh CDP ticket for a running instance |
 | `/v1/checkpoint` | Pause at a safe boundary if an operator requested control |
 | `/v1/finish`, `/v1/stop` | Finish a task or close the browser, including a resident browser |
@@ -51,6 +52,8 @@ Send JSON POST requests with `Content-Type: application/json` and `X-Api-Key`. S
 For Cookie operations use a `context` from `/v1/instances`. For CDP-created contexts, call the SDK’s `context.cookies()` directly.
 
 Pass `id` and `instanceId` for running tasks. The latter protects against stale handles. Use `data.ws` once within 60 seconds. Disconnect before reconnecting. Never log the URL or credentials.
+
+`/v1/start` allows standalone use by default. Python and Node.js `client.task` set `requireAttachment: true`. The driver closes the new instance after 60 seconds unless CDP connects or a human handoff is acknowledged. Closing a remote client withdraws its pending waits. Requests are never replayed automatically.
 
 ## Profiles
 
