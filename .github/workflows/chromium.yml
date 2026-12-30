@@ -7,12 +7,19 @@ on:
         required: true
         type: boolean
         default: false
+      probe:
+        description: "Compile the candidate C++ change and verify rollback"
+        required: true
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   kernel:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
+    env:
+      BB_JOBS: "4"
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -21,21 +28,56 @@ jobs:
         run: |
           bash core/build.sh --check | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Reclaim unused SDKs on the disposable GitHub runner
-        if: inputs.compile && runner.environment == 'github-hosted'
+        if: (inputs.compile || inputs.probe) && runner.environment == 'github-hosted'
         run: |
           test "$GITHUB_ACTIONS" = true
           sudo rm -rf -- /usr/local/lib/android/sdk /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
           df -h . | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Build from pinned source
+      - name: Prepare pinned Chromium source and generate GN files
+        if: inputs.compile || inputs.probe
+        env:
+          BB_BUILD_ROOT: ${{ runner.temp }}/chromium
+        run: |
+          set -eo pipefail
+          bash core/build.sh --prepare 2>&1 | tee "$RUNNER_TEMP/prepare.log"
+      - name: Compile the experimental object and verify rollback
+        if: inputs.probe
+        env:
+          BB_BUILD_ROOT: ${{ runner.temp }}/chromium
+        run: |
+          set -eo pipefail
+          bash core/build.sh --probe 2>&1 | tee "$RUNNER_TEMP/probe.log"
+      - name: Link the full browser
         if: inputs.compile
         env:
           BB_BUILD_ROOT: ${{ runner.temp }}/chromium
         run: |
-          set -o pipefail
-          bash core/build.sh 2>&1 | tee "$RUNNER_TEMP/chromium.log"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always() && inputs.compile
+          set -eo pipefail
+          bash core/build.sh --compile 2>&1 | tee "$RUNNER_TEMP/compile.log"
+      - name: Build and inspect the stable Debian package
+        if: inputs.compile
+        env:
+          BB_BUILD_ROOT: ${{ runner.temp }}/chromium
+        run: |
+          set -eo pipefail
+          bash core/build.sh --package 2>&1 | tee "$RUNNER_TEMP/package.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.compile && success()
+        with:
+          name: chromium-linux-amd64-candidate
+          path: ${{ runner.temp }}/chromium/packages/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && (inputs.compile || inputs.probe)
         with:
           name: chromium-build-report
-          path: ${{ runner.temp }}/chromium.log
+          path: |
+            ${{ runner.temp }}/prepare.log
+            ${{ runner.temp }}/probe.log
+            ${{ runner.temp }}/compile.log
+            ${{ runner.temp }}/package.log
+            ${{ runner.temp }}/chromium/report/
+          if-no-files-found: warn
           retention-days: 7
