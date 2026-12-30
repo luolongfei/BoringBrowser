@@ -1,0 +1,101 @@
+name: Chromium cache verification
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: chromium-cache
+  cancel-in-progress: false
+env:
+  BB_CACHE_BUILD: "1"
+  CCACHE_MAXSIZE: "350M"
+  BB_JOBS: "4"
+
+jobs:
+  seed:
+    if: github.ref == 'refs/heads/main' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    outputs:
+      graph: ${{ steps.sample.outputs.graph }}
+      results: ${{ steps.sample.outputs.results }}
+      key: ${{ steps.budget.outputs.key }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Check cache budget and graph selection
+        id: budget
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 core/ci/test_objects.py
+          used=$(gh api "repos/$GITHUB_REPOSITORY/actions/cache/usage" --jq '.active_caches_size_in_bytes')
+          [[ "$used" =~ ^[0-9]+$ && "$used" -lt 9000000000 ]]
+          echo "key=bb-objects-sample-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: ./core/ci/prepare
+      - name: Select and compile sample objects
+        id: sample
+        run: |
+          set -eo pipefail
+          bash core/ci/build_objects.sh sample 2>&1 | tee "$RUNNER_TEMP/objects.log"
+      - name: Verify cache size
+        env:
+          BYTES: ${{ steps.sample.outputs.cache_bytes }}
+        run: test "$BYTES" -gt 0 && test "$BYTES" -lt 450000000
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bb-ccache
+          key: ${{ steps.budget.outputs.key }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: chromium-cache-cold
+          path: |
+            ${{ runner.temp }}/objects.log
+            ${{ runner.temp }}/chromium/report/
+          retention-days: 3
+
+  replay:
+    needs: seed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bb-ccache
+          key: ${{ needs.seed.outputs.key }}
+          fail-on-cache-miss: true
+      - uses: ./core/ci/prepare
+      - name: Rebuild on a fresh runner
+        id: sample
+        run: |
+          set -eo pipefail
+          bash core/ci/build_objects.sh sample 2>&1 | tee "$RUNNER_TEMP/objects.log"
+      - name: Verify dependencies, object hashes and cache hits
+        env:
+          EXPECTED_GRAPH: ${{ needs.seed.outputs.graph }}
+          GRAPH: ${{ steps.sample.outputs.graph }}
+          EXPECTED: ${{ needs.seed.outputs.results }}
+          ACTUAL: ${{ steps.sample.outputs.results }}
+          HITS: ${{ steps.sample.outputs.hits }}
+          SELECTED: ${{ steps.sample.outputs.selected }}
+        run: |
+          echo "$HITS cache hits across sample and dependencies, $SELECTED selected objects" >> "$GITHUB_STEP_SUMMARY"
+          test -n "$EXPECTED_GRAPH" && test -n "$EXPECTED"
+          test "$EXPECTED_GRAPH" = "$GRAPH"
+          test "$EXPECTED" = "$ACTUAL"
+          test "$HITS" -ge "$SELECTED"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: chromium-cache-replay
+          path: |
+            ${{ runner.temp }}/objects.log
+            ${{ runner.temp }}/chromium/report/
+          retention-days: 3

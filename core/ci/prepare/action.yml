@@ -1,0 +1,35 @@
+name: Prepare pinned Chromium
+description: Set up a clean workspace on a standard GitHub Linux runner
+runs:
+  using: composite
+  steps:
+    - name: Reclaim unused runner SDKs
+      if: runner.environment == 'github-hosted'
+      shell: bash
+      run: |
+        test "$GITHUB_ACTIONS" = true
+        sudo rm -rf -- /usr/local/lib/android/sdk /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+        df -h . | tee -a "$GITHUB_STEP_SUMMARY"
+    - name: Synchronize source, install dependencies and run GN
+      shell: bash
+      env:
+        BB_BUILD_ROOT: ${{ runner.temp }}/chromium
+      run: |
+        set -eo pipefail
+        if [[ "${BB_CACHE_BUILD:-0}" == 1 ]]; then
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ccache
+        fi
+        bash core/build.sh --prepare 2>&1 | tee "$RUNNER_TEMP/prepare.log"
+        echo "$BB_BUILD_ROOT/depot_tools" >> "$GITHUB_PATH"
+        echo "BB_BUILD_ROOT=$BB_BUILD_ROOT" >> "$GITHUB_ENV"
+        echo "DEPOT_TOOLS_UPDATE=0" >> "$GITHUB_ENV"
+        if [[ "${BB_CACHE_BUILD:-0}" == 1 ]]; then
+          clang="$BB_BUILD_ROOT/src/third_party/llvm-build/Release+Asserts/bin/clang"
+          digest=$(sha256sum "$clang" | cut -d' ' -f1)
+          echo "CCACHE_COMPILERCHECK=string:$digest" >> "$GITHUB_ENV"
+          echo "CCACHE_DIR=$RUNNER_TEMP/bb-ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_TEMPDIR=$RUNNER_TEMP/ccache-tmp" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPRESSLEVEL=4" >> "$GITHUB_ENV"
+          ccache --version | head -n 1
+        fi

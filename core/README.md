@@ -21,3 +21,5 @@ bash core/build.sh --package
 ```
 
 `--prepare` applies `core/patches/*.patch` in filename order. Experiments remain opt-in. Reports go to `$BB_BUILD_ROOT/report`, candidate packages to `$BB_BUILD_ROOT/packages`. Validate launch, licensing and matching source before release.
+
+[Cache verification](../.github/workflows/chromium-cache.yml) compiles the same C and C++ sample on two clean runners. Both must produce identical object hashes. Only this experiment disables Clang modules for ccache.

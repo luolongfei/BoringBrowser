@@ -27,19 +27,9 @@ jobs:
       - name: Measure Linux x64 runner
         run: |
           bash core/build.sh --check | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Reclaim unused SDKs on the disposable GitHub runner
-        if: (inputs.compile || inputs.probe) && runner.environment == 'github-hosted'
-        run: |
-          test "$GITHUB_ACTIONS" = true
-          sudo rm -rf -- /usr/local/lib/android/sdk /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
-          df -h . | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Prepare pinned Chromium source and generate GN files
         if: inputs.compile || inputs.probe
-        env:
-          BB_BUILD_ROOT: ${{ runner.temp }}/chromium
-        run: |
-          set -eo pipefail
-          bash core/build.sh --prepare 2>&1 | tee "$RUNNER_TEMP/prepare.log"
+        uses: ./core/ci/prepare
       - name: Compile the experimental object and verify rollback
         if: inputs.probe
         env:

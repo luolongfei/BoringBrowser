@@ -1,38 +1,29 @@
-# 单机浏览器基准
+# Linux 浏览器基准
 
-在独立 Linux x64 测试机上比较同版 Chromium 的基线和单项改动。先安装项目及测试用浏览器，在仓库根目录使用非 root 账户运行。无需 Web 后台、API 或真实网站。每档创建全新的临时目录并在退出时清理。每个任务启动独立实例，固定视口，以离线模式加载一份 200 行的内嵌页面，每 100 毫秒更新一次文本。
+[English](benchmark.en.md) · **简体中文** · [运行记录](https://github.com/luolongfei/BoringBrowser/actions/runs/52690683475) · [源码](https://github.com/luolongfei/BoringBrowser/tree/e677605)
+
+Linux x64，4 个逻辑 CPU，Playwright 1.66.1。每实例独立进程、固定视口。离线页面每 100 毫秒更新 200 行，采样 5 秒。容器跑 3 轮取中位数，宿主机跑 1 轮。
+
+| 浏览器 | 实例 | 成功 / 尝试 | 合计 PSS (MiB) | CPU | 启动 P95 (ms) | 就绪 P95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Headless Shell 161 · Docker | 1 | 3 / 3 | 206.45 | 4.20% | 91 | 127 |
+| Headless Shell 161 · Docker | 4 | 12 / 12 | 438.48 | 15.78% | 247 | 306 |
+| Headless Shell 161 · Docker | 8 | 24 / 24 | 734.81 | 33.75% | 485 | 614 |
+| Chrome 158 · 宿主机 | 1 | 1 / 1 | 388.41 | 5.59% | 339 | 404 |
+| Chrome 158 · 宿主机 | 4 | 4 / 4 | 934.90 | 23.72% | 1066 | 1185 |
+| Chrome 158 · 宿主机 | 8 | 8 / 8 | 1636.39 | 54.01% | 2142 | 2223 |
+
+- PSS 为采样末浏览器进程树合计，不含驱动和后台。CPU 按单核 100% 计。缺测记作 `null`。
+- 每轮最多 8 个实例，P95 等于该轮最慢值。两组版本不同，不能计算优化比例或推算业务容量。
+- **空闲回收** · 含 Python 的驱动进程树测 3 轮。最后一个浏览器关闭后，回收控制进程释放 PSS 的中位数为 130.29 MiB。再次启动至就绪中位数 348 ms。测试阈值 1 秒，服务默认 60 秒。
+- **重复启动** · 5 轮共 25 次任务均成功，常驻复用 4 次，实际启动和关闭各 21 次。
+
+## 复测
 
 ```sh
-python -m tools.benchmark --counts 1 --seconds 5
-python -m tools.benchmark --counts 1 4 8 --seconds 30 --rounds 3 > result.jsonl
+python -m tools.benchmark --counts 1 4 8 --seconds 5 --rounds 3
+python -m tools.soak --count 4 --rounds 5 --seconds 3
+python -m tools.idle_benchmark --rounds 3 --idle-seconds 1
 ```
 
-默认仅运行一次单实例。先确认内存余量再逐级增加负载，任一任务失败都会输出该档结果并以状态 1 停止。浏览器文件需预先安装。设置 `BB_CHROME` 可指定经过核验的可执行文件。对照时保持机器、镜像、版本、沙箱、档位、采样时长一致，交替测试两种构建，并另行记录提交号、机器内存和容器限额。
-
-| JSON 字段 | 口径 |
-| --- | --- |
-| `launch_ms`、`ready_ms` | 从各自开始调用驱动，到启动完成、首个页面完成加载且最后一行元素已挂载的累计时间。每档按就绪实例报告中位数和最近秩 P95。 |
-| `attempts`、`ready`、`success` | 尝试数、页面就绪数、确认页面在采样期间继续更新的成功数。两种比例均以尝试数为分母，失败只记录异常类型。 |
-| `pss_mib` | 采样末尾所有浏览器进程树的合计 PSS，按 Linux 的 `smaps_rollup` 计算。任一已识别进程不可读时返回 `null`，同时输出缺失数。 |
-| `cpu_percent` | 采样期间浏览器进程树用户态和内核态 CPU 时间增量除以实际时长。100% 表示占满一个核心，多核可超过 100%。起止进程集合或启动时间变化时返回 `null`。 |
-
-Linux 通过 `/proc` 追踪浏览器主进程及其可见后代。采样不含 Python、Playwright 驱动与后台开销，无法覆盖两次采样之间已经退出的短命进程。非 Linux 系统进程指标为 `null`。权限不足时保留缺测记录，切勿为获得数据关闭沙箱。保留测试失败率与样本数，单次内存快照不能代表峰值，合成页面也无法证明业务并发容量。
-
-## 开发预览基线
-
-以下记录来自提交 [10cd151](https://github.com/luolongfei/BoringBrowser/commit/10cd151) 的本地合成负载。每轮采样 5 秒，各档同时启动指定数量的独立进程树。多轮时先计算单轮数值，再对各轮取中位数。PSS 是所有实例合计值，CPU 百分比按单核为 100% 计算。
-
-| 运行环境 | 并发 | 成功 / 尝试 | PSS 合计 MiB | CPU | 启动 P95 毫秒 | 就绪 P95 毫秒 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Linux x64 · 系统 Chrome | 1 | 1 / 1 | 377.99 | 4.99% | 326 | 397 |
-| Linux x64 · 系统 Chrome | 4 | 4 / 4 | 918.31 | 22.73% | 923 | 1060 |
-| Linux x64 · 系统 Chrome | 8 | 8 / 8 | 1625.56 | 48.06% | 1945 | 2118 |
-| Linux ARM64 · Headless Shell | 1 | 3 / 3 | 201.54 | 15.36% | 678 | 975 |
-| Linux ARM64 · Headless Shell | 4 | 12 / 12 | 422.51 | 61.66% | 1697 | 2003 |
-| Linux ARM64 · Headless Shell | 8 | 24 / 24 | 724.05 | 120.50% | 2327 | 2799 |
-
-[GitHub Actions x64 运行记录](https://github.com/luolongfei/BoringBrowser/actions/runs/52685944986)使用 4 个逻辑 CPU，宿主机的沙箱策略要求使用系统 Chrome 158.0.8127.88。ARM64 测试使用本地 Docker 的 10 个逻辑 CPU、1 GiB 共享内存和 Chromium Headless Shell 161.0.8219.4，禁用容器外部网络。两者均使用 Playwright 1.66.1。
-
-两组的架构、浏览器版本和机器负载均不同，不能据此计算优化百分比。下一轮比较需要在同一台机器上、同一版本下，控制相同的渲染、启动配置及任务时长。单轮最多 8 个样本，P95 在这里等于该轮最慢实例的耗时。生产容量还需纳入驱动、脚本、内存峰值以及长期运行中的清理成本。
-
-后续的 [Docker 工作流](../.github/workflows/docker.yml)另行测量 Linux x64 容器中实际交付的 Headless Shell，产物名为 `linux-x64-headless-shell-metrics`。数据文件是 JSON Lines，可直接按上表口径复核。
+使用非 root 账户并保留沙箱。通过 `BB_CHROME` 指定对照版本，保持机器、参数和负载一致。[历史 ARM64 记录](https://github.com/luolongfei/BoringBrowser/blob/e677605/docs/benchmark.md)

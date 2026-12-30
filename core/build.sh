@@ -19,6 +19,13 @@ export BB_REPORT_DIR="${BB_REPORT_DIR:-$PWD/report}"
 jobs="${BB_JOBS:-3}"
 [[ "$jobs" =~ ^[1-9][0-9]*$ ]] || { echo "BB_JOBS must be positive"; exit 2; }
 mkdir -p "$BB_REPORT_DIR"
+build_args() {
+  cat "$root/args.gn"
+  if [[ "${BB_CACHE_BUILD:-0}" == 1 ]]; then
+    # The stock Ubuntu ccache cannot safely cache Clang modules.
+    printf '%s\n' 'use_clang_modules = false' 'cc_wrapper = "ccache"'
+  fi
+}
 prepare() {
   if (( $(df -Pk . | awk 'NR==2 {print $4}') < 100000000 )); then
     echo "Insufficient disk for Chromium (100 GB preflight)."
@@ -48,7 +55,7 @@ prepare() {
     git apply "$patch"
   done
   mkdir -p out/BB
-  cp "$root/args.gn" out/BB/
+  build_args > out/BB/args.gn
   report configuring
   gn gen out/BB --fail-on-unused-args
   report generated
@@ -59,7 +66,7 @@ configured() {
   cd "$work/src"
   test "$(git rev-parse HEAD)" = "$CHROMIUM_REV"
   test "$(git -C ../depot_tools rev-parse HEAD)" = "$DEPOT_TOOLS_REV"
-  cmp "$root/args.gn" out/BB/args.gn
+  build_args | cmp - out/BB/args.gn
   test -s out/BB/build.ninja
 }
 
