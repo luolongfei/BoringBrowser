@@ -21,7 +21,7 @@ docker compose up -d --build --wait
 docker compose ps
 ```
 
-Optional console login uses `BB_ADMIN_PASSWORD`.
+Sign in with `BB_ADMIN_PASSWORD`. Sessions expire after eight hours or on the next login. Press `/` to search and `Esc` to clear the search or close a dialog.
 
 ```sh
 docker compose --profile admin up -d --build --wait admin
@@ -81,6 +81,7 @@ BB_KEYS_FILE="$PWD/.env.keys" .venv/bin/boringbrowser driver
 
 | Operation | Behavior |
 | --- | --- |
+| Concurrency | `BB_MAX_INSTANCES` optionally limits simultaneous instances, including startup, shutdown and residents. Default is unlimited. At capacity, `/v1/start` returns HTTP 429 with `instance_limit`, or waits up to `wait_ms`. Local Python uses `Driver(max_instances=4)`. |
 | Idle driver | Start Playwright on demand. Release it `BB_IDLE_SECONDS` (default 60) after the last browser exits. |
 | Restart API | `docker compose restart api` preserves CDP connections. Check instance state before retrying requests. |
 | Human takeover | Scripts pause at `checkpoint()`. Reconnect within `BB_RECONNECT_SECONDS` (default 300). On timeout, confirmed tasks end. Only resident instances keep their pages. |

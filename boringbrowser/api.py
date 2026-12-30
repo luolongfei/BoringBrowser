@@ -222,6 +222,21 @@ class API:
                 if directory.exists():
                     shutil.rmtree(directory)
             return {}
+        if path in (
+            "/cache/clear",
+            "/cache/clear/exceptExtensions",
+            "/v1/environments/clear-cache",
+        ):
+            native = path == "/v1/environments/clear-cache"
+            options = {"ids", "includeExtensionCache"} if native else {"ids"}
+            check(d.keys() <= options, "unsupported_field")
+            batch = ids("ids", 100)
+            return await drv.clear_cache(
+                *(p["id"] for p in batch),
+                include_extension_cache=d.get(
+                    "includeExtensionCache", path == "/cache/clear"
+                ),
+            )
         if path == "/v1/instances":
             return [s.info() for s in active]
         if path == "/browser/open":

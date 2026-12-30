@@ -124,9 +124,19 @@ export class Client {
     deadline(timeoutMs);
   }
   static local(
-    options: { python?: string; data?: string; timeoutMs?: number } = {},
+    options: {
+      python?: string;
+      data?: string;
+      timeoutMs?: number;
+      maxInstances?: number;
+    } = {},
   ) {
     const client = new Client(options.timeoutMs);
+    if (
+      options.maxInstances !== undefined &&
+      (!Number.isSafeInteger(options.maxInstances) || options.maxInstances < 1)
+    )
+      throw new Error("invalid_max_instances");
     const child = spawn(
       options.python ?? "python3",
       ["-m", "boringbrowser", "stdio"],
@@ -134,6 +144,8 @@ export class Client {
         stdio: "pipe",
         env: {
           ...process.env,
+          BB_MAX_INSTANCES:
+            options.maxInstances?.toString() ?? process.env.BB_MAX_INSTANCES,
           BB_DATA: options.data ?? process.env.BB_DATA ?? "var",
         },
       },
@@ -245,7 +257,8 @@ export class Client {
         throw new Error("request_too_large");
       // Reserve room for stop/finish even when every launch is waiting.
       const opening = path === "/v1/start" || path === "/browser/open";
-      if (this.#jobs.size >= (opening ? 32 : 64)) throw new Error("driver_busy");
+      if (this.#jobs.size >= (opening ? 32 : 64))
+        throw new Error("driver_busy");
       result = await new Promise<Envelope>((resolve, reject) => {
         const timer = timeout
           ? setTimeout(() => {
@@ -296,6 +309,12 @@ export class Client {
     return this.call<Profile & { id: string }>("/v1/environments/detail", {
       id,
     });
+  }
+  async clearCache(ids: string[], includeExtensionCache = false) {
+    return this.call<{ profiles: number; directories: number }>(
+      "/v1/environments/clear-cache",
+      { ids, includeExtensionCache },
+    );
   }
   async launch(id: string, options: Options = {}) {
     const { waitMs, ...rest } = options;

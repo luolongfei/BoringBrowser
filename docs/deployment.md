@@ -21,7 +21,7 @@ docker compose up -d --build --wait
 docker compose ps
 ```
 
-可选后台用 `BB_ADMIN_PASSWORD` 登录。重新登录会使旧会话失效，最长有效期 8 小时。
+用 `BB_ADMIN_PASSWORD` 登录。会话 8 小时后失效，重新登录会结束旧会话。按 `/` 搜索环境，按 `Esc` 清空搜索或关闭弹窗。
 
 ```sh
 docker compose --profile admin up -d --build --wait admin
@@ -81,6 +81,7 @@ BB_KEYS_FILE="$PWD/.env.keys" .venv/bin/boringbrowser driver
 
 | 场景 | 行为 |
 | --- | --- |
+| 并发 | `BB_MAX_INSTANCES` 限制同时运行的实例数，含启动中、停止中和常驻实例，默认不限。满载时 `/v1/start` 返回 429 和 `instance_limit`，也可传 `wait_ms` 等待。本地 Python 用 `Driver(max_instances=4)` |
 | 空闲 | 按需启动 Playwright，最后一个实例退出 `BB_IDLE_SECONDS` 秒后回收，默认 60 秒 |
 | 重启 API | `docker compose restart api` 保留 CDP 连接。重试前核对实例状态 |
 | 人工接管 | 脚本在 `checkpoint()` 暂停。断线后 `BB_RECONNECT_SECONDS` 秒内重连，默认 300 秒。超时结束已暂停任务，仅常驻实例保留页面 |

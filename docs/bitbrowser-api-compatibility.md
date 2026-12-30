@@ -34,8 +34,8 @@
 | `/browser/pids/all` | 基础实现 | 返回 CDP 仍连接且通过进程探活的授权窗口 PID。 |
 | `/browser/pids/alive` | 基础实现 | 按 `ids` 筛选并探活，空数组返回空映射。 |
 | `/browser/delete/ids` | 部分 | 一次最多 100 个，仅删除已停止的本地环境及其目录。 |
-| `/cache/clear` | 未支持 | 清理窗口全部缓存。 |
-| `/cache/clear/exceptExtensions` | 未支持 | 清理缓存并保留扩展数据。 |
+| `/cache/clear` | 部分 | 传 `ids`，清理 1–100 个已停止环境的本地网页、图形及扩展安装包缓存。保留站点数据和扩展设置，无云缓存。 |
+| `/cache/clear/exceptExtensions` | 部分 | 同上，另保留扩展安装包缓存。 |
 | `/browser/ports` | 部分 | 返回整数形式的共享 CDP 接入端口。每个实例的授权路径不同，仅凭端口无法连接。 |
 | `/checkagent` | 未支持 | 代理连通性检测。 |
 | `/browser/fingerprint/random` | 部分 | 仅返回标准测试视口的 `size` 预览，不生成完整指纹对象，也不写回窗口配置。 |

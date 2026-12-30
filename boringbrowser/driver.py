@@ -253,6 +253,8 @@ class Session:
             self.phase = "stopped"
             self.driver.running.pop(self.env, None)
             self.closed.set()
+            if (capacity := getattr(self.driver, "_capacity", None)) is not None:
+                capacity.set()
             if getattr(self.driver, "idle_seconds", None) is not None:
                 self.driver._arm_idle()
 
@@ -266,7 +268,18 @@ class Session:
 class Driver:
     """An optional idle timeout releases Playwright, never the profile lock."""
 
-    def __init__(self, root=None, executable=None, *, idle_seconds=None):
+    def __init__(
+        self, root=None, executable=None, *, idle_seconds=None, max_instances=None
+    ):
+        if max_instances is None and (raw := os.environ.get("BB_MAX_INSTANCES")):
+            check(re.fullmatch(r"[1-9][0-9]{0,15}", raw), "invalid_max_instances")
+            max_instances = int(raw)
+        check(
+            max_instances is None or (type(max_instances) is int and max_instances > 0),
+            "invalid_max_instances",
+        )
+        self.max_instances = max_instances
+        self._capacity = asyncio.Event() if max_instances is not None else None
         if idle_seconds is not None:
             check(type(idle_seconds) in (int, float), "invalid_idle_timeout")
             try:
@@ -374,6 +387,8 @@ class Driver:
         """Finish pending launches and release the data root exactly once."""
         if self._closing is None:
             self._entered = False
+            if self._capacity is not None:
+                self._capacity.set()
             self._cancel_idle()
             self._closing = asyncio.create_task(self._shutdown())
         await asyncio.shield(self._closing)
@@ -393,6 +408,19 @@ class Driver:
             finally:
                 self.pw = None
                 self.store.close()
+
+    async def clear_cache(self, *environments, include_extension_cache=False):
+        """Clear local browser caches for up to 100 stopped profiles."""
+        from .cache import discard
+
+        self.store.ensure_owner()
+        check(type(include_extension_cache) is bool)
+        check(0 < len(environments) <= 100)
+        ids = dict.fromkeys(key_id(v) for v in environments)
+        for ident in ids:
+            check(ident in self.store.data["profiles"], "not_found", 404)
+            check(ident not in self.running, "environment_busy", 409)
+        return await discard(self.store.root, ids, include_extension_cache)
 
     def configure(self, env_id=None, **settings):
         self.store.ensure_owner()
@@ -433,6 +461,7 @@ class Driver:
         )
         check(isinstance(extensions, (list, tuple)), "invalid_extension_paths")
         extensions = tuple(extensions)
+        saved = env is not None
         if env is None:
             check(mode is None or mode == "temporary", "environment_required")
             p = validate_profile({"id": new_id(), "seq": 1, "mode": "temporary"})
@@ -454,21 +483,36 @@ class Driver:
         deadline = time.monotonic() + wait_ms / 1000
         # The root lock excludes other processes. There is no await between
         # checking this registry and reserving a slot, even for anonymous tasks.
-        while env in self.running:
+        while env in self.running or (
+            self.max_instances is not None and len(self.running) >= self.max_instances
+        ):
+            current = self.running.get(env)
             if not wait_ms:
-                raise Error("environment_busy", 409)
+                if current is not None:
+                    raise Error("environment_busy", 409)
+                raise Error("instance_limit", 429)
             remaining = deadline - time.monotonic()
             check(remaining > 0, "wait_timeout", 408)
+            signal = current.closed if current is not None else self._capacity
+            if current is None:
+                signal.clear()
             self._waiters += 1
             try:
-                await asyncio.wait_for(self.running[env].closed.wait(), remaining)
+                async with asyncio.timeout(remaining):
+                    await signal.wait()
             except TimeoutError:
                 raise Error("wait_timeout", 408) from None
             finally:
                 self._waiters -= 1
                 self._arm_idle()
             check(time.monotonic() < deadline, "wait_timeout", 408)
-            check(self.store.data["profiles"].get(env) is p, "environment_changed", 409)
+            check(self._entered, "driver_not_started")
+            if saved:
+                check(
+                    self.store.data["profiles"].get(env) is p,
+                    "environment_changed",
+                    409,
+                )
         self.store.ensure_owner()
         check(self._entered, "driver_not_started")
         item = Session(self, launch_profile, mode, setting, chosen, requested)

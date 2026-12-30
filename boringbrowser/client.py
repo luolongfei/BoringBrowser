@@ -110,6 +110,13 @@ class Client:
     async def detail(self, env):
         return await self.call("/v1/environments/detail", id=env)
 
+    async def clear_cache(self, *environments, include_extension_cache=False):
+        return await self.call(
+            "/v1/environments/clear-cache",
+            ids=list(environments),
+            includeExtensionCache=include_extension_cache,
+        )
+
     async def delete(self, env):
         return await self.call("/v1/environments/delete", id=env)
 

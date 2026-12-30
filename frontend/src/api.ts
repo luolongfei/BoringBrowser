@@ -43,10 +43,17 @@ export const policies: Record<Policy, string> = {
   random: "每次启动随机",
 };
 export const messages: Record<string, string> = {
-  environment_busy: "环境已占用，请在停止后编辑。",
+  instance_limit: "实例数已达上限，请先停止其他实例。",
+  environment_busy: "环境已占用，请先停止实例。",
+  cache_directory_unavailable: "缓存目录不可用，请检查路径和权限。",
+  cache_cleanup_failed: "未能清理所有缓存，请检查磁盘和目录权限。",
   invalid_proxy: "代理地址格式无效，请检查协议、主机和端口。",
   invalid_proxy_credentials: "请完整填写代理用户名和密码。",
-  invalid_url: "启动网址需以 http:// 或 https:// 开头。",
+  invalid_url: "启动网址需以 http:// 或 https:// 开头，且不能包含登录凭据。",
+  invalid_request: "请检查输入内容。",
+  group_forbidden: "分组不可用，请刷新列表后重试。",
+  instance_mismatch: "实例已变更，请刷新列表后重试。",
+  not_found: "找不到该环境，请刷新列表后重试。",
   invalid_cookies: "请检查 Cookie 数组中的域名和路径。",
   not_running: "实例已停止。",
   group_not_empty: "请先移走组内环境。",
@@ -68,17 +75,25 @@ export class ApiError extends Error {
 export async function api<T = unknown>(
   path: string,
   data: unknown = {},
+  signal?: AbortSignal,
 ): Promise<T> {
   const response = await fetch("/api/" + path, {
     method: "POST",
     headers: { "X-BB-Request": "1", "Content-Type": "application/json" },
+    signal,
     body: JSON.stringify(data),
+  }).catch((err: unknown) => {
+    if (signal?.aborted) throw err;
+    throw new Error("无法连接服务，请检查网络。");
   });
+  if (signal?.aborted)
+    throw new DOMException("Request cancelled", "AbortError");
   if (response.status === 401) {
     window.dispatchEvent(new Event("signed-out"));
     throw new Error("请检查管理员密码或重新登录。");
   }
-  if (response.status === 429) throw new Error("尝试次数过多，请稍后再试。");
+  if (response.status === 429 && path === "login")
+    throw new Error("尝试次数过多，请稍后再试。");
   if (!response.headers.get("content-type")?.includes("application/json"))
     throw new Error("服务暂不可用。");
   const body = await response.json();

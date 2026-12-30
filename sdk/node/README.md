@@ -38,6 +38,8 @@ try {
 }
 ```
 
+- `Client.local({ maxInstances: 4 })` caps concurrent instances. The default is unlimited.
+- `await client.clearCache([id])` clears web and graphics caches in stopped profiles. Cookies, site storage and extension settings remain intact.
 - Local launches accept `waitMs` up to 3,600,000. Call `finish()` or `stop()` while another task waits. The local driver accepts 32 concurrent calls and reserves capacity for releases.
 - Remote access uses `Client.remote(process.env.BB_API_URL, process.env.BB_API_KEY)`.
 - `create` and `edit` save `locale`, `timezoneId`, `colorScheme` and `reducedMotion`. Launch and context overrides apply only to that session or context.

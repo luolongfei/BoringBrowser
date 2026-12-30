@@ -22,6 +22,8 @@ async def main():
 asyncio.run(main())
 ```
 
+清理已停止环境的缓存用 `await api.clear_cache(env_id)`。
+
 ## HTTP
 
 发送 JSON POST，带 `Content-Type: application/json` 和 `X-Api-Key`，无参数时传 `{}`。检查 HTTP 状态和 `success`，成功取 `data`，失败读 `code` 和 `msg`。
@@ -33,6 +35,7 @@ asyncio.run(main())
 | `/v1/environments/create` | 新建环境，返回 `id` |
 | `/v1/environments/detail`、`/v1/environments/edit` | 传 `id`。停止后可提交变更字段 |
 | `/v1/environments/delete` | 永久删除已停止环境及其持久化目录 |
+| `/v1/environments/clear-cache` | 传 `ids`（1–100 个已停止环境）。`includeExtensionCache` 可同时清理扩展安装包缓存。保留 Cookie、站点存储和扩展设置 |
 | `/v1/instances` | 列出授权实例和 `instanceId` |
 | `/v1/start` | 必传 `id`，可选 `mode`、`policy`、`proxy`、`preferences`、`wait_ms`、`ignore_urls` |
 | `/v1/connect` | 为运行中实例签发新连接票据 |

@@ -1,16 +1,29 @@
 # 0001 · 页面预测加载
 
-[补丁](0001-default-no-preloading.patch)仅把[预加载偏好](https://chromium.googlesource.com/chromium/src/+/320e043c27115e490236803d38a3bac84239eff5/chrome/browser/preloading/preloading_prefs.cc)的注册默认值改成关闭。保留显式选择与管理策略。默认构建不应用。
+[补丁](0001-default-no-preloading.patch)仅改变[注册默认值](https://chromium.googlesource.com/chromium/src/+/320e043c27115e490236803d38a3bac84239eff5/chrome/browser/preloading/preloading_prefs.cc)，保留显式偏好和管理策略。**暂不启用**，点击预测目标时等待更久。
+
+## 编译
+
+[Chromium 159 · Linux x64](https://github.com/luolongfei/BoringBrowser/actions/runs/52688691116) 的 `preloading_prefs.o` 在应用补丁后 SHA-256 前缀从 `a8e084b06098` 变为 `83520a276f6c`，回退后完整哈希一致。
 
 ```sh
 bash core/build.sh --prepare
 bash core/build.sh --probe
 ```
 
-`--probe` 分别编译原始、修改、回退后的目标文件。修改后哈希须变化，回退后须与原始一致。
+## 行为
 
-## 启用条件
+Chromium 161.0.8219.4 · macOS arm64 · 本机回环站点。每组 5 轮，45 次均成功。使用同一可执行文件分别测试默认、标准和关闭偏好。候选页响应体 64 KiB，固定延迟 80 ms。
 
-1. 同机、同版本、独立测试目录，交替运行完整浏览器。基线须实际发出预测请求。
-2. 覆盖停留后关闭、点击预测链接、普通跳转和表单提交。记录请求数、字节数、PSS、CPU、导航耗时中位数和 P95、样本量及成功率。
-3. 收益须超过测量波动，导航、显式偏好和管理策略无回归。达标后再移入 `core/patches/`。
+| 场景 | 默认 | 标准 | 关闭 |
+| --- | ---: | ---: | ---: |
+| 停留后离开，候选页请求数 | 5 | 5 | 0 |
+| 点击候选链接，就绪中位数 | 110 ms | 98 ms | 188 ms |
+| 点击其他链接，就绪中位数 | 193 ms | 183 ms | 205 ms |
+
+```sh
+python -m playwright install --no-shell chromium
+python -m core.experiments.measure_preloading --rounds 5 > preloading.jsonl
+```
+
+`BB_CHROME` 可指定完整 Chromium。上线前须在 Linux 上对比原版与补丁版的请求量、PSS、CPU 和导航耗时，复测显式偏好、管理策略和表单提交。

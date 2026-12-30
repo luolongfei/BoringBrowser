@@ -22,6 +22,8 @@ async def main():
 asyncio.run(main())
 ```
 
+Clear one stopped profile with `await api.clear_cache(env_id)`.
+
 ## HTTP
 
 Send JSON POST requests with `Content-Type: application/json` and `X-Api-Key`. Send `{}` for empty requests. Check HTTP status and `success`. Read `data` on success, `code` and `msg` on failure.
@@ -33,6 +35,7 @@ Send JSON POST requests with `Content-Type: application/json` and `X-Api-Key`. S
 | `/v1/environments/create` | Save settings and return a profile `id` |
 | `/v1/environments/detail`, `/v1/environments/edit` | Pass `id` and any changes. Stop before editing. |
 | `/v1/environments/delete` | Permanently delete a stopped profile and its files |
+| `/v1/environments/clear-cache` | Pass `ids` (1–100 stopped profiles). Set `includeExtensionCache` to also clear downloaded extension packages. Keeps cookies, site storage and extension settings. |
 | `/v1/instances` | List visible processes and their `instanceId` values |
 | `/v1/start` | Pass `id`, optional `mode`, `policy`, `proxy`, `preferences`, `wait_ms`, `ignore_urls` |
 | `/v1/connect` | Obtain a fresh CDP ticket for a running instance |

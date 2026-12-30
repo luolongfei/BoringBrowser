@@ -49,7 +49,12 @@ async function checkContextProxies(session, expected) {
 }
 
 const data = await mkdtemp(join(tmpdir(), "bb-ts-"));
-const client = Client.local({ python: process.env.PYTHON, data });
+assert.throws(() => Client.local({ maxInstances: 0 }), /invalid_max_instances/);
+const client = Client.local({
+  python: process.env.PYTHON,
+  data,
+  maxInstances: 1,
+});
 try {
   const { id } = await client.create({
     name: "Local test",
@@ -59,6 +64,10 @@ try {
     colorScheme: "dark",
   });
   await client.edit(id, { reducedMotion: "reduce" });
+  assert.deepEqual(await client.clearCache([id]), {
+    profiles: 1,
+    directories: 0,
+  });
   const saved = await client.detail(id);
   await assert.rejects(
     client.launch(id, { preferences: { args: ["--invalid"] } }),
@@ -67,6 +76,12 @@ try {
   const s = await client.launch(id, {
     preferences: { locale: "en-gb", timezoneId: "UTC" },
   });
+  await assert.rejects(client.clearCache([id]), /environment_busy/);
+  const alternative = await client.create({
+    name: "Queued",
+    mode: "temporary",
+  });
+  await assert.rejects(client.launch(alternative.id), /instance_limit/);
   const expected = ["en-GB", "UTC", true, true];
   assert.deepEqual(s.info.preferences, {
     locale: "en-GB",
@@ -128,10 +143,7 @@ try {
   await temp.finish();
   const fixed = await client.launch(id, { mode: "temporary", policy: "fixed" });
   assert.equal(fixed.info.policy, "fixed");
-  await assert.rejects(
-    client.launch(id, { waitMs: 30 }),
-    /wait_timeout/,
-  );
+  await assert.rejects(client.launch(id, { waitMs: 30 }), /wait_timeout/);
   const [next] = await Promise.all([
     client.launch(id, { mode: "temporary", waitMs: 3000 }),
     (async () => {

@@ -73,13 +73,53 @@ def exercise(page, api, password):
         fit(root)
         require(not post(api, "environments", name=name))
 
+    with stage("navigation and appearance"):
+        page.get_by_title("收起导航").click()
+        page.get_by_title("深色", exact=True).click()
+        expect(root).to_have_attribute("data-theme", "dark")
+        page.reload(wait_until="networkidle")
+        expect(root).to_have_attribute("data-theme", "dark")
+        page.get_by_title("展开导航").click()
+        page.get_by_title("跟随系统", exact=True).click()
+        page.emulate_media(color_scheme="light", reduced_motion="reduce")
+        expect(root).to_have_attribute("data-theme", "light")
+        page.emulate_media(color_scheme="dark")
+        expect(root).to_have_attribute("data-theme", "dark")
+        page.get_by_title("浅色", exact=True).click()
+
+    with stage("group confirmation and focus"):
+        page.get_by_title("新建分组", exact=True).click()
+        expect(dialog.get_by_label("分组名称")).to_be_focused()
+        dialog.get_by_label("分组名称").fill(name)
+        dialog.get_by_role("button", name="保存", exact=True).click()
+        page.get_by_title("分组管理").click()
+        row.get_by_title("删除空分组").click()
+        expect(dialog).to_contain_text(name)
+        page.keyboard.press("Escape")
+        expect(row.get_by_title("删除空分组")).to_be_focused()
+        row.get_by_title("删除空分组").click()
+        dialog.get_by_role("button", name="确认删除").click()
+        row.wait_for(state="detached")
+        page.get_by_title("全部环境", exact=True).click()
+
     with stage("desktop profile creation"):
         page.get_by_role("button", name="新建环境").click()
+        expect(dialog.get_by_label("环境名称")).to_be_focused()
+        dialog.get_by_role("button", name="网页偏好").click()
+        dialog.get_by_role("button", name="保存环境").click()
+        expect(dialog.get_by_role("alert")).to_contain_text("请填写环境名称")
+        expect(dialog.get_by_label("环境名称")).to_be_focused()
         dialog.get_by_label("环境名称").fill(name)
         dialog.get_by_label("生命周期").select_option("temporary")
         dialog.get_by_role("button", name="网页偏好").click()
         dialog.get_by_label("语言和地区").fill(prefs["locale"])
-        dialog.get_by_label("时区（IANA）").fill(prefs["timezoneId"])
+        zone = dialog.get_by_label("时区（IANA）")
+        zone.fill("BB/InvalidZone")
+        dialog.get_by_role("button", name="基础设置").click()
+        dialog.get_by_role("button", name="保存环境").click()
+        expect(zone).to_be_focused()
+        expect(zone).to_have_attribute("aria-invalid", "true")
+        zone.fill(prefs["timezoneId"])
         dialog.get_by_label("网页配色").select_option(prefs["colorScheme"])
         dialog.get_by_label("动态效果").select_option(prefs["reducedMotion"])
         dialog.get_by_role("button", name="保存环境").click()
@@ -89,14 +129,43 @@ def exercise(page, api, password):
         require(prefs.items() <= profile.items())
         ident = profile["id"]
 
+    with stage("filtering and keyboard"):
+        page.keyboard.press("/")
+        search = page.get_by_label("搜索环境")
+        expect(search).to_be_focused()
+        search.fill("missing-" + name)
+        expect(page.get_by_text("没有匹配的环境")).to_be_visible()
+        search.press("Escape")
+        expect(search).to_have_value("")
+        search.fill(ident)
+        row.wait_for()
+        page.get_by_label("清空关键词").click()
+        row.get_by_title("编辑环境").click()
+        dialog.wait_for()
+        page.mouse.click(4, 4)
+        expect(row.get_by_title("编辑环境")).to_be_focused()
+
+    with stage("responsive list"):
+        for width in (320, 780, 781, 960, 1200, 1330):
+            page.set_viewport_size({"width": width, "height": 840})
+            fit(root)
+            fit(page.locator(".body"))
+            fit(page.locator(".profiles"))
+            fit(row)
+
     with stage("mobile profile editing"):
         page.set_viewport_size({"width": 390, "height": 844})
-        page.get_by_title("深色", exact=True).click()
+        menu = page.get_by_role("button", name="打开导航")
+        menu.click()
+        dialog.get_by_title("深色", exact=True).click()
         expect(root).to_have_attribute("data-theme", "dark")
+        dialog.get_by_title("全部环境", exact=True).click()
+        dialog.wait_for(state="hidden")
         fit(root)
         row.get_by_title("编辑环境").click()
-        dialog.get_by_role("button", name="网页偏好").click()
-        fit(dialog)
+        for setting in ("基础设置", "代理设置", "窗口尺寸", "网页偏好"):
+            dialog.get_by_role("button", name=setting).click()
+            fit(dialog)
         for field, value in prefs.items():
             expect(dialog.locator("#" + field)).to_have_value(value)
         # A sparse edit must preserve the other three fields.
@@ -127,7 +196,12 @@ def exercise(page, api, password):
     with stage("Cookie import and clear"):
         cookie = {"name": "smoke", "value": "test", "url": "https://probe.test/"}
         row.get_by_title("管理 Cookie").click()
-        dialog.get_by_label("导入 JSON 数组").fill(json.dumps([cookie]))
+        editor = dialog.get_by_label("导入 JSON 数组")
+        editor.fill("{")
+        dialog.get_by_role("button", name="导入", exact=True).click()
+        expect(dialog.get_by_role("alert")).to_contain_text("JSON 数组")
+        require(post(api, "cookies/get", **target) == [])
+        editor.fill(json.dumps([cookie]))
         dialog.get_by_role("button", name="导入", exact=True).click()
         dialog.wait_for(state="hidden")
         stored = post(api, "cookies/get", **target)
@@ -139,15 +213,25 @@ def exercise(page, api, password):
         require(post(api, "cookies/get", **target) == [])
 
     with stage("stop, delete and logout"):
-        page.once(
-            "dialog",
-            lambda prompt: (
-                prompt.accept() if prompt.type == "confirm" else prompt.dismiss()
-            ),
+        row.get_by_title("停止实例").click()
+        expect(dialog).to_contain_text(name)
+        cancel = dialog.get_by_role("button", name="取消", exact=True)
+        expect(cancel).to_be_focused()
+        cancel.click()
+        require(
+            post(api, "environments/detail", id=ident)["instance"]["instanceId"]
+            == target["instanceId"]
         )
         row.get_by_title("停止实例").click()
+        dialog.get_by_role("button", name="确认停止").click()
         row.get_by_title("删除环境").wait_for(timeout=45000)
         require(post(api, "environments/detail", id=ident)["instance"] is None)
+        row.get_by_title("清理缓存").click()
+        dialog.get_by_role("button", name="取消", exact=True).click()
+        row.get_by_title("清理缓存").click()
+        dialog.get_by_role("button", name="确认清理缓存").click()
+        expect(dialog.get_by_role("status")).to_have_text("没有可清理的缓存。")
+        dialog.get_by_role("button", name="完成", exact=True).click()
         row.get_by_title("删除环境").click()
         dialog.get_by_role("button", name="确认删除").click()
         row.wait_for(state="detached")
