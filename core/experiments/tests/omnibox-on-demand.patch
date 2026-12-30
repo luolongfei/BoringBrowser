@@ -1,0 +1,96 @@
+diff --git a/chrome/browser/ui/views/omnibox/omnibox_webui_popup_defer_creation_browsertest.cc b/chrome/browser/ui/views/omnibox/omnibox_webui_popup_defer_creation_browsertest.cc
+index a81bbab774a22d0def851ff2d1583be576960295..f6507ed4fe142baadf08db599eb547ed45585dee 100644
+--- a/chrome/browser/ui/views/omnibox/omnibox_webui_popup_defer_creation_browsertest.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_webui_popup_defer_creation_browsertest.cc
+@@ -9,2 +9,3 @@
+ #include "base/test/test_future.h"
++#include "base/test/test_timeouts.h"
+ #include "chrome/browser/autocomplete/chrome_autocomplete_scheme_classifier.h"
+@@ -34,2 +35,3 @@
+ #include "content/public/test/browser_test_utils.h"
++#include "testing/gtest/include/gtest/gtest.h"
+ #include "third_party/metrics_proto/omnibox_event.pb.h"
+@@ -287 +289,83 @@ IN_PROC_BROWSER_TEST_F(
+ }
++
++// Exercise the production parameter with the test-only override off.
++class OmniboxWebUIPopupDemandParamBrowserTest
++    : public OmniboxWebUIPopupDeferCreationBrowserTest,
++      public testing::WithParamInterface<bool> {
++ public:
++  OmniboxWebUIPopupDemandParamBrowserTest() {
++    features_.InitWithFeaturesAndParameters(
++        {{omnibox::kOmniboxWebUIPopupDeferCreation,
++          {{"create_on_demand", GetParam() ? "true" : "false"},
++           {omnibox::kOmniboxWebUIPopupCreateOnFocus.name, "false"}}},
++         {omnibox::kOmniboxWebUIPopupStabilizeStartupShow, {}}},
++        {omnibox::internal::kWebUIOmniboxFullPopup,
++         omnibox::kWebUIOmniboxPopupDebug,
++         omnibox::kWebUIOmniboxPopupSelectionControl,
++         omnibox::kOmniboxWebUIPopupShareAcrossWindows});
++  }
++
++ private:
++  base::test::ScopedFeatureList features_;
++};
++
++INSTANTIATE_TEST_SUITE_P(
++    Classic,
++    OmniboxWebUIPopupDemandParamBrowserTest,
++    testing::Bool(),
++    [](const testing::TestParamInfo<bool>& info) {
++      return info.param ? "On" : "Off";
++    });
++
++IN_PROC_BROWSER_TEST_P(OmniboxWebUIPopupDemandParamBrowserTest,
++                       CreationAndFirstMatch) {
++  ASSERT_FALSE(omnibox::ShouldCreatePopupWebUIOnDemand());
++  ASSERT_TRUE(popup_host());
++  // The second presentation drains creation posted by the first.
++  ASSERT_TRUE(PaintAndWaitForPresentation(location_bar()->GetWidget()));
++  ASSERT_TRUE(PaintAndWaitForPresentation(location_bar()->GetWidget()));
++  ASSERT_EQ(!GetParam(), popup_host()->GetWebUIContent() != nullptr);
++  location_bar()->OnOmniboxFocused();
++  ASSERT_EQ(!GetParam(), popup_host()->GetWebUIContent() != nullptr);
++  ASSERT_FALSE(popup_host()->IsShown());
++
++  // Synchronous matches can arrive before the WebUI handler binds.
++  ASSERT_NO_FATAL_FAILURE(TypeAndWaitForPopup());
++  auto* popup = popup_host()->GetWebUIContent();
++  ASSERT_TRUE(popup);
++  ASSERT_TRUE(popup->GetWidget());
++  auto* contents = popup->GetWrappedWebContents();
++  ASSERT_TRUE(contents);
++  ASSERT_TRUE(content::WaitForLoadStop(contents));
++
++  // A loaded document alone does not prove that the first result arrived.
++  constexpr char kFirstMatch[] = R"JS(
++    new Promise(resolve => {
++      let frame;
++      const timeout = setTimeout(() => {
++        cancelAnimationFrame(frame);
++        resolve(false);
++      }, $1);
++      function check() {
++        const app = document.querySelector('omnibox-popup-app');
++        const list = app?.shadowRoot?.querySelector('cr-searchbox-dropdown');
++        const row = list?.shadowRoot?.getElementById('match-0');
++        const text = row?.shadowRoot?.getElementById('suggestion');
++        if (text?.checkVisibility({visibilityProperty: true}) &&
++            text.getBoundingClientRect().height > 0 &&
++            text.textContent.includes('foo')) {
++          clearTimeout(timeout);
++          resolve(true);
++          return;
++        }
++        frame = requestAnimationFrame(check);
++      }
++      check();
++    })
++  )JS";
++  const auto script = content::JsReplace(
++      kFirstMatch, TestTimeouts::action_timeout().InMillisecondsF());
++  ASSERT_EQ(true, content::EvalJs(contents, script));
++  ASSERT_NO_FATAL_FAILURE(ClosePopup());
++  EXPECT_EQ(popup, popup_host()->GetWebUIContent());
++}

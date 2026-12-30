@@ -18,6 +18,8 @@ def resume_resident(s):
 def _forget(s):
     timer = s.timeout_task
     s.timeout_task = s.control = s.paused_until = None
+    # A later handoff can reach the same phase in the same resident process.
+    s._frame_epoch = object()
     if timer is not None and timer is not asyncio.current_task():
         timer.cancel()
 
@@ -58,27 +60,55 @@ async def expire(s, owner):
                 return
 
 
-async def _capture(page, generation):
+async def _capture(page):
     image = await page.screenshot(type="jpeg", quality=68, scale="css", timeout=4000)
-    return generation, base64.b64encode(image).decode()
+    return base64.b64encode(image).decode()
 
 
-async def _snapshot(s):
-    # Share only an in-flight frame. Never retain a completed image or block a lease.
-    task = getattr(s, "_frame", None)
-    if task is None or task.done():
-        task = s._frame = asyncio.create_task(_capture(s.page, s.id))
+def _frame_key(s):
+    return s.id, s.phase, s.page, getattr(s, "_frame_epoch", None)
+
+
+class _Frame:
+    def __init__(self, s):
+        self.key = _frame_key(s)
+        self.readers = 0
+        self.task = asyncio.create_task(_capture(s.page))
 
         def discard(done):
-            if s._frame is done:
+            if s._frame is self:
                 s._frame = None
             if not done.cancelled():
                 done.exception()  # All viewers may have disconnected.
 
-        task.add_done_callback(discard)
-    generation, image = await asyncio.shield(task)
-    check(generation == s.id and not s.stopping, "instance_changed", 409)
-    return {"image": image, "state": s.phase}
+        self.task.add_done_callback(discard)
+
+    async def wait(self):
+        self.readers += 1
+        try:
+            # A cancelled viewer cannot cancel a capture another reader needs.
+            await asyncio.wait((self.task,))
+        finally:
+            self.readers -= 1
+            if not self.readers and not self.task.done() and self.key is not None:
+                self.key = None
+                self.task.cancel()
+
+
+async def _snapshot(s):
+    generation = s.id
+    # Drain stale work before retrying once. Never hold the input/heartbeat
+    # lock or run parallel screenshots, even when cancellation takes time.
+    async with asyncio.timeout(4):
+        for _ in range(2):
+            frame = getattr(s, "_frame", None)
+            if frame is None or frame.task.done():
+                frame = s._frame = _Frame(s)
+            await frame.wait()
+            check(generation == s.id and not s.stopping, "instance_changed", 409)
+            if frame.key == _frame_key(s):
+                return {"image": frame.task.result(), "state": s.phase}
+    raise Error("operation_failed", 502)
 
 
 async def control(s, action, data, grace):
@@ -114,7 +144,11 @@ async def control(s, action, data, grace):
             s.ready.set()
             return {}
         check(s.phase == "paused", "pause_not_confirmed", 409)
-        return await _input(s, action, data)
+        try:
+            return await _input(s, action, data)
+        finally:
+            # Input may have reached the page even if its reply was lost.
+            s._frame_epoch = object()
 
 
 async def _input(s, action, data):

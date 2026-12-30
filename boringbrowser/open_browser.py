@@ -10,9 +10,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
-from playwright.async_api import Error as PlaywrightError
-
-from .driver import Driver
 from .settings import Error, check, private_dir, validate_profile
 
 
@@ -51,6 +48,8 @@ def _storage(args):
 
 
 async def _show(args):
+    from .driver import Driver
+
     args.profile = args.profile.strip()
     validate_profile({"id": "cli", "seq": 1, "name": args.profile, "urls": args.urls})
     for url in args.urls:
@@ -85,6 +84,8 @@ async def _show(args):
 
 
 async def _show_pages(context, urls):
+    from playwright.async_api import Error as PlaywrightError
+
     # On some desktops the application survives the last window. Do not keep
     # its profile locked until the entire application exits.
     closed = asyncio.Event()
@@ -144,6 +145,8 @@ async def _interactive(args):
 
 
 def run_open(args):
+    from playwright.async_api import Error as PlaywrightError
+
     try:
         code = asyncio.run(_interactive(args))
     except Error as exc:

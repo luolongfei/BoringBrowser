@@ -94,7 +94,8 @@ BB_KEYS_FILE="$PWD/.env.keys" .venv/bin/boringbrowser driver
 
 | 场景 | 行为 |
 | --- | --- |
-| 并发 | `BB_MAX_INSTANCES` 限制同时运行的实例数，含启动中、停止中和常驻实例，默认不限。满载时 `/v1/start` 返回 429 和 `instance_limit`，也可传 `wait_ms` 等待。本地 Python 用 `Driver(max_instances=4)` |
+| 实例总数 | `BB_MAX_INSTANCES` 含启动中、停止中和常驻实例。达到上限返回 429 和 `instance_limit` |
+| 同时启动 | `BB_MAX_STARTING` 只限制启动过程。就绪或失败清理后释放名额。满载返回 429 和 `startup_limit`。两项默认不限，和环境占用共用 `wait_ms`。本地示例 `Driver(max_instances=8, max_starting=2)` |
 | 控制进程 | `BB_COMPACT_CONTROLLER=1` 缩小共享驱动和本地 Node SDK 内部控制进程的新生代内存。默认关闭，建议实测内存与 CPU |
 | 空闲 | 按需启动 Playwright，最后一个实例退出 `BB_IDLE_SECONDS` 秒后回收，默认 60 秒 |
 | 重启 API | `docker compose restart api` 保留 CDP 连接。重试前核对实例状态 |

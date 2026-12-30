@@ -1,16 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import {
   Client,
+  type GroupInfo,
   type InstanceInfo,
   type InstanceResources,
   type ProfileInfo,
+  type TagInfo,
 } from "./dist/index.js";
 
 async function checkTypes(env: NodeJS.ProcessEnv) {
   const key = env.BB_API_KEY;
   if (!key) throw new Error("Set BB_API_KEY");
   const client = Client.remote(env.BB_API_URL ?? "http://127.0.0.1:8831", key);
-  const [group] = await client.groups();
+  const [group]: GroupInfo[] = await client.groups();
+  const order: number | undefined = group.sortNum;
+  const added = await client.createGroup("Tasks", { sortNum: -1 });
+  await client.editGroup(added.id, "Jobs", { sortNum: 0 });
+  await client.deleteGroup(added.id);
+  const tag: TagInfo = await client.createTag("Pending", "#445566");
+  const renamed: TagInfo = await client.editTag(tag.id, { name: "Queued" });
+  const known: TagInfo[] = await client.tags();
   const created: ProfileInfo = await client.create({
     name: "Test",
     groupId: group.id,
@@ -20,6 +29,9 @@ async function checkTypes(env: NodeJS.ProcessEnv) {
   const profiles: ProfileInfo[] = await client.environments({
     ids: [created.id],
   });
+  await client.updateTags(created.id, { add: [renamed.id] as const });
+  await client.updateTags(created.id, { remove: [tag.id] });
+  await client.deleteTag(tag.id);
   const edited: ProfileInfo = await client.edit(created.id, { proxy: null });
   const detail: ProfileInfo = await client.detail(edited.id);
   const name: string = detail.groupName;
@@ -34,6 +46,12 @@ async function checkTypes(env: NodeJS.ProcessEnv) {
 
   // @ts-expect-error A profile ID alone does not identify a running instance.
   await client.resources({ id: created.id });
+  // @ts-expect-error A group mutation only returns its ID.
+  added.groupName;
+  // @ts-expect-error Tag relations use IDs, not tag objects.
+  await client.updateTags(created.id, { add: [tag] });
+  // @ts-expect-error The SDK cannot send a console revision.
+  await client.editGroup(group.id, "Jobs", { catalogRevision: "revision" });
   // @ts-expect-error Credentials are write-only.
   created.proxy?.password;
   // @ts-expect-error A redacted proxy summary is not a valid update.

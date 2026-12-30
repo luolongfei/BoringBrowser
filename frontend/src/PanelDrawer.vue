@@ -15,6 +15,8 @@ import {
   PhBrowsers,
   PhCookie,
   PhFolders,
+  PhTag,
+  PhChartBar,
   PhMonitor,
   PhSlidersHorizontal,
   PhX,
@@ -31,6 +33,8 @@ const icons = {
   cookies: PhCookie,
   view: PhMonitor,
   organize: PhFolders,
+  tags: PhTag,
+  resources: PhChartBar,
 };
 const props = defineProps<{
   title: string;
@@ -38,7 +42,7 @@ const props = defineProps<{
   busy?: boolean;
   dirty?: boolean;
 }>();
-const emit = defineEmits<{ dismiss: [] }>();
+const emit = defineEmits<{ dismiss: []; closing: [] }>();
 const masked = defineModel<boolean>("masked", { required: true });
 const discard = ref(false);
 const label = useId();
@@ -81,6 +85,7 @@ function dismiss() {
 function closeDrawer() {
   if (props.busy || !open.value) return false;
   discard.value = false;
+  emit("closing");
   open.value = false;
   // Also handle a close requested before the enter transition has mounted.
   timer = window.setTimeout(finish, 450);
@@ -240,7 +245,7 @@ onBeforeUnmount(() => {
       :viewer="kind === 'view'"
       @reveal="masked = false"
     />
-    <slot v-else />
+    <slot v-else-if="kind !== 'view' || open" />
     <template v-if="!masked && $slots.footer" #footer>
       <slot name="footer" :dismiss="dismiss" />
     </template>

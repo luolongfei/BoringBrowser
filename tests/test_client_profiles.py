@@ -124,7 +124,7 @@ async def test_failed_context_configuration_closes_browser_context_and_route(
         "browsing": {"blockMedia": True},
     }
     setup = AsyncMock(side_effect=Error("invalid_browsing"))
-    monkeypatch.setattr("boringbrowser.client.configure_context", setup)
+    monkeypatch.setattr("boringbrowser.browsing.configure_context", setup)
     session = RemoteSession(client, info, browser)
     with pytest.raises(Error, match="invalid_browsing"):
         await session.new_context(

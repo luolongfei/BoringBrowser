@@ -3,6 +3,7 @@
 import asyncio
 import hmac
 import json
+import math
 import platform
 import re
 import secrets
@@ -11,6 +12,14 @@ from contextlib import nullcontext
 from datetime import datetime, timezone
 
 from . import proxy_library
+from .catalog import (
+    catalog_revision,
+    label_key,
+    reviewed_fields,
+    tag_command,
+    tag_list,
+    validate_tag,
+)
 from .compat import (
     LOG_FIELDS,
     bit_options,
@@ -19,14 +28,17 @@ from .compat import (
     group_view,
     is_alive,
     log_page,
+    merge_tags,
     merge_window_fields,
     open_options,
+    ordered_groups,
     selected_ids,
     window_fields,
     window_page,
 )
 from .control import control, cookies, resume_resident
 from .settings import (
+    IDENTIFIER,
     Error,
     check,
     choose_size,
@@ -63,7 +75,7 @@ def organize(db, running, data, revision):
     # A profile revision contains group/tag IDs. Their displayed names may
     # change independently while the operator is reviewing a batch.
     check(
-        data.get("catalogRevision") == revision([db["groups"], db["tags"]]),
+        data.get("catalogRevision") == catalog_revision(db, revision),
         "profile_changed",
         409,
     )
@@ -90,16 +102,77 @@ def organize(db, running, data, revision):
         check(p, "not_found", 404)
         check(ident not in running, "environment_busy", 409)
         check(item["revision"] == revision(p), "profile_changed", 409)
-        # Imported profiles can have more tags than the UI permits. Group
-        # moves and removals must never silently discard existing labels.
-        tags = [k for k in p["tags"] if k not in remove]
-        new_tags = [k for k in add if k not in tags]
-        check(not new_tags or len(tags) + len(new_tags) <= 3, "invalid_tags")
-        tags.extend(new_tags)
+        tags = merge_tags(p["tags"], add, remove)
         group = data.get("groupId", p["groupId"])
         if group != p["groupId"] or tags != p["tags"]:
             changes[ident] = {**p, "groupId": group, "tags": tags}
     return changes
+
+
+async def resource_page(data, get, target):
+    """Sample one visible console page, preserving order and instance identities."""
+    items = data.get("items")
+    check(data.keys() == {"items"} and isinstance(items, list) and 0 < len(items) <= 12)
+    seen = set()
+    for item in items:
+        check(
+            isinstance(item, dict)
+            and item.keys() == {"id", "instanceId"}
+            and all(
+                isinstance(k, str) and IDENTIFIER.fullmatch(k) for k in item.values()
+            )
+            and item["id"] not in seen
+        )
+        seen.add(item["id"])
+
+    async def read(ref):
+        session = target(get(ref["id"]), ref)
+        return session, await session.resources()
+
+    results = await asyncio.gather(
+        *(read(ref) for ref in items), return_exceptions=True
+    )
+    rows = []
+    for ref, result in zip(items, results):
+        # A fast result can become stale while another tree is being measured.
+        code = "resources_unavailable"
+        try:
+            current = target(get(ref["id"]), ref)
+            if isinstance(result, Error):
+                raise result
+            if isinstance(result, tuple):
+                session, usage = result
+                check(isinstance(usage, dict), "resources_unavailable")
+                check(
+                    current is session
+                    and all(usage.get(k) == v for k, v in ref.items()),
+                    "instance_changed",
+                    409,
+                )
+                check(
+                    type(usage.get("processes")) is int
+                    and usage["processes"] > 0
+                    and type(usage.get("sampleMs")) is int
+                    and usage["sampleMs"] >= 0
+                    and all(
+                        k in usage
+                        and (
+                            usage[k] is None
+                            or type(usage[k]) in (int, float)
+                            and 0 <= usage[k] < math.inf
+                        )
+                        for k in ("pssMiB", "cpuPercent")
+                    ),
+                    "resources_unavailable",
+                )
+                fields = ("processes", "pssMiB", "cpuPercent", "sampleMs")
+                rows.append({**ref, **{k: usage[k] for k in fields}})
+                continue
+        except Error as exc:
+            if exc.code in ("not_found", "not_running", "instance_changed"):
+                code = exc.code
+        rows.append({**ref, "code": code})
+    return rows
 
 
 class API:
@@ -148,11 +221,16 @@ class API:
             check(d.get("revision") == self._revision(p), "profile_changed", 409)
             return p
 
-        def target(p):
+        def target(p, request=None):
+            identity = d if request is None else request
             s = running.get(p["id"])
-            check(s and s.phase not in ("starting", "stopping"), "not_running", 409)
-            if "instanceId" in d:
-                check(s.id == d["instanceId"], "instance_changed", 409)
+            check(
+                s and s.phase not in ("starting", "stopping", "stopped"),
+                "not_running",
+                409,
+            )
+            if "instanceId" in identity:
+                check(s.id == identity["instanceId"], "instance_changed", 409)
             return s
 
         def writable(p):
@@ -210,12 +288,19 @@ class API:
             )
 
         def group_list():
-            return [
-                dict(id=g, groupName=name) for g, name in groups.items() if allowed(g)
-            ]
+            return ordered_groups(groups, db.get("groupSort", {}), allowed)
 
         if path == "/v1/groups":
             return group_list()
+        if path == "/v1/console/resources":
+            check(admin and scope == "*", "forbidden", 403)
+            return await resource_page(d, get, target)
+        if path == "/v1/console/tags":
+            check(admin and scope == "*", "forbidden", 403)
+            if d:
+                command, fields = tag_command(d, db, self._revision)
+                catalog(command, fields, drv.store, get, writable)
+            return tag_list(db, self._revision)
         if path == "/v1/console/organize":
             check(admin and scope == "*", "forbidden", 403)
             changes = organize(db, running, d, self._revision)
@@ -242,7 +327,7 @@ class API:
                 return {"revision": revision}
             return {
                 "revision": revision,
-                "catalogRevision": self._revision([groups, db["tags"]]),
+                "catalogRevision": catalog_revision(db, self._revision),
                 "groups": group_list(),
                 "environments": [view(p) for p in profiles.values()],
             }
@@ -318,18 +403,46 @@ class API:
                 group_check(g)
                 return group_view(groups, order, g)
             check(scope == "*", "forbidden", 403)
+            if "catalogRevision" in d:
+                check(admin, "forbidden", 403)
+                check(
+                    d["catalogRevision"] == catalog_revision(db, self._revision),
+                    "profile_changed",
+                    409,
+                )
             name = d.get("groupName")
             next_groups = groups.copy()
             next_order = order.copy()
             if path in ("/group/edit", "/group/add"):
-                check(isinstance(name, str) and 0 < len(name.strip()) <= 100)
+                check(
+                    isinstance(name, str)
+                    and 0 < len(name.strip()) <= 100
+                    and name.strip().isprintable()
+                )
                 if path == "/group/add":
                     g = new_id()
                 else:
                     group_check(g)
+                if groups.get(g) != name.strip():
+                    key = label_key(name)
+                    check(
+                        all(
+                            i == g or label_key(label) != key
+                            for i, label in groups.items()
+                        ),
+                        "group_name_taken",
+                        409,
+                    )
                 if "sortNum" in d:
-                    check(type(d["sortNum"]) is int, "invalid_sort_number")
-                    next_order[g] = d["sortNum"]
+                    value = d["sortNum"]
+                    if admin and value is None:
+                        next_order.pop(g, None)
+                    else:
+                        check(
+                            type(value) is int and abs(value) < 2**53,
+                            "invalid_sort_number",
+                        )
+                        next_order[g] = value
                 next_groups[g] = name.strip()
             elif path == "/group/delete":
                 group_check(g)
@@ -343,7 +456,8 @@ class API:
                 next_order.pop(g, None)
             else:
                 raise Error("unsupported", 501)
-            save_maps(drv.store, groups=next_groups, groupSort=next_order)
+            if next_groups != groups or next_order != order:
+                save_maps(drv.store, groups=next_groups, groupSort=next_order)
             return {"id": g}
         if path == "/browser/list":
             return window_page(
@@ -369,6 +483,8 @@ class API:
         if path in ("/v1/environments/create", "/browser/add") or (
             path == "/browser/update" and not d.get("id")
         ):
+            if path == "/v1/environments/create":
+                d = reviewed_fields(d, db, admin and scope == "*")
             params = (
                 proxy_library.resolve(d, proxies, admin)
                 if path.startswith("/v1")
@@ -383,6 +499,8 @@ class API:
                 d = {k: v for k, v in d.items() if k != "revision"}
             else:
                 p = get(d.get("id"))
+            if path == "/v1/environments/edit":
+                d = reviewed_fields(d, db, admin and scope == "*", p)
             params = (
                 proxy_library.resolve(
                     {k: v for k, v in d.items() if k != "id"}, proxies, admin
@@ -449,6 +567,8 @@ class API:
             options = {"ids", "includeExtensionCache"} if native else {"ids"}
             if native and admin:
                 options.add("revisions")
+                if path == "/v1/environments/cache-usage" and scope == "*":
+                    options.add("includeStorage")
             check(d.keys() <= options, "unsupported_field")
             batch = ids("ids", 100)
             if "revisions" in d:
@@ -462,17 +582,15 @@ class API:
                     "profile_changed",
                     409,
                 )
-            operation = (
-                drv.cache_usage
-                if path == "/v1/environments/cache-usage"
-                else drv.clear_cache
-            )
-            return await operation(
-                *(p["id"] for p in batch),
-                include_extension_cache=d.get(
-                    "includeExtensionCache", path == "/cache/clear"
-                ),
-            )
+            targets = [p["id"] for p in batch]
+            packages = d.get("includeExtensionCache", path == "/cache/clear")
+            if path == "/v1/environments/cache-usage":
+                return await drv.cache_usage(
+                    *targets,
+                    include_extension_cache=packages,
+                    include_storage=d.get("includeStorage", False),
+                )
+            return await drv.clear_cache(*targets, include_extension_cache=packages)
         if path == "/v1/instances":
             return [s.info() for s in running.values() if authorized(s.profile)]
         if path == "/v1/instances/resources":
@@ -671,14 +789,9 @@ def catalog(path, d, store, get, writable):
             "id": ident if tags else int(ident),
         }
         if tags:
-            check(len(rows) < 20 or ident in rows, "tag_limit")
-            check(
-                isinstance(entry.get("tagName"), str)
-                and 0 < len(entry["tagName"]) <= 50
-                and isinstance(entry.get("tagColor"), str)
-                and re.fullmatch(r"#[0-9A-Fa-f]{6}", entry["tagColor"]),
-                "invalid_tag",
-            )
+            validate_tag(entry, rows)
+            if rows.get(ident) == entry:
+                return entry.copy()
         elif action == "add":
             entry["created_time"] = datetime.now(timezone.utc).strftime(
                 "%Y-%m-%d %H:%M:%S"
@@ -698,16 +811,21 @@ def catalog(path, d, store, get, writable):
     elif action == "clear" and not tags:
         rows.clear()
     elif action == "updateRelation" and tags:
-        p = get(d["browserId"])
+        p = get(d.get("browserId"))
         writable(p)
         add, remove = (
-            set(selected_ids(d, field, allow_empty=True)) if field in d else set()
+            selected_ids(d, field, limit=20, allow_empty=True) if field in d else {}
             for field in ("addTagIds", "removeTagIds")
         )
-        values = (set(p["tags"]) | add) - remove
-        check(len(values) <= 3 and values <= rows.keys(), "invalid_tags")
-        updated = {**p, "tags": sorted(values)}
-        save_maps(store, profiles={**profiles, p["id"]: updated})
+        check(
+            not add.keys() & remove.keys()
+            and add.keys() | remove.keys() <= rows.keys(),
+            "invalid_tags",
+        )
+        values = merge_tags(p["tags"], add, remove)
+        if values != p["tags"]:
+            updated = {**p, "tags": values}
+            save_maps(store, profiles={**profiles, p["id"]: updated})
         return {}
     else:
         raise Error("unsupported", 501)

@@ -319,7 +319,7 @@ class Session:
 
     async def resources(self):
         """Measure this browser on demand. Concurrent readers share one sample."""
-        from .resources import sample
+        from .resources import Sampler, sample
 
         check(
             self.phase not in ("starting", "stopping", "stopped"),
@@ -328,8 +328,10 @@ class Session:
         )
         generation = self.id
         if self._probe is None or self._probe.done() or self._probe_id != generation:
+            if self.driver._sampler is None:
+                self.driver._sampler = Sampler()
             self._probe = self.driver.schedule(
-                sample(self.pid, self._pid_start, self.closed)
+                sample(self.pid, self._pid_start, self.closed, self.driver._sampler)
             )
             self._probe_id = generation
 
@@ -460,6 +462,14 @@ class Session:
         await self.finish()
 
 
+def _capacity_limit(value, name, code):
+    if value is None and (raw := os.environ.get(name)):
+        check(re.fullmatch(r"[1-9][0-9]{0,15}", raw), code)
+        value = int(raw)
+    check(value is None or (type(value) is int and value > 0), code)
+    return value
+
+
 class Driver:
     """An optional idle timeout releases Playwright, never the profile lock."""
 
@@ -470,20 +480,23 @@ class Driver:
         *,
         idle_seconds=None,
         max_instances=None,
+        max_starting=None,
         external_cdp=False,
     ):
-        if max_instances is None and (raw := os.environ.get("BB_MAX_INSTANCES")):
-            check(re.fullmatch(r"[1-9][0-9]{0,15}", raw), "invalid_max_instances")
-            max_instances = int(raw)
-        check(
-            max_instances is None or (type(max_instances) is int and max_instances > 0),
-            "invalid_max_instances",
+        self.max_instances = _capacity_limit(
+            max_instances, "BB_MAX_INSTANCES", "invalid_max_instances"
+        )
+        self.max_starting = _capacity_limit(
+            max_starting, "BB_MAX_STARTING", "invalid_max_starting"
         )
         check(type(external_cdp) is bool)
         self.external_cdp = external_cdp
         self._window_layout = None
-        self.max_instances = max_instances
-        self._capacity = asyncio.Event() if max_instances is not None else None
+        self._sampler = None
+        self._starting = 0
+        self._capacity = (
+            asyncio.Event() if self.max_instances or self.max_starting else None
+        )
         if idle_seconds is not None:
             check(type(idle_seconds) in (int, float), "invalid_idle_timeout")
             try:
@@ -637,6 +650,7 @@ class Driver:
                     await self.pw.stop()
             finally:
                 self.pw = None
+                self._sampler = None
                 self.store.close()
 
     def _cache_targets(self, environments, include_extension_cache):
@@ -650,17 +664,20 @@ class Driver:
             check(ident not in self.running, "environment_busy", 409)
         return ids
 
-    async def cache_usage(self, *environments, include_extension_cache=False):
+    async def cache_usage(
+        self, *environments, include_extension_cache=False, include_storage=False
+    ):
         """Estimate logical bytes in rebuildable caches without reserving a browser."""
         from .cache import usage
 
+        check(type(include_storage) is bool)
         ids = self._cache_targets(environments, include_extension_cache)
         check(not self._cache_measuring, "cache_usage_busy", 429)
         before = {k: self.store.data["profiles"][k] for k in ids}
         self._cache_measuring = True
         try:
             result = await self.schedule(
-                usage(self.store.root, ids, include_extension_cache)
+                usage(self.store.root, ids, include_extension_cache, include_storage)
             )
             # A launch or edit takes precedence over this optional measurement.
             self._cache_targets(environments, include_extension_cache)
@@ -779,14 +796,24 @@ class Driver:
         deadline = time.monotonic() + wait_ms / 1000
         # The root lock excludes other processes. There is no await between
         # checking this registry and reserving a slot, even for anonymous tasks.
-        while env in self.running or (
-            self.max_instances is not None and len(self.running) >= self.max_instances
+        while (
+            env in self.running
+            or (
+                self.max_instances is not None
+                and len(self.running) >= self.max_instances
+            )
+            or (self.max_starting is not None and self._starting >= self.max_starting)
         ):
             current = self.running.get(env)
             if not wait_ms:
                 if current is not None:
                     raise Error("environment_busy", 409)
-                raise Error("instance_limit", 429)
+                if (
+                    self.max_instances is not None
+                    and len(self.running) >= self.max_instances
+                ):
+                    raise Error("instance_limit", 429)
+                raise Error("startup_limit", 429)
             remaining = deadline - time.monotonic()
             check(remaining > 0, "wait_timeout", 408)
             signal = current.closed if current is not None else self._capacity
@@ -813,6 +840,8 @@ class Driver:
         check(self._entered, "driver_not_started")
         item = Session(self, launch_profile, mode, setting, chosen, requested)
         self.running[env] = item
+        # Include controller startup, before an _open task exists.
+        self._starting += 1
         self._cancel_idle()
         try:
             await self._ensure_runtime()
@@ -857,3 +886,7 @@ class Driver:
         except BaseException as failure:
             await rollback(item.stop(), failure)
             raise
+        finally:
+            self._starting -= 1
+            if self.max_starting is not None:
+                self._capacity.set()

@@ -283,13 +283,29 @@ class _Scan:
                     self.profile(profiles, ident, include_extensions)
 
 
-async def usage(root, ids, include_extensions):
+def _storage(root):
+    # The driver volume can differ from the web server and every client.
+    try:
+        space = shutil.disk_usage(root)
+    except OSError:
+        return None
+    if 0 <= space.free <= space.total and space.total > 0:
+        return {"freeBytes": space.free, "totalBytes": space.total}
+    return None
+
+
+async def usage(root, ids, include_extensions, include_storage=False):
     """Estimate logical bytes for a driver's authorized, stopped profiles."""
     ids = _ids(ids, include_extensions)
     scan = _Scan()
-    task = asyncio.create_task(
-        asyncio.to_thread(scan.collect, root, ids, include_extensions)
-    )
+    extra = {}
+
+    def collect():
+        if include_storage:
+            extra["storage"] = _storage(root)
+        scan.collect(root, ids, include_extensions)
+
+    task = asyncio.create_task(asyncio.to_thread(collect))
     try:
         await asyncio.shield(task)
     except asyncio.CancelledError as cancel:
@@ -306,4 +322,5 @@ async def usage(root, ids, include_extensions):
         "files": scan.files,
         "bytes": scan.size,
         "partial": scan.partial,
+        **extra,
     }

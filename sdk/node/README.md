@@ -67,6 +67,19 @@ try {
 }
 ```
 
+## Groups and tags
+
+HTTP management calls leave Playwright unloaded. The client sends each command once and maps unknown error codes to `request_failed`. Group writes and tag management require a full-scope key.
+
+```ts
+const group = await client.createGroup("Review", { sortNum: -1 });
+const tag = await client.createTag("Ready", "#3366EF");
+await client.edit(id, { groupId: group.id });
+await client.updateTags(id, { add: [tag.id] });
+```
+
+List with `groups()` and `tags()`. Update with `editGroup()` and `editTag()`. Move profiles or remove tag assignments before `deleteGroup()` or `deleteTag()`.
+
 ## Usage
 
 - `groups()`, `environments({ groupId, name, ids })` and `instances()` list authorized groups, profiles and active instances. All filters are optional.
@@ -74,7 +87,7 @@ try {
 - `task(id, callback, options)` returns the callback result and calls `finish()` on success or failure. A callback error takes priority over cleanup errors. Temporary and persistent browsers stop. Resident browsers stay open. The driver reclaims a task after 60 seconds if neither CDP nor a human operator took control.
 - `delete(id)` permanently removes a stopped profile and its data directory. Active profiles return `environment_busy`.
 - `await session.resources()` or `await client.resources(instance)` samples the Linux process tree for about 0.5 s. Missing `pssMiB` or `cpuPercent` values are `null`. Other driver platforms return `resources_unavailable`.
-- `Client.local({ maxInstances: 4 })` caps concurrent instances. The default is unlimited. The local driver starts Playwright on the first launch and releases it after `BB_IDLE_SECONDS` of inactivity (default 60).
+- `Client.local({ maxInstances: 8, maxStarting: 2 })` allows eight instances and two simultaneous starts. Both limits default to unlimited. Set `waitMs` to wait for capacity or receive `instance_limit` or `startup_limit` immediately. The local driver starts Playwright on the first launch and releases it after `BB_IDLE_SECONDS` of inactivity (default 60).
 - `await client.cacheUsage([id])` estimates logical bytes of stopped profiles. Check `partial` for incomplete scans. Pass `true` as the second argument to include extension packages in either cache operation.
 - `await client.clearCache([id])` clears web and graphics caches in stopped profiles. Cookies, site storage and extension settings remain intact.
 - `launch(id)` inherits `startup.waitMs` (default 0, maximum 3,600,000). Pass `{ waitMs: 0 }` to fail immediately when busy. The local driver reserves capacity for `finish()` and `stop()` while launches wait.

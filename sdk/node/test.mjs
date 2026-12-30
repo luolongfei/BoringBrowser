@@ -10,11 +10,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inspect } from "node:util";
 
+const require = createRequire(import.meta.url);
+const playwrightEntry = require.resolve("playwright-core");
+assert(!require.cache[playwrightEntry]);
+
 // Check public declarations as a strict consumer, without emitting test code.
 execFileSync(
   process.execPath,
   [
-    createRequire(import.meta.url).resolve("typescript/bin/tsc"),
+    require.resolve("typescript/bin/tsc"),
     "--strict",
     "--noEmit",
     "--target",
@@ -34,6 +38,78 @@ function readPreferences(page) {
     matchMedia("(prefers-color-scheme: dark)").matches,
     matchMedia("(prefers-reduced-motion: reduce)").matches,
   ]);
+}
+
+async function checkCatalog(client, profile) {
+  const { id, groupId, tags } = profile;
+  const group = await client.createGroup(" Test ", { sortNum: -1 });
+  assert.deepEqual((await client.groups())[0], {
+    ...group,
+    groupName: "Test",
+    sortNum: -1,
+  });
+  await assert.rejects(client.createGroup("test"), /group_name_taken/);
+  await assert.rejects(
+    client.editGroup(group.id, "Jobs", { sortNum: 0.5 }),
+    /invalid_sort_number/,
+  );
+  assert.deepEqual(await client.editGroup(group.id, "Jobs"), group);
+  assert.equal((await client.groups())[0].sortNum, -1);
+  await client.editGroup(group.id, "Jobs", { sortNum: 0 });
+  assert.equal(
+    (await client.groups()).find((g) => g.id === group.id).sortNum,
+    0,
+  );
+  assert.equal(
+    (await client.edit(id, { groupId: group.id })).groupName,
+    "Jobs",
+  );
+  await assert.rejects(client.deleteGroup(group.id), /group_not_empty/);
+  await client.edit(id, { groupId });
+  assert.deepEqual(await client.deleteGroup(group.id), group);
+
+  const first = await client.createTag(" First ", "#112233");
+  const second = await client.createTag("Second", "#445566");
+  assert.equal(first.tagName, "First");
+  await assert.rejects(client.createTag("third", "red"), /invalid_tag_color/);
+  await assert.rejects(
+    client.editTag(first.id, { name: "second" }),
+    /tag_name_taken/,
+  );
+  assert.deepEqual(await client.editTag(first.id, { name: "New" }), {
+    ...first,
+    tagName: "New",
+  });
+  const changed = await client.editTag(first.id, { color: "#778899" });
+  assert.deepEqual(changed, { ...first, tagName: "New", tagColor: "#778899" });
+  assert.deepEqual(await client.tags(), [changed, second]);
+
+  // Existing imported IDs survive additions, removals and rejected changes.
+  const add = Object.freeze([second.id, first.id, second.id]);
+  assert.deepEqual(await client.updateTags(id, { add }), {});
+  assert.deepEqual(await client.updateTags(id), {});
+  await assert.rejects(client.deleteTag(first.id), /tag_in_use/);
+  await assert.rejects(
+    client.updateTags(id, { add: [first.id], remove: [first.id] }),
+    /invalid_tags/,
+  );
+  await assert.rejects(
+    client.updateTags(id, { add: ["missing"], remove: [first.id] }),
+    /invalid_tags/,
+  );
+  assert.deepEqual((await client.detail(id)).tags, [
+    ...tags,
+    second.id,
+    first.id,
+  ]);
+  await client.updateTags(id, { remove: [second.id] });
+  await client.updateTags(id, { add: [second.id], remove: [first.id] });
+  assert.deepEqual((await client.detail(id)).tags, [...tags, second.id]);
+  await client.updateTags(id, { remove: [second.id] });
+  assert.deepEqual(await client.deleteTag(first.id), {});
+  assert.deepEqual(await client.deleteTag(second.id), {});
+  assert.deepEqual(await client.tags(), []);
+  assert.deepEqual(await client.detail(id), profile);
 }
 
 async function checkTasks(client, data) {
@@ -316,14 +392,37 @@ async function checkBrowsing(session) {
   }
 }
 
+// Raw HTTP operations, including returning a ticket, never attach a browser.
+await checkRemotePosts();
+await checkRemoteWaits();
+assert(!require.cache[playwrightEntry]);
+
+// An unusable runtime must fail before requesting a ticket or starting a task.
+const unavailable = Client.remote("http://127.0.0.1:1", "synthetic-credential");
+unavailable.call = async () => assert.fail("unexpected driver request");
+require.cache[playwrightEntry] = { loaded: true, exports: {} };
+try {
+  await assert.rejects(unavailable.connect("test"), /cdp_connect_failed/);
+  await assert.rejects(unavailable.launch("test"), /cdp_connect_failed/);
+} finally {
+  delete require.cache[playwrightEntry];
+  await unavailable.close();
+}
+await assert.rejects(unavailable.launch("test"), /driver_disconnected/);
+await checkClosingAttachments();
+assert(!require.cache[playwrightEntry]);
+
 // A local test may inherit the developer's desktop configuration.
 delete process.env.BB_DESKTOP;
 const data = await mkdtemp(join(tmpdir(), "bb-ts-"));
 assert.throws(() => Client.local({ maxInstances: 0 }), /invalid_max_instances/);
+for (const maxStarting of [0, -1, true, 1.5, NaN, "2", 2 ** 53])
+  assert.throws(() => Client.local({ maxStarting }), /invalid_max_starting/);
 const client = Client.local({
   python: process.env.PYTHON,
   data,
   maxInstances: 1,
+  maxStarting: 1,
 });
 try {
   const browsing = {
@@ -364,6 +463,8 @@ try {
   assert.deepEqual(created.proxy, { server, authenticated: true });
   assert.deepEqual(await client.detail(id), created);
   assert.deepEqual(await client.environments(), [created]);
+  await checkCatalog(client, created);
+  assert(!require.cache[playwrightEntry]);
   for (const filters of [
     { groupId: "other" },
     { name: "other" },
@@ -435,6 +536,7 @@ try {
     browsing: { muteAudio: false },
   });
   const [active] = await client.instances();
+  assert(require.cache[playwrightEntry]?.loaded);
   assert.equal(active.state, "running");
   assert(!("ws" in active));
   assert.deepEqual({ ...active, ws: "" }, s.info);
@@ -615,6 +717,211 @@ const failed = Client.local({ python: join(data, "missing-python") });
 await assert.rejects(failed.call("/v1/groups"), /driver_disconnected/);
 await failed.close();
 
+async function checkClosingAttachments() {
+  const owner = { id: "env", instanceId: "started" };
+  const receipt = { ...owner, size: [960, 540], ws: "ws://unused.invalid" };
+  const calls = [];
+  const peer = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    calls.push([req.url, JSON.parse(body)]);
+    res.end(JSON.stringify({ success: true, data: receipt }));
+  });
+  await new Promise((resolve) => peer.listen(0, "127.0.0.1", resolve));
+  const url = "http://127.0.0.1:" + peer.address().port;
+  let connect,
+    callbacks = 0,
+    disconnects = 0;
+  const chromium = { connectOverCDP: () => connect() };
+  require.cache[playwrightEntry] = { loaded: true, exports: { chromium } };
+  const browser = {
+    contexts: () => [{}],
+    isConnected: () => true,
+    async close() {
+      disconnects++;
+    },
+  };
+  try {
+    for (const mode of ["task", "launch", "connect", "attach", "failure"]) {
+      const client = Client.remote(url, "fixture");
+      let resume;
+      const gate = new Promise((resolve) => {
+        resume = resolve;
+      });
+      const entered = once(peer, "cdp", { signal: AbortSignal.timeout(3000) });
+      connect = async () => {
+        peer.emit("cdp");
+        await gate;
+        if (mode === "failure") throw new Error(receipt.ws);
+        return browser;
+      };
+      const pending =
+        mode === "attach"
+          ? Session.attach(client, receipt)
+          : mode === "task"
+            ? client.task(owner.id, () => callbacks++)
+            : mode === "connect"
+              ? client.connect(owner.id)
+              : client.launch(owner.id);
+      const rejected = assert.rejects(pending, {
+        message: "driver_disconnected",
+      });
+      await entered;
+      await Promise.all([client.close(), client.close()]);
+      resume();
+      await rejected;
+      await assert.rejects(
+        Session.attach(client, receipt),
+        /driver_disconnected/,
+      );
+      const expected =
+        mode === "attach"
+          ? []
+          : mode === "connect"
+            ? [["/v1/connect", { id: owner.id }]]
+            : [
+                [
+                  "/v1/start",
+                  {
+                    id: owner.id,
+                    ...(mode === "task" ? { requireAttachment: true } : {}),
+                  },
+                ],
+                ["/v1/stop", owner],
+              ];
+      assert.deepEqual(calls.splice(0), expected);
+      assert.equal(callbacks, 0);
+      assert.equal(disconnects, mode === "failure" ? 0 : 1);
+      disconnects = 0;
+    }
+    // A second await separates launch delivery from task callback entry.
+    connect = async () => browser;
+    const closing = Client.remote(url, "fixture");
+    const launch = closing.launch.bind(closing);
+    closing.launch = async (...args) => {
+      const session = await launch(...args);
+      session.info.instanceId = "replacement";
+      await closing.close();
+      return session;
+    };
+    await assert.rejects(
+      closing.task(owner.id, () => callbacks++),
+      /driver_disconnected/,
+    );
+    assert.equal(callbacks, 0);
+    assert.equal(disconnects, 1);
+    assert.deepEqual(calls.splice(0), [
+      ["/v1/start", { id: owner.id, requireAttachment: true }],
+      ["/v1/stop", owner],
+    ]);
+    // Once the callback has run, a resident launch must finish, not stop.
+    for (const fail of [false, true]) {
+      const active = Client.remote(url, "fixture");
+      await assert.rejects(
+        active.task(
+          owner.id,
+          async (session) => {
+            session.info.instanceId = "replacement";
+            await active.close();
+            if (fail) throw new Error("callback");
+          },
+          { mode: "resident" },
+        ),
+        { message: fail ? "callback" : "driver_disconnected" },
+      );
+      assert.deepEqual(calls.splice(0), [
+        [
+          "/v1/start",
+          { id: owner.id, requireAttachment: true, mode: "resident" },
+        ],
+        ["/v1/finish", owner],
+      ]);
+    }
+    assert.equal(disconnects, 3);
+    // A session already handed to the caller is no longer pending.
+    const claimed = Client.remote(url, "fixture");
+    const session = await claimed.launch(owner.id);
+    await claimed.close();
+    assert.deepEqual(calls, [["/v1/start", { id: owner.id }]]);
+    await session.disconnect();
+    assert.equal(disconnects, 4);
+  } finally {
+    delete require.cache[playwrightEntry];
+    peer.close();
+    peer.closeAllConnections();
+  }
+}
+
+async function checkRemotePosts() {
+  const calls = [];
+  const sockets = new Set();
+  const peer = createServer(async (req, res) => {
+    let body = "";
+    req.setEncoding("utf8");
+    for await (const chunk of req) body += chunk;
+    calls.push([req.method, req.url, body]);
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/v1/health") {
+      sockets.add(req.socket);
+      return res.end(JSON.stringify({ success: true, data: "ok" }));
+    }
+    if (req.url === "/redirect")
+      return res.writeHead(307, { location: "/other" }).end();
+    const key = req.headers["x-api-key"];
+    const code =
+      key === "posting-test"
+        ? "operation_failed"
+        : key === "prefixed_key"
+          ? "response_" + key
+          : key === "unrelated"
+            ? "untrusted_private_data"
+            : key?.trim();
+    res.writeHead(421).end(JSON.stringify({ success: false, code }));
+  });
+  await new Promise((resolve) => peer.listen(0, "127.0.0.1", resolve));
+  const url = "http://127.0.0.1:" + peer.address().port;
+  const client = Client.remote(url, "posting-test");
+  const reflected = [
+    "fixture_key",
+    "prefixed_key",
+    "unrelated",
+    " forbidden ",
+  ].map((key) => Client.remote(url, key));
+  try {
+    for (let i = 0; i < 2; i++)
+      assert.equal(await client.call("/v1/health"), "ok");
+    assert.equal(sockets.size, 1);
+    calls.length = 0;
+    const data = { id: "测试" };
+    const paths = ["/group/add", "/v1/connect", "/v1/stop", "/v1/start"];
+    for (const path of paths) {
+      await assert.rejects(client.call(path, data), {
+        message: "operation_failed",
+      });
+      for (const other of reflected)
+        await assert.rejects(
+          other.call(path, data),
+          (error) =>
+            error.message === "request_failed" &&
+            !/fixture_key|prefixed_key|untrusted_private_data|forbidden/.test(
+              error.stack,
+            ),
+        );
+    }
+    await assert.rejects(client.call("/redirect"), /driver_disconnected/);
+    assert.deepEqual(calls, [
+      ...paths.flatMap((path) =>
+        [client, ...reflected].map(() => ["POST", path, JSON.stringify(data)]),
+      ),
+      ["POST", "/redirect", "{}"],
+    ]);
+  } finally {
+    await Promise.all([client, ...reflected].map((other) => other.close()));
+    peer.close();
+    peer.closeAllConnections();
+  }
+}
+
 async function checkRemoteWaits() {
   const paths = [
     "/v1/start",
@@ -702,7 +1009,7 @@ async function checkRemoteWaits() {
   }
 }
 
-await checkRemoteWaits();
+const catalogRequests = [];
 const layoutRequests = [];
 const resourceRequests = [];
 const lifecycleRequests = [];
@@ -722,6 +1029,14 @@ const server = createServer(async (req, res) => {
       .writeHead(401)
       .end(JSON.stringify({ success: false, code: "unauthorized" }));
   res.setHeader("Content-Type", "application/json");
+  if (req.url.startsWith("/group/") || req.url.startsWith("/browserTag/")) {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    catalogRequests.push([req.url, JSON.parse(body)]);
+    return res
+      .writeHead(403)
+      .end(JSON.stringify({ success: false, code: "forbidden" }));
+  }
   if (
     [
       "/v1/connect",
@@ -774,6 +1089,25 @@ try {
   for (const path of ["//other", "/../v1/start", "/v1/start?", "/v1/%20"])
     await assert.rejects(remote.call(path), /invalid_api_path/);
   assert.deepEqual(await remote.call("/v1/health"), { ok: true });
+  // Console fields and conflicting IDs in untyped input never reach the driver.
+  const extras = { id: "other", browserId: "other", catalogRevision: "admin" };
+  await assert.rejects(remote.editGroup("g", "Jobs", extras), /forbidden/);
+  await assert.rejects(
+    remote.editTag("t", { ...extras, name: "New" }),
+    /forbidden/,
+  );
+  await assert.rejects(
+    remote.updateTags("env", { ...extras, add: ["t"] }),
+    /forbidden/,
+  );
+  assert.deepEqual(catalogRequests, [
+    ["/group/edit", { id: "g", groupName: "Jobs" }],
+    ["/browserTag/update", { id: "t", tagName: "New" }],
+    [
+      "/browserTag/updateRelation",
+      { browserId: "env", addTagIds: ["t"], removeTagIds: [] },
+    ],
+  ]);
   assert.deepEqual(
     await remote.resources({
       ...ref,

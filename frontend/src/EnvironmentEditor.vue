@@ -110,19 +110,44 @@ function tagCreated(tag: Tag) {
   emit("tagCreated");
 }
 const controller = new AbortController();
-onMounted(async () => {
+
+// A stalled request must not lock the drawer or outlive it.
+async function editorRequest<T>(path: string, body: unknown) {
+  const request = new AbortController();
+  const abort = () => request.abort();
+  const timeout = window.setTimeout(abort, 15000);
+  controller.signal.addEventListener("abort", abort);
   try {
-    const data = await api<typeof meta.value>(
-      "v1/editor",
-      {},
-      controller.signal,
-    );
+    return await api<T>(path, body, request.signal);
+  } finally {
+    clearTimeout(timeout);
+    controller.signal.removeEventListener("abort", abort);
+  }
+}
+const metaError = ref("");
+async function loadMeta() {
+  metaError.value = "";
+  try {
+    const data = await editorRequest<typeof meta.value>("v1/editor", {});
+    // Missing metadata cannot tell us which saved tag IDs are unregistered.
+    if (
+      !Array.isArray(data?.tags) ||
+      data.tags.some(
+        (tag) => typeof tag?.id !== "string" || typeof tag.tagName !== "string",
+      )
+    )
+      throw new Error(t("请求失败"));
     meta.value = { ...data, proxies: data.proxies ?? [] };
     metaReady.value = true;
   } catch (e) {
-    if (!controller.signal.aborted) error.value = (e as Error).message;
+    if (!controller.signal.aborted)
+      metaError.value =
+        (e as Error).name === "AbortError"
+          ? t("连接超时，请重试。")
+          : (e as Error).message;
   }
-});
+}
+onMounted(loadMeta);
 onBeforeUnmount(() => controller.abort());
 
 function preferences(e?: Env): WebPreferences {
@@ -172,15 +197,35 @@ const rememberedWindow = ref<[string, string]>();
 function groupLabel({ id, groupName }: Group) {
   return id === "default" && groupName === "未分组" ? t("未分组") : groupName;
 }
+// A list refresh after a conflict must leave the reviewed names intact.
+const editorGroups = ref(
+  props.groups.map(({ id, groupName }) => ({ id, groupName })),
+);
+const selectedTags = computed(() => {
+  const names = new Map(
+    meta.value.tags.map(({ id, tagName }) => [id, tagName]),
+  );
+  return draft.value.tags.map((id) => ({ id, tagName: names.get(id) ?? null }));
+});
+const unlisted = computed(() =>
+  metaReady.value
+    ? selectedTags.value
+        .filter((tag) => tag.tagName === null)
+        .map((tag) => tag.id)
+    : [],
+);
+const saveDisabled = computed(
+  () => loading.value || (draft.value.tags.length > 0 && !metaReady.value),
+);
 const groupOptions = computed(() =>
-  props.groups.map((g) => ({ value: g.id, label: groupLabel(g) })),
+  editorGroups.value.map((g) => ({ value: g.id, label: groupLabel(g) })),
 );
 const groupKey = (value: string) => value.trim().normalize().toLowerCase();
 const duplicateGroup = computed(() => {
   const name = groupKey(newGroup.value?.name ?? "");
   return (
     !!name &&
-    props.groups.some(
+    editorGroups.value.some(
       (g) =>
         groupKey(g.groupName) === name ||
         (g.id === "default" && groupKey(groupLabel(g)) === name),
@@ -510,31 +555,24 @@ async function createGroup() {
     return;
   form.error = "";
   creatingGroup.value = true;
-  // Bound the time that a stalled request can keep both dialogs busy.
-  const request = new AbortController();
-  const abort = () => request.abort();
-  const timeout = window.setTimeout(abort, 15000);
-  controller.signal.addEventListener("abort", abort);
   try {
-    const result = await api<{ id: string }>(
-      "group/add",
-      { groupName },
-      request.signal,
-    );
+    const result = await editorRequest<{ id: string }>("group/add", {
+      groupName,
+    });
     if (typeof result?.id !== "string" || !result.id)
       throw new Error(t("请求失败"));
+    editorGroups.value.push({ id: result.id, groupName });
     emit("groupCreated", { id: result.id, groupName });
     draft.value.groupId = result.id;
     closeGroup();
     clearError();
   } catch (e) {
     if (!controller.signal.aborted)
-      form.error = request.signal.aborted
-        ? t("连接超时，请重试。")
-        : (e as Error).message;
+      form.error =
+        (e as Error).name === "AbortError"
+          ? t("连接超时，请重试。")
+          : (e as Error).message;
   } finally {
-    clearTimeout(timeout);
-    controller.signal.removeEventListener("abort", abort);
     creatingGroup.value = false;
   }
 }
@@ -660,7 +698,8 @@ async function checkProxy() {
   }
 }
 async function save() {
-  if (loading.value || masked.value || urlPaste.value || newGroup.value) return;
+  if (saveDisabled.value || masked.value || urlPaste.value || newGroup.value)
+    return;
   clearError();
   const {
     name,
@@ -728,10 +767,14 @@ async function save() {
       4,
       bad === 0 ? "width" : "height",
     );
+  const group = editorGroups.value.find((g) => g.id === groupId);
+  if (!group)
+    return report(new ApiError("group_missing").message, 0, "env-group");
   const fields: Record<string, unknown> = {
     name: name.trim(),
     groupId,
     tags,
+    selectedCatalog: { group, tags: selectedTags.value },
     platform: platform.trim(),
     policy,
     mode,
@@ -763,14 +806,18 @@ async function save() {
     Object.assign(fields, proxySelection(draft.value));
   operation.value = "save";
   try {
-    await api(
+    await editorRequest(
       "v1/environments/" + (props.selected ? "edit" : "create"),
       fields,
-      controller.signal,
     );
     emit("saved");
   } catch (err) {
     operation.value = undefined;
+    if (controller.signal.aborted) return;
+    if ((err as Error).name === "AbortError") {
+      window.dispatchEvent(new Event("profile-changed"));
+      return report(t("保存超时，请刷新列表确认结果。"));
+    }
     if (err instanceof ApiError) {
       if (preferenceErrors[err.code])
         return report(err.message, 4, preferenceErrors[err.code]);
@@ -893,12 +940,31 @@ async function save() {
                     show-count
                   />
                 </div>
-                <ProfileTags
-                  v-model="draft.tags"
-                  :choices="meta.tags"
-                  :disabled="loading || !metaReady"
-                  @created="tagCreated"
-                />
+                <div class="editor-tags">
+                  <ProfileTags
+                    v-model="draft.tags"
+                    :choices="meta.tags"
+                    :disabled="loading || !metaReady"
+                    @created="tagCreated"
+                  />
+                  <p v-if="metaError" role="alert" class="note">
+                    {{ metaError }}
+                    <AButton
+                      type="link"
+                      size="small"
+                      :disabled="loading"
+                      @click="loadMeta"
+                      >{{ t("重试") }}</AButton
+                    >
+                  </p>
+                  <p v-else-if="unlisted.length" role="status" class="note">
+                    <PhInfo aria-hidden="true" />
+                    <span
+                      >{{ t("未登记的标签") }} ·
+                      <bdi>{{ unlisted.join(", ") }}</bdi></span
+                    >
+                  </p>
+                </div>
                 <div class="preference">
                   <label for="env-group">{{ t("分组") }}</label>
                   <div class="field-actions">
@@ -1402,7 +1468,7 @@ async function save() {
           html-type="submit"
           type="primary"
           form="bb-editor"
-          :disabled="loading"
+          :disabled="saveDisabled"
           :loading="operation === 'save'"
           >{{ t("保存环境") }}</AButton
         >
@@ -1569,6 +1635,13 @@ async function save() {
 }
 .editor-form .required {
   color: var(--co-danger);
+}
+.editor-tags {
+  min-width: 0;
+}
+.editor-tags .note {
+  margin-top: 6px;
+  overflow-wrap: anywhere;
 }
 .editor-form .preference {
   align-content: start;

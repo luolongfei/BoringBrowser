@@ -138,6 +138,7 @@ async def check_proxy(driver, proxy: dict) -> dict:
     except Exception as exc:
         if isinstance(exc, Error) and exc.code in {
             "instance_limit",
+            "startup_limit",
             "route_unavailable",
         }:
             raise

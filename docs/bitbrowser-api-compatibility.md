@@ -90,12 +90,12 @@
 
 ## 分组 · 5 条
 
-[官方分组接口](https://help.bitbrowser.cn/api-documentation/browser-group-interface)。分组写入要求全范围密钥。
+[官方分组接口](https://help.bitbrowser.cn/api-documentation/browser-group-interface)。分组写入要求全范围密钥。分组与标签名称分别去重，去除两端空白、按 NFC 规范化后忽略大小写。
 
 | POST 路径 | 状态 | 行为与差异 |
 | --- | --- | --- |
-| `/group/list` | 基础实现 | 按 `sortNum` 升序分页。`all=true` 在权限范围内按每页 100 条返回。 |
-| `/group/add` | 基础实现 | 创建 `groupName`，可传整数 `sortNum`，返回 ID。 |
+| `/group/list` | 基础实现 | 按 `sortNum` 升序分页，未设按 0 排序，同值保留原顺序。`all=true` 在权限范围内按每页 100 条返回。 |
+| `/group/add` | 基础实现 | 创建 `groupName`，可传安全整数 `sortNum`，返回 ID。 |
 | `/group/edit` | 基础实现 | 按 ID 重命名，省略 `sortNum` 时保留原排序。 |
 | `/group/delete` | 基础实现 | 只能删除空的非默认分组。 |
 | `/group/detail` | 基础实现 | 返回 `id`、`groupName` 和已设置的 `sortNum`。 |
@@ -107,10 +107,10 @@
 | POST 路径 | 状态 | 行为与差异 |
 | --- | --- | --- |
 | `/browserTag/list` | 基础实现 | 返回本地标签数组。 |
-| `/browserTag/create` | 基础实现 | 支持名称和六位十六进制颜色，标签上限 20 个。 |
+| `/browserTag/create` | 基础实现 | 名称 1–50 字符，颜色为 `#RRGGBB`，标签上限 20 个。 |
 | `/browserTag/update` | 基础实现 | 按 ID 更新标签名称或颜色。 |
 | `/browserTag/delete` | 基础实现 | 接受 `ids` 或单个 `id`。任一标签仍被使用或不存在，整批拒绝。 |
-| `/browserTag/updateRelation` | 基础实现 | 按 `browserId` 添加和移除标签，单个环境最多关联 3 个标签。 |
+| `/browserTag/updateRelation` | 基础实现 | 按 `browserId` 增删标签。保留旧顺序，按传入顺序追加。拒绝未知 ID 和增删冲突。最多 3 个，历史超限允许删减。 |
 
 ## 本地库 · 6 条
 

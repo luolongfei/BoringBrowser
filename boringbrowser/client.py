@@ -13,7 +13,6 @@ client.connect(env["id"])) to reconnect without changing its lifetime.
 """
 
 import asyncio
-import re
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from copy import deepcopy
 from urllib.parse import urlsplit
@@ -25,10 +24,8 @@ from aiohttp import (
     ContentTypeError,
     DummyCookieJar,
 )
-from playwright.async_api import BrowserContext, async_playwright
 
 from ._lifecycle import acquire_context, protected, rollback
-from .browsing import configure_context
 from .preferences import context_options
 from .settings import Error, check, proxy_config
 
@@ -92,7 +89,9 @@ class Client:
         self.key = api_key
         self._http = None
         self._wait_pools = None
+        self._one_shots = set()
         self._closing = None
+        self._generation = object()
 
     def _open(self):
         return ClientSession(
@@ -116,11 +115,20 @@ class Client:
         return self._wait_pools[wait]
 
     async def close(self):
-        """Release HTTP resources without stopping instances or CDP sessions."""
-        if self._http is not None:
+        """Withdraw pending work and keep already delivered CDP sessions alive."""
+        # Even a one-shot start may have left HTTP and still be attaching.
+        self._generation = object()
+        if self._http is not None or self._one_shots:
             stack = AsyncExitStack()
-            for pool in (self._http, *(self._wait_pools or {}).values()):
-                stack.push_async_callback(pool.close)
+            if self._closing is not None:
+                # A new one-shot request may start while a previous close drains.
+                stack.push_async_callback(protected, self._closing)
+            if self._http is not None:
+                for pool in (self._http, *self._wait_pools.values()):
+                    stack.push_async_callback(pool.close)
+            for http in self._one_shots:
+                stack.push_async_callback(http.close)
+            self._one_shots.clear()
             self._http = self._wait_pools = None
             self._closing = asyncio.create_task(stack.aclose())
         closing = self._closing
@@ -165,6 +173,8 @@ class Client:
             timeout = ClientTimeout(total=300 + wait / 1000, sock_connect=20)
         pool = self._pool(wait_pool)
         http = pool if pool is not None else self._open()
+        if pool is None:
+            self._one_shots.add(http)
         try:
             async with http.post(
                 self.url + path, json=payload, allow_redirects=False, timeout=timeout
@@ -178,11 +188,13 @@ class Client:
                 ):
                     raise Error("invalid_response", 502)
                 if resp.status >= 400 or not result["success"]:
+                    from ._wire_codes import PUBLIC_CODES
+
                     code = result.get("code")
                     if (
                         not isinstance(code, str)
-                        or not re.fullmatch(r"[A-Za-z0-9_]{1,80}", code)
-                        or code == self.key
+                        or code not in PUBLIC_CODES
+                        or code == self.key.strip()
                     ):
                         code = "request_failed"
                     raise Error(code, resp.status)
@@ -194,7 +206,8 @@ class Client:
         except (ClientError, OSError):
             failure = Error("driver_disconnected", 502)
         finally:
-            if pool is None:
+            if pool is None and http in self._one_shots:
+                self._one_shots.remove(http)
                 await http.close()
         # aiohttp exceptions can retain request headers. Leave the exception
         # handler first so even the new exception's context has no API key.
@@ -202,6 +215,44 @@ class Client:
 
     async def groups(self):
         return await self.call("/v1/groups")
+
+    async def create_group(self, name, *, sort_num=None):
+        options = {} if sort_num is None else {"sortNum": sort_num}
+        return await self.call("/group/add", groupName=name, **options)
+
+    async def edit_group(self, group_id, name, *, sort_num=None):
+        """Omit sort_num to keep the current order."""
+        options = {} if sort_num is None else {"sortNum": sort_num}
+        return await self.call("/group/edit", id=group_id, groupName=name, **options)
+
+    async def delete_group(self, group_id):
+        return await self.call("/group/delete", id=group_id)
+
+    async def tags(self):
+        return await self.call("/browserTag/list")
+
+    async def create_tag(self, name, color):
+        return await self.call("/browserTag/create", tagName=name, tagColor=color)
+
+    async def edit_tag(self, tag_id, *, name=None, color=None):
+        fields = {}
+        if name is not None:
+            fields["tagName"] = name
+        if color is not None:
+            fields["tagColor"] = color
+        return await self.call("/browserTag/update", id=tag_id, **fields)
+
+    async def delete_tag(self, tag_id):
+        return await self.call("/browserTag/delete", id=tag_id)
+
+    async def update_tags(self, env, *, add=(), remove=()):
+        """Keep existing tag order and append new IDs in the order supplied."""
+        return await self.call(
+            "/browserTag/updateRelation",
+            browserId=env,
+            addTagIds=add,
+            removeTagIds=remove,
+        )
 
     async def environments(self, **filters):
         return await self.call("/v1/environments", **filters)
@@ -280,27 +331,39 @@ class Client:
         """Wait at a safe boundary before the next automated action."""
         return await self.call("/v1/checkpoint", **_ref(session))
 
+    def _check_opening(self, generation):
+        check(generation is self._generation, "driver_disconnected", 502)
+
     @asynccontextmanager
     async def attach(self, session):
         """Consume a one-time CDP ticket and disconnect on exit."""
+        from playwright.async_api import async_playwright
+
         # The caller may edit the original response during the CDP handshake.
+        generation = self._generation
         info = _Snapshot(_check_instance(session))
         stack = AsyncExitStack()
         try:
             pw = await protected(stack.enter_async_context(async_playwright()))
+            self._check_opening(generation)
             try:
                 browser = await protected(
                     pw.chromium.connect_over_cdp(info.pop("ws"), no_defaults=True),
                     lambda browser: browser.close(),
                 )
-            except Exception:  # noqa: BLE001 - Never expose the one-time CDP URL.
-                raise Error("cdp_connect_failed", 502) from None
+            except Exception:  # noqa: BLE001 - Do not retain the one-time CDP URL.
+                browser = None
+            if browser is None:
+                self._check_opening(generation)
+                raise Error("cdp_connect_failed", 502)
 
             async def disconnect():
                 if browser.is_connected():
                     await browser.close()
 
             stack.push_async_callback(disconnect)
+            self._check_opening(generation)
+            check(browser.is_connected(), "cdp_connect_failed", 502)
             yield RemoteSession(self, info, browser)
         except BaseException as primary:
             await rollback(stack.aclose(), primary)
@@ -316,11 +379,14 @@ class Client:
         # driver replies, cleanup must be joined even on a second cancellation.
         # If the receipt never arrives, the unused CDP ticket expires instead.
         options["requireAttachment"] = True
+        generation = self._generation
         info = _check_instance(await self.launch(env, **options), env)
         identity = _ref(info)
         attached = False
         try:
+            self._check_opening(generation)
             async with self.attach(info) as session:
+                self._check_opening(generation)
                 attached = True
                 yield session
         except BaseException as primary:
@@ -361,6 +427,10 @@ class RemoteSession:
         return await self._client.checkpoint(self._identity)
 
     async def new_context(self, proxy=None, *, preferences=None):
+        from playwright.async_api import BrowserContext
+
+        from .browsing import configure_context
+
         client, identity = self._client, self._identity
 
         async def release(route):

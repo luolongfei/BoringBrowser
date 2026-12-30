@@ -1,3 +1,17 @@
+# 0003 · 按需创建地址栏建议
+
+[补丁](0003-omnibox-on-demand.patch)仅用于 Chromium 159 经典建议面板，默认关闭。窗口初显或地址栏聚焦时可跳过内容创建，首次显示建议时走上游 `kOnDemand`。保留原有聚焦优先级。完整面板、WebUI 接管键盘选择或未启用稳定首帧时沿用上游策略。
+
+```sh
+BB_EXPERIMENT=omnibox bash core/build.sh --probe
+```
+
+`--probe` 分别编译实现和[浏览器测试](tests/omnibox-on-demand.patch)的对象文件，撤回后核对哈希。运行测试须同时应用两个补丁并链接 `browser_tests`。筛选 `Classic/OmniboxWebUIPopupDemandParamBrowserTest.CreationAndFirstMatch/*`，检查两帧后、聚焦后、首条建议和再次收起的状态。
+
+Linux ARM64 原版 Chromium 161，单窗口空白页与 200 行页面各 3 次。Top Chrome WebUI 私有页中位数 29.17 MiB。启动跟踪显示原版立即加载建议，改成聚焦时加载也在启动期间触发。该进程的占用不能当作补丁收益。
+
+运行时比较同一补丁构建的 `OmniboxWebUIPopupDeferCreation:create_on_demand/false` 与 `/true`，另测未指定参数的基线。核对空闲内存、首次建议延迟、连续方向键选择、输入法、无障碍焦点与窗口切换。异常时移除参数。对象编译不验证运行效果。
+
 # 0002 · 图片响应大小
 
 [补丁](0002-image-response-limit.patch)默认关闭。开启时，在 Blink 解码前按 HTTP(S) 响应头拦截图片。`max_bytes` 为正整数。声明长度小于阈值、缺少有效长度或使用分块传输时放行。

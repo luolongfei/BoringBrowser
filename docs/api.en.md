@@ -26,6 +26,19 @@ Estimate cache with `await api.cache_usage(env_id)`. Clear it with `await api.cl
 
 On Linux, `await task.resources()` or `await api.resources(instance)` samples for about 0.5 s. Read `processes`, `pssMiB`, `cpuPercent` (100% per core) and `sampleMs`. Missing measurements are `null`. Other platforms return `resources_unavailable`.
 
+## Groups and tags
+
+HTTP management calls leave Playwright unloaded. Group writes and tag management require a full-scope key.
+
+```python
+group = await api.create_group("Review", sort_num=-1)
+tag = await api.create_tag("Ready", "#3366EF")
+await api.edit(env_id, groupId=group["id"])
+await api.update_tags(env_id, add=[tag["id"]])
+```
+
+List with `groups()` and `tags()`. Update with `edit_group()` and `edit_tag()`. Move profiles or remove tag assignments before `delete_group()` or `delete_tag()`.
+
 ## HTTP
 
 Send JSON POST requests with `Content-Type: application/json` and `X-Api-Key`. Send `{}` for empty requests. Check HTTP status and `success`. Read `data` on success, `code` and `msg` on failure.
@@ -49,11 +62,13 @@ Send JSON POST requests with `Content-Type: application/json` and `X-Api-Key`. S
 | `/v1/cookies/get`, `/v1/cookies/set`, `/v1/cookies/clear` | Read, set or clear cookies. Use `cookies` for the array and `context` for the target. |
 | `/v1/preview` | Sample a viewport without changing the profile |
 
+`/v1/instances/resources` returns `processes`, `pssMiB`, `cpuPercent` and `sampleMs`. One busy core is 100%. Missing readings are `null`. Refresh the instance ID after a restart. Batch readings and volume space require an admin console session.
+
 For Cookie operations use a `context` from `/v1/instances`. For CDP-created contexts, call the SDK’s `context.cookies()` directly.
 
 Pass `id` and `instanceId` for running tasks. The latter protects against stale handles. Use `data.ws` once within 60 seconds. Disconnect before reconnecting. Never log the URL or credentials.
 
-`/v1/start` allows standalone use by default. Python and Node.js `client.task` set `requireAttachment: true`. The driver closes the new instance after 60 seconds unless CDP connects or a human handoff is acknowledged. Closing a remote client withdraws its pending waits. Requests are never replayed automatically.
+`/v1/start` allows standalone use by default. Python and Node.js `client.task` set `requireAttachment: true`. The driver closes the new instance after 60 seconds unless CDP connects or a human handoff is acknowledged. Closing a remote client withdraws its pending waits. Requests are never replayed automatically. The SDKs map unknown error codes to `request_failed`.
 
 ## Profiles
 
@@ -61,7 +76,7 @@ Pass `id` and `instanceId` for running tasks. The latter protects against stale 
 - `policy` accepts `fixed`, `random` or `auto`. Auto samples a viewport on each fresh temporary launch and keeps the configured size otherwise. `size` is `[width,height]`, 320–4096 per side.
 - `proxy` takes `server` (HTTP, HTTPS or SOCKS5 URL with port), plus optional `username` and `password`. Launch overrides last one run. Contexts inherit the launch proxy. `await task.new_context(proxy=...)` overrides it without fallback on authentication failure. The management API omits stored credentials. Give CDP access only to trusted clients with full control of the browser.
 - Set `locale`, `timezoneId`, `colorScheme` and `reducedMotion` directly on a profile. Use `preferences` for per-launch or per-context overrides.
-- `wait_ms` inherits `startup.waitMs` or defaults to zero. Pass 0–3,600,000 milliseconds. Explicit zero fails immediately if busy.
+- `wait_ms` (0–3,600,000) inherits `startup.waitMs` or defaults to zero. The profile lock and [both capacity limits](deployment.en.md) share one deadline. Zero returns 409 for a busy profile or 429 with `instance_limit` or `startup_limit` at capacity. An expired wait returns 408 with `wait_timeout`.
 - Set `platform` to a label and `tags` to an array of tag IDs. Account data requires the admin console.
 - `startup` accepts `waitMs`, `showHome`, `requireNetwork`, `restoreTabs`, `clearCookies`, `clearHistory`, and `cache` (`keep`, `resources`, `all`). Tab restoration and history clearing are mutually exclusive.
 - `requireNetwork` checks [BB_PROXY_CHECK_URL](deployment.en.md) over the launch route. An invalid endpoint returns `proxy_check_unavailable`. A failed probe returns `network_check_failed` and keeps staged cookies. A 407 on a start URL returns `proxy_check_failed` and retains pending cookies.

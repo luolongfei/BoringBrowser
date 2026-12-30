@@ -9,6 +9,8 @@ import koKR from "ant-design-vue/es/locale/ko_KR";
 import { appText } from "./appText";
 import { editorText } from "./editorText";
 import { viewText } from "./viewText";
+import { resourceText } from "./resourceText";
+import { tagManagerText } from "./tagManagerText";
 import { organizeText } from "./organizeText";
 import { profileText } from "./profileText";
 import { apiText } from "./apiText";
@@ -30,6 +32,8 @@ const text: Record<string, string[]> = {
   ...appText,
   ...profileText,
   ...organizeText,
+  ...tagManagerText,
+  ...resourceText,
   ...commonText,
   ...proxyText,
   ...cookieText,

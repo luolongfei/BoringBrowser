@@ -303,8 +303,10 @@ def unix_app(api, keys):
             "/browser/open",
             "/v1/checkpoint",
             "/v1/ack-pause",
+            "/v1/window/snapshot",
             "/v1/environments/cache-usage",
             "/v1/instances/resources",
+            "/v1/console/resources",
             "/v1/console/sync",
             "/v1/health",
         ):

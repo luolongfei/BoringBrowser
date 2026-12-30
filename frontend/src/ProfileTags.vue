@@ -16,12 +16,14 @@ const props = defineProps<{ choices: Tag[]; disabled: boolean }>();
 const emit = defineEmits<{ created: [tag: Tag] }>();
 const tags = defineModel<string[]>({ required: true });
 const options = computed(() =>
-  props.choices.map(({ id, tagName }) => ({
+  props.choices.map(({ id, tagName, tagColor }) => ({
+    color: tagColor,
     label: tagName,
     value: id,
     disabled: tags.value.length >= 3 && !tags.value.includes(id),
   })),
 );
+const key = (value: string) => value.trim().normalize().toLowerCase();
 const creating = ref(false),
   newTag = ref(""),
   color = ref("#3366EF"),
@@ -34,7 +36,7 @@ function cancel() {
 async function create() {
   if (!newTag.value.trim() || waiting.value || props.disabled) return;
   const existing = props.choices.find(
-    (item) => item.tagName === newTag.value.trim(),
+    (item) => key(item.tagName) === key(newTag.value),
   );
   waiting.value = true;
   error.value = "";
@@ -75,7 +77,15 @@ async function create() {
         :max-tag-text-length="14"
         allow-clear
         :get-popup-container="(node: HTMLElement) => node.parentElement!"
-      />
+      >
+        <template #option="{ label, color: swatch }">
+          <i
+            class="tag-dot"
+            aria-hidden="true"
+            :style="{ backgroundColor: swatch }"
+          />{{ label }}
+        </template>
+      </ASelect>
       <AButton
         :aria-label="t('新建标签')"
         :title="t('新建标签')"
@@ -119,6 +129,14 @@ async function create() {
   </div>
 </template>
 <style scoped>
+.tag-dot {
+  display: inline-block;
+  margin-inline-end: 8px;
+  width: 0.7em;
+  height: 0.7em;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px var(--co-border);
+}
 .tag-field {
   display: grid;
   min-width: 0;

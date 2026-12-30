@@ -1,5 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-only
 export const appText: Record<string, string[]> = {
+  排序值: ["Sort order", "排序值", "排序值", "表示順", "정렬 순서"],
+  "越小越靠前，留空按 0 排序。": [
+    "Lower values appear first. Blank counts as 0.",
+    "數值越小越靠前，留空視為 0。",
+    "數值越小越前，留空視為 0。",
+    "小さい値から並びます。空欄は 0 として扱います。",
+    "작은 값이 먼저 표시됩니다. 빈칸은 0으로 처리됩니다.",
+  ],
+  "排序值应为整数。": [
+    "Enter a whole number for the sort order.",
+    "排序值應為整數。",
+    "排序值應為整數。",
+    "表示順には整数を入力してください。",
+    "정렬 순서는 정수로 입력하세요.",
+  ],
   无聊浏览器: [
     "BoringBrowser",
     "無聊瀏覽器",

@@ -198,6 +198,59 @@ def exercise_proxy_library(page, api, row, ident):
         require(not post(api, "environments", ids=[saved["id"]]))
 
 
+def exercise_tag_manager(page, api):
+    def tags(action, **fields):
+        response = api.post("/browserTag/" + action, data=fields)
+        require(response.ok)
+        body = response.json()
+        require(body["success"] is True)
+        return body["data"]
+
+    original = tags("list")
+    prefix = secrets.token_hex(5)
+    old, name, renamed = (label + prefix for label in ("Keep-", "Tag-", "Edit-"))
+    existing = tags("create", tagName=old, tagColor="#1578FB")
+    profile = None
+    drawer = page.locator(".bb-drawer-tags .ant-drawer-content")
+    prompt = page.locator("dialog:modal")
+    rows = drawer.locator(".tag-list li")
+    try:
+        profile = post(api, "environments/create", name=old, tags=[existing["id"]])
+        page.keyboard.press("Alt+3")
+        page.get_by_role("button", name="标签管理").click()
+        linked = rows.filter(has_text=old)
+        expect(linked).to_contain_text("1 个环境")
+        expect(linked.get_by_title("标签已被使用，无法删除。")).to_be_disabled()
+
+        drawer.get_by_role("button", name="新建标签").click()
+        prompt.get_by_label("标签名称").fill(" " + name + " ")
+        prompt.get_by_role("button", name="创建标签").click()
+        rows.filter(has_text=name).get_by_title("编辑标签").click()
+        expect(prompt.get_by_label("标签名称")).to_have_value(name)
+        prompt.get_by_label("标签名称").fill(renamed)
+        prompt.get_by_label("标签颜色", exact=True).fill("#26ab87")
+        prompt.get_by_role("button", name="保存", exact=True).click()
+        edited = rows.filter(has_text=renamed)
+        expect(edited).to_contain_text("#26AB87")
+        edited.get_by_title("删除标签").click()
+        expect(prompt).to_contain_text(renamed)
+        prompt.get_by_role("button", name="确认删除").click()
+        edited.wait_for(state="detached")
+        require(tags("list") == [*original, existing])
+        require(
+            post(api, "environments/detail", id=profile["id"])["tags"]
+            == [existing["id"]]
+        )
+    finally:
+        if profile:
+            post(api, "environments/delete", id=profile["id"])
+        tags("delete", id=existing["id"])
+    require(tags("list") == original)
+    page.keyboard.press("Escape")
+    drawer.wait_for(state="hidden")
+    page.keyboard.press("Alt+1")
+
+
 def exercise_organization(page, api, group_id, group_name, tag):
     prefix = "Batch-" + secrets.token_hex(5)
     created = []
@@ -223,6 +276,9 @@ def exercise_organization(page, api, group_id, group_name, tag):
             and not counted["partial"]
         )
         expect(modal.get_by_role("status")).to_contain_text("0 B")
+        require(result.value.request.post_data_json["includeStorage"] is True)
+        if counted["storage"] is not None:
+            expect(modal.locator(".storage")).to_contain_text("驱动数据卷可用")
         modal.get_by_role("checkbox").click()
         expect(modal.get_by_role("status")).to_have_count(0)
         modal.get_by_role("button", name="取消", exact=True).click()
@@ -338,6 +394,9 @@ def exercise(page, api, password):
         expect(root).to_have_attribute("lang", "zh-CN")
         expect(trigger).to_be_focused()
 
+    with stage("tag management and usage counts"):
+        exercise_tag_manager(page, api)
+
     with stage("group confirmation and focus"):
         page.keyboard.press("Alt+3")
         expect(nav.get_by_role("button", name="分组管理")).to_have_attribute(
@@ -346,7 +405,18 @@ def exercise(page, api, password):
         page.get_by_role("button", name="新建分组").click()
         expect(dialog.get_by_label("分组名称")).to_be_focused()
         dialog.get_by_label("分组名称").fill(name)
+        rank = dialog.get_by_label("排序值")
+        rank.fill("1.5")
         dialog.get_by_role("button", name="保存", exact=True).click()
+        expect(dialog.get_by_role("alert")).to_contain_text("排序值应为整数")
+        rank.fill("-17")
+        dialog.get_by_role("button", name="保存", exact=True).click()
+        expect(row.locator(".group-order")).to_contain_text("-17")
+        row.get_by_title("编辑分组").click()
+        expect(rank).to_have_value("-17")
+        rank.clear()
+        dialog.get_by_role("button", name="保存", exact=True).click()
+        expect(row.locator(".group-order")).to_contain_text("0")
         row.get_by_title("删除空分组").click()
         expect(dialog).to_contain_text(name)
         page.keyboard.press("Escape")
@@ -796,6 +866,36 @@ def exercise(page, api, password):
         target = {"id": ident, "instanceId": current["instanceId"]}
         fit(root)
         page.set_viewport_size({"width": 1280, "height": 850})
+        page.keyboard.press("Alt+2")
+        trigger = page.locator(".manage-resources")
+        resources = page.locator(".bb-drawer-resources .resources")
+        for attempt in range(2):
+            with page.expect_response("**/api/v1/console/resources") as result:
+                if attempt:
+                    resources.locator(".resource-header button").click()
+                else:
+                    trigger.click()
+            response = result.value
+            require(
+                response.ok and response.request.post_data_json == {"items": [target]}
+            )
+            data = response.json()["data"]
+            require(len(data) == 1 and target.items() <= data[0].items())
+            expect(resources.locator(".resource-list tbody tr")).to_have_count(1)
+            expect(resources.locator(".summary dd")).to_have_count(3)
+            if sys.platform == "linux":
+                require(data[0]["processes"] > 0 and data[0]["sampleMs"] >= 490)
+                expect(resources.locator(".summary dd").last).to_contain_text(
+                    str(data[0]["processes"])
+                )
+            else:
+                require(data[0].get("code") == "resources_unavailable")
+                expect(resources.locator(".resource-list .issue")).to_be_visible()
+            fit(resources)
+        page.keyboard.press("Escape")
+        resources.wait_for(state="hidden")
+        expect(trigger).to_be_focused()
+        page.keyboard.press("Alt+1")
         row.locator(".profile-link").click()
         expect(dialog).to_contain_text("本次启动")
         usage = dialog.locator(".resource-usage")

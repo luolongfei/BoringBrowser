@@ -11,8 +11,6 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from cryptography.fernet import Fernet
-
 from .preferences import PREFERENCE_DEFAULTS, normalize_preferences
 
 MODES = ("temporary", "persistent", "resident")
@@ -288,11 +286,15 @@ class Store:
         )
 
     def _initialize_key(self, key):
+        from cryptography.fernet import Fernet
+
         if not key.exists():
             check(not self.file.exists(), "vault_key_missing")
             atomic(key, Fernet.generate_key())
 
     def _load(self):
+        from cryptography.fernet import Fernet
+
         key = self.root / "vault.key"
         if not key.exists():
             if self._writer is None:

@@ -15,7 +15,12 @@ const emit = defineEmits<{
 const extensions = ref(false);
 const scanning = ref(false);
 const message = ref("");
-type Estimate = { files: number; bytes: number; partial: boolean };
+type Estimate = {
+  files: number;
+  bytes: number;
+  partial: boolean;
+  storage?: { freeBytes: number; totalBytes: number } | null;
+};
 const result = ref<Estimate>();
 let scan: AbortController | undefined;
 
@@ -27,17 +32,34 @@ function reset() {
   message.value = "";
 }
 onBeforeUnmount(reset);
-const size = computed(() => {
-  const bytes = result.value?.bytes ?? 0;
-  const unit =
-    bytes >= 2 ** 30 ? 3 : bytes >= 2 ** 20 ? 2 : bytes >= 1024 ? 1 : 0;
-  return (
-    new Intl.NumberFormat(locale.value, { maximumFractionDigits: 2 }).format(
-      bytes / 1024 ** unit,
-    ) +
-    " " +
-    ["B", "KiB", "MiB", "GiB"][unit]
-  );
+const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+const number = computed(
+  () => new Intl.NumberFormat(locale.value, { maximumFractionDigits: 2 }),
+);
+function size(bytes: number) {
+  let unit = 0;
+  while (bytes >= 1024 && unit < units.length - 1) {
+    bytes /= 1024;
+    unit++;
+  }
+  return number.value.format(bytes) + " " + units[unit];
+}
+const storage = computed(() => {
+  if (!result.value?.storage) return;
+  const { freeBytes, totalBytes } = result.value.storage;
+  if (
+    !Number.isSafeInteger(freeBytes) ||
+    !Number.isSafeInteger(totalBytes) ||
+    totalBytes <= 0 ||
+    freeBytes < 0 ||
+    freeBytes > totalBytes
+  )
+    return;
+  return {
+    free: size(freeBytes),
+    total: size(totalBytes),
+    low: freeBytes / totalBytes < 0.1,
+  };
 });
 function confirm() {
   if (props.busy || props.blocked || scanning.value) return;
@@ -60,6 +82,7 @@ async function measure() {
           props.rows.map((r) => [r.id, r.revision]),
         ),
         includeExtensionCache: extensions.value,
+        includeStorage: true,
       },
       controller.signal,
     );
@@ -119,14 +142,29 @@ async function measure() {
       <template #icon><PhHardDrives aria-hidden="true" /></template
       >{{ t("估算大小") }}
     </AButton>
-    <span v-if="result" role="status"
-      >{{ t("缓存文件 {n} 个 · {size}", { n: result.files, size })
-      }}<span v-if="result.partial" class="incomplete">
-        {{ t("仅统计了部分文件。") }}</span
-      ><span class="estimate-note">{{
-        t("实际释放的磁盘空间可能不同。")
-      }}</span></span
-    >
+    <span v-if="result" role="status">
+      {{
+        t("缓存文件 {n} 个 · {size}", {
+          n: result.files,
+          size: size(result.bytes),
+        })
+      }}
+      <span v-if="result.partial" class="incomplete">{{
+        t("仅统计了部分文件。")
+      }}</span>
+      <span class="estimate-note">{{ t("实际释放的磁盘空间可能不同。") }}</span>
+      <span v-if="storage" class="storage">
+        {{
+          t("驱动数据卷可用 {free} / {total}", {
+            free: storage.free,
+            total: storage.total,
+          })
+        }}
+        <span v-if="storage.low" class="storage-warning">{{
+          t("可用空间不足 10%。")
+        }}</span>
+      </span>
+    </span>
     <span v-if="message" role="alert" class="incomplete">{{ message }}</span>
   </div>
   <div class="actions">
@@ -175,6 +213,16 @@ async function measure() {
 .estimate > span {
   flex: 1 1 140px;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.storage {
+  display: block;
+  margin-top: 6px;
+}
+.storage-warning {
+  display: block;
+  color: var(--co-warning-text);
+  font-weight: 500;
 }
 .estimate-note {
   display: block;

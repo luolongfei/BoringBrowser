@@ -117,6 +117,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       docker: ${{ steps.changes.outputs.docker }}
+      windows: ${{ steps.changes.outputs.windows }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -127,17 +128,38 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          # A shallow checkout can miss the previous tip on a multi-commit push.
-          # Test the images in that case and on explicit dispatches.
+          # Multi-commit pushes can put the old tip outside the shallow checkout.
+          # Keep the full test path on manual runs and if the public fetch fails.
+          known=false
+          if [[ "$BASE" =~ ^[0-9a-f]{40}$ && "$BASE" != 0000000000000000000000000000000000000000 ]]; then
+            if git cat-file -e "$BASE^{commit}" 2>/dev/null ||
+                GIT_TERMINAL_PROMPT=0 git fetch --quiet --no-tags --depth=1 --no-recurse-submodules origin "$BASE"; then
+              known=true
+            fi
+          fi
           docker=true
-          if [[ -n "$BASE" ]] && git cat-file -e "$BASE^{commit}" 2>/dev/null &&
+          if [[ "$known" == true ]] &&
               git diff --quiet "$BASE" HEAD -- \
                 Dockerfile .dockerignore compose.yaml deploy/ boringbrowser/ \
                 core/native/ frontend/ MANIFEST.in pyproject.toml setup.py \
-                'tests/test_desktop*.py' tools/ .github/workflows/{ci,docker}.yml; then
+                'tests/test_desktop*.py' tests/{test_window_layout_linux,test_startup_window}.py \
+                tools/ .github/workflows/{ci,docker}.yml; then
             docker=false
           fi
           echo "docker=$docker" >> "$GITHUB_OUTPUT"
+          # Replay the full-browser comparison only when its inputs change.
+          windows="$docker"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            windows=false
+          elif [[ "$known" == true ]] &&
+              git diff --quiet "$BASE" HEAD -- \
+                Dockerfile deploy/constraints.txt deploy/seccomp_profile.json \
+                boringbrowser/{driver,browsing,controller,desktop,resources,startup,window_layout,settings,preferences}.py \
+                tools/{benchmark,headed_benchmark,tab_benchmark,window_summary,xvfb_metrics}.py \
+                .github/workflows/{ci,docker}.yml; then
+            windows=false
+          fi
+          echo "windows=$windows" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '24'
@@ -155,3 +177,5 @@ jobs:
     needs: [runtime, admin]
     if: needs.admin.outputs.docker == 'true'
     uses: ./.github/workflows/docker.yml
+    with:
+      measure_windows: ${{ needs.admin.outputs.windows == 'true' }}

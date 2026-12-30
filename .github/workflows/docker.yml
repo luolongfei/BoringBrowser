@@ -1,6 +1,10 @@
 name: Docker integration
 on:
   workflow_call:
+    inputs:
+      measure_windows:
+        type: boolean
+        default: false
   workflow_dispatch:
 
 permissions:
@@ -9,7 +13,7 @@ permissions:
 jobs:
   linux-x64:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -87,5 +91,33 @@ jobs:
             resident.jsonl
             soak.json
             idle.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Compare full Chromium with and without X11 windows
+        id: windows
+        if: github.event_name == 'workflow_dispatch' || (github.event_name != 'pull_request' && inputs.measure_windows)
+        run: |
+          set -euo pipefail
+          function desktop_measurement {
+            docker run --rm --init --network none --shm-size 1gb \
+              --security-opt seccomp="$PWD/deploy/seccomp_profile.json" \
+              --mount "type=bind,src=$PWD/tools,dst=/app/tools,readonly" \
+              -e BB_TEST_DESKTOP=1 --entrypoint xvfb-run bb-desktop-check \
+              -a -s '-screen 0 1600x1000x24 -nolisten tcp' python -m "$@"
+          }
+          status=0
+          desktop_measurement tools.headed_benchmark --mode both \
+            --counts 1 4 8 --rounds 4 --seconds 5 | tee windows.jsonl || status=1
+          desktop_measurement tools.tab_benchmark --counts 1 5 10 \
+            --rounds 3 --seconds 5 | tee tabs.jsonl || status=1
+          python3 tools/window_summary.py windows.jsonl tabs.jsonl >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && (steps.windows.outcome == 'success' || steps.windows.outcome == 'failure') }}
+        with:
+          name: linux-x64-full-chromium-metrics
+          path: |
+            windows.jsonl
+            tabs.jsonl
           retention-days: 7
           if-no-files-found: error

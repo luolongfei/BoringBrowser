@@ -46,6 +46,13 @@ export const apiText: Record<string, string[]> = {
     "起動ごとにランダム",
     "실행할 때마다 무작위 선택",
   ],
+  "同时启动的实例已达上限，请稍后再试。": [
+    "Too many instances are starting. Try again shortly.",
+    "同時啟動的執行個體已達上限，請稍後再試。",
+    "同時啟動的實例已達上限，請稍後再試。",
+    "同時に起動できる数の上限に達しました。しばらくしてからお試しください。",
+    "동시에 시작할 수 있는 인스턴스 수에 도달했습니다. 잠시 후 다시 시도하세요.",
+  ],
   "实例数已达上限，请先停止其他实例。": [
     "Instance limit reached. Stop another instance first.",
     "已達執行個體上限，請先停止其他執行個體。",

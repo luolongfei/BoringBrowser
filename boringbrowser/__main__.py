@@ -8,11 +8,8 @@ import signal
 import stat
 import sys
 
-from .api import API
-from .driver import Driver
 from .gateway import desktop_mode, start
 from .open_browser import add_open_options, run_open
-from .server import Relay, handle, keyring, supervise
 
 _MAX_CALLS = 32
 _MAX_FRAME = 1024**2  # Includes the line feed, as in the Node client.
@@ -47,6 +44,8 @@ async def _read_frame(reader):
 
 async def _stdio_requests(api, reader, send, writable=None):
     """Multiplex local calls. A waiting launch must never block its own release."""
+    from .server import handle
+
     pending = {}
 
     async def reply(ident, result):
@@ -173,6 +172,10 @@ class _Requests(asyncio.StreamReaderProtocol):
 
 
 async def stdio():
+    from .api import API
+    from .driver import Driver
+    from .server import Relay
+
     loop = asyncio.get_running_loop()
     replies = _Replies()
     reader = asyncio.StreamReader(limit=_MAX_FRAME - 1)
@@ -212,6 +215,8 @@ async def stdio():
 
 
 async def serve(root, sock, host):
+    from .server import keyring, supervise
+
     stop = asyncio.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         asyncio.get_running_loop().add_signal_handler(sig, stop.set)

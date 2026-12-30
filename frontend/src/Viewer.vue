@@ -33,11 +33,18 @@ const renewAfter = computed(() => heartbeatDelay(seconds.value));
 const unavailable = ref(false),
   state = ref(""),
   image = ref(""),
-  warning = ref(""),
+  commandError = ref(""),
+  heartbeatError = ref(""),
+  frameError = ref(""),
   text = ref(""),
   visible = ref(false),
   verified = ref(false),
   sending = ref(false);
+// Only a successful user action can resolve a failed input. A fresh screenshot
+// also says nothing about whether the control lease was renewed.
+const warning = computed(
+  () => commandError.value || heartbeatError.value || frameError.value,
+);
 const controlling = computed(
   () => active() && verified.value && !!token.value && state.value === "paused",
 );
@@ -66,6 +73,7 @@ const status = computed(() => {
 });
 let generation = 0,
   lastFrame = 0,
+  retryDelay = 0,
   releasing = false,
   input: AbortController | undefined;
 function active() {
@@ -110,20 +118,28 @@ function stopped(e: unknown) {
     ].includes(e.code)
   );
 }
-function failed(e: unknown) {
+function failed(e: unknown, issue = commandError) {
   if (signal.aborted || unavailable.value) return;
   if (stopped(e)) {
     unavailable.value = true;
     suspend();
     lease.value.clear(token.value);
-  } else if (e instanceof ApiError && e.code === "control_expired")
+    issue = commandError;
+  } else if (e instanceof ApiError && e.code === "control_expired") {
     lease.value.clear(token.value);
-  warning.value =
+    issue = commandError;
+  }
+  issue.value =
     e instanceof ApiError && e.message && e.message !== e.code
       ? e.message
       : t("画面操作失败，请重试。");
   if (!controlling.value) state.value = "";
   cancelWheel();
+}
+
+function resetConnection() {
+  retryDelay = 0;
+  frameError.value = heartbeatError.value = "";
 }
 
 const renewal = viewerPoll(
@@ -135,6 +151,7 @@ const renewal = viewerPoll(
       renewAfter.value,
     ),
   (data) => {
+    heartbeatError.value = "";
     lease.value.renew(data.reconnectSeconds);
     verified.value = true;
     if (!image.value) state.value = data.state;
@@ -149,7 +166,7 @@ const renewal = viewerPoll(
     )
       return;
     verified.value = false;
-    failed(error);
+    failed(error, heartbeatError);
   },
   () => (active() && token.value ? renewAfter.value : undefined),
 );
@@ -165,14 +182,32 @@ const frames = viewerPoll(
     lastFrame = performance.now();
     state.value = snap.state;
     image.value = "data:image/jpeg;base64," + snap.image;
-    if (!token.value || verified.value) warning.value = "";
+    retryDelay = 0;
+    frameError.value = "";
   },
   (error) => {
     image.value = "";
-    failed(error);
+    retryDelay = Math.min(15000, retryDelay * 2 || 1500);
+    failed(error, frameError);
   },
-  () => (active() && !sending.value ? (token.value ? 800 : 1500) : undefined),
+  () =>
+    active() && !sending.value
+      ? retryDelay || (token.value ? 800 : 1500)
+      : undefined,
 );
+
+// A LAN service may still work while the OS reports no internet connectivity.
+// Retry reads on reconnection without replaying a command or delaying a lease.
+function online() {
+  if (!active()) return;
+  if (heartbeatError.value) renewal.schedule(0);
+  if (frameError.value) frames.schedule(0);
+}
+function refresh() {
+  if (!active() || sending.value) return;
+  if (heartbeatError.value) renewal.schedule(0);
+  void frames.start();
+}
 
 // A request started in a closed viewer can still grant this session a ticket.
 watch(
@@ -181,6 +216,7 @@ watch(
     renewal.stop();
     frames.stop();
     cancelInput();
+    resetConnection();
     verified.value = false;
     state.value = image.value = text.value = "";
     if (token.value) void renewal.start();
@@ -222,7 +258,7 @@ async function send(op: string, body: Record<string, unknown> = {}) {
       if (ticket !== token.value || turn !== generation) return;
       if (op === "text" && body.text === text.value) text.value = "";
     }
-    if (turn === generation) warning.value = "";
+    if (turn === generation) commandError.value = "";
   } catch (e) {
     if (
       turn !== generation &&
@@ -347,6 +383,7 @@ function suspend() {
   renewal.stop();
   frames.stop();
   cancelInput();
+  resetConnection();
   state.value = image.value = "";
   verified.value = false;
 }
@@ -366,7 +403,7 @@ watch(
     suspend();
     sending.value = releasing = false;
     unavailable.value = !instanceId;
-    warning.value = instanceId ? "" : t("实例已停止。");
+    commandError.value = instanceId ? "" : t("实例已停止。");
     text.value = "";
     if (!instanceId) return;
     lease.value = useControlTicket(instanceId);
@@ -375,10 +412,12 @@ watch(
   { flush: "sync" },
 );
 onMounted(() => {
+  window.addEventListener("online", online);
   document.addEventListener("visibilitychange", visibilityChanged);
   visibilityChanged();
 });
 onBeforeUnmount(() => {
+  window.removeEventListener("online", online);
   document.removeEventListener("visibilitychange", visibilityChanged);
   suspend();
 });
@@ -406,11 +445,12 @@ onBeforeUnmount(() => {
           :title="t('刷新画面')"
           :aria-label="t('刷新画面')"
           :disabled="sending"
-          @click="frames.start"
+          @click="refresh"
         >
           <template #icon
             ><PhArrowsClockwise :size="17" aria-hidden="true"
           /></template>
+          <span v-if="frameError || heartbeatError">{{ t("刷新画面") }}</span>
         </AButton>
         <AButton
           v-if="!token"
@@ -544,6 +584,8 @@ onBeforeUnmount(() => {
 }
 .viewer-actions {
   margin-inline-start: auto;
+  flex-wrap: wrap;
+  justify-content: center;
 }
 .co-viewer p {
   margin: 0;

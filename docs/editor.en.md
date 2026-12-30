@@ -21,9 +21,11 @@ Create and edit use the same right drawer. Select a section or scroll. Back, swi
 
 Tab enters the selected section. Paste one URL per line, or preview comma splitting. In the list, remove duplicates or reorder with Alt + ↑ / ↓.
 
-Select up to 100 stopped profiles across pages. Preview group and tag changes before saving the whole batch. Estimate cache size before clearing it.
+In **Groups**, lower sort values appear first. Blank counts as zero. Open **Tag management** to search, rename, recolor and check usage. Remove all references before deleting a tag. If a selected group or tag was renamed elsewhere, saving keeps your draft open.
 
-Select **Measure** in a running profile’s details for Linux browser tree PSS, CPU and process count. Missing readings show as “—”.
+Select up to 100 stopped profiles across pages. Preview group and tag changes before saving the whole batch. Preview cache size and free space on the driver volume. Below 10% free space, the console warns you. It never clears data automatically.
+
+Open **Running → Resource usage** for Linux browser tree PSS, CPU and process count. Each page measures up to 12 instances once. Subtotals exclude missing values. For one profile, select **Measure** in its details.
 
 ## Data
 

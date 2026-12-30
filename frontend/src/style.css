@@ -245,6 +245,21 @@ select:focus,
   text-overflow: ellipsis;
   min-width: 0;
 }
+.group-order {
+  font-variant-numeric: tabular-nums;
+}
+.group-order span {
+  display: none;
+}
+.sort-label {
+  display: block;
+  margin-top: 16px;
+}
+#group-sort-help {
+  display: block;
+  margin-top: 5px;
+  color: var(--co-muted);
+}
 .bb-toolbar {
   gap: 10px;
   flex: none;
@@ -752,6 +767,15 @@ td small {
   }
 }
 @container workspace (width<758px) {
+  .group-order span {
+    display: inline;
+    color: var(--co-muted);
+  }
+  .manage-tags,
+  .manage-resources {
+    grid-column: 1 / -1;
+    order: 3;
+  }
   .bb-toolbar {
     display: contents;
   }

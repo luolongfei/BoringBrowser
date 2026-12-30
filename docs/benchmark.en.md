@@ -1,6 +1,6 @@
 # Linux benchmarks
 
-**English** · [简体中文](benchmark.md) · [Run](https://github.com/luolongfei/BoringBrowser/actions/runs/52729993468) · [Source](https://github.com/luolongfei/BoringBrowser/tree/977d0c6)
+**English** · [简体中文](benchmark.md) · [Headed and headless](windows.en.md) · [Run](https://github.com/luolongfei/BoringBrowser/actions/runs/52729993468) · [Source](https://github.com/luolongfei/BoringBrowser/tree/977d0c6)
 
 Linux x64, 4 logical CPUs, Playwright 1.66.1. Each instance has a separate process tree and fixed viewport. An offline page updates 200 rows every 100 ms for 5 seconds. Docker results are medians of three rounds. Host Chrome ran once.
 

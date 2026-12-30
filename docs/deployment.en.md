@@ -94,7 +94,8 @@ BB_KEYS_FILE="$PWD/.env.keys" .venv/bin/boringbrowser driver
 
 | Operation | Behavior |
 | --- | --- |
-| Concurrency | `BB_MAX_INSTANCES` optionally limits simultaneous instances, including startup, shutdown and residents. Default is unlimited. At capacity, `/v1/start` returns HTTP 429 with `instance_limit`, or waits up to `wait_ms`. Local Python uses `Driver(max_instances=4)`. |
+| Instance limit | `BB_MAX_INSTANCES` counts starting, stopping and resident instances. Full capacity returns HTTP 429 with `instance_limit`. |
+| Concurrent starts | `BB_MAX_STARTING` releases a slot at readiness or after rollback. Full capacity returns HTTP 429 with `startup_limit`. Both limits default to unlimited and share one `wait_ms` deadline with the profile lock. Local example `Driver(max_instances=8, max_starting=2)`. |
 | Controller | `BB_COMPACT_CONTROLLER=1` uses a smaller Node young generation in the shared driver and local Node SDK. Off by default. Check memory and CPU with your workload. |
 | Idle driver | Start Playwright on demand. Release it `BB_IDLE_SECONDS` (default 60) after the last browser exits. |
 | Restart API | `docker compose restart api` preserves CDP connections. Check instance state before retrying requests. |

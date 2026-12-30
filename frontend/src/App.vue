@@ -2,6 +2,7 @@
 import {
   computed,
   ref,
+  shallowRef,
   onMounted,
   onBeforeUnmount,
   nextTick,
@@ -20,6 +21,8 @@ import {
 import {
   PhMagnifyingGlass,
   PhPlus,
+  PhTag,
+  PhChartBar,
   PhBrowsers,
   PhFolderSimple,
   PhX,
@@ -47,6 +50,10 @@ import ThemeButton from "./ThemeButton.vue";
 import LanguageSwitcher from "./LanguageSwitcher.vue";
 import EnvironmentList from "./EnvironmentList.vue";
 const Workspace = defineAsyncComponent(() => import("./Workspace.vue"));
+const ResourceDrawer = defineAsyncComponent(
+  () => import("./ResourceDrawer.vue"),
+);
+const TagManager = defineAsyncComponent(() => import("./TagManager.vue"));
 const OrganizeDrawer = defineAsyncComponent(
   () => import("./OrganizeDrawer.vue"),
 );
@@ -98,7 +105,8 @@ watch(
   { flush: "sync" },
 );
 const groups = ref<Group[]>([]),
-  envs = ref<Env[]>([]),
+  // Sync replaces the whole snapshot. Editors work on separate drafts.
+  envs = shallowRef<Env[]>([]),
   section = ref("all"),
   group = ref(""),
   query = ref("");
@@ -106,9 +114,12 @@ const groups = ref<Group[]>([]),
 const search = ref<HTMLInputElement>();
 type Action =
   "details" | "view" | "cookies" | "stop" | "cache" | "delete" | "edit" | "id";
-const modal = ref<Action | "organize" | "group" | "deleteGroup" | "">(""),
+const modal = ref<
+    Action | "resources" | "tags" | "organize" | "group" | "deleteGroup" | ""
+  >(""),
   selected = ref<Env>(),
   groupName = ref(""),
+  groupSort = ref(""),
   groupEdit = ref("");
 const cookies = ref(""),
   context = ref("default"),
@@ -168,7 +179,7 @@ function toggleMask() {
 }
 function present(e: Env): Env {
   const groupName = groupNames.value.get(e.groupId) ?? t("未分组");
-  if (!masked.value) return { ...e, groupName };
+  if (!masked.value) return groupName === e.groupName ? e : { ...e, groupName };
   const hidden = t("已隐藏");
   return {
     ...e,
@@ -184,26 +195,28 @@ function present(e: Env): Env {
       : null,
   };
 }
+const presented = computed(() => envs.value.map(present));
 const rows = computed(() => {
   const q = query.value.trim().toLowerCase();
-  return envs.value
-    .map(present)
-    .filter(
-      (e) =>
-        (section.value !== "running" || e.instance) &&
-        (!group.value || group.value === e.groupId) &&
-        (!q ||
-          [
-            e.name,
-            e.groupName,
-            e.remark,
-            e.platform || "",
-            ...(e.tagNames || []),
-            e.id,
-            String(e.seq),
-            "#" + e.seq,
-          ].some((v) => v.toLowerCase().includes(q))),
-    );
+  const active = section.value === "running";
+  const groupId = group.value;
+  if (!q && !active && !groupId) return presented.value;
+  return presented.value.filter(
+    (e) =>
+      (!active || e.instance) &&
+      (!groupId || groupId === e.groupId) &&
+      (!q ||
+        [
+          e.name,
+          e.groupName,
+          e.remark,
+          e.platform || "",
+          ...(e.tagNames || []),
+          e.id,
+          String(e.seq),
+          "#" + e.seq,
+        ].some((v) => v.toLowerCase().includes(q))),
+  );
 });
 const counts = computed(() => {
   const totals = new Map<string, number>();
@@ -238,6 +251,8 @@ const heading = computed(() =>
           delete: "删除环境",
           cookies: "管理 Cookie",
           organize: "批量整理",
+          tags: "标签管理",
+          resources: "资源用量",
           edit: "",
           "": "",
         }[modal.value],
@@ -262,8 +277,14 @@ function close() {
   error.value = "";
   selected.value = undefined;
   selection.value = [];
+  measuredProfiles.value = [];
   selectedCatalog.value = "";
-  groupName.value = groupEdit.value = cookies.value = nextContext.value = "";
+  groupSort.value =
+    groupName.value =
+    groupEdit.value =
+    cookies.value =
+    nextContext.value =
+      "";
   confirmClear.value = false;
   cleared.value = undefined;
   cacheBlocked.value = false;
@@ -294,11 +315,26 @@ function organized(updated: number) {
   notify(t("已更新 {n} 个环境", { n: updated }));
   void run(refresh, false);
 }
+const measuredProfiles = shallowRef<Env[]>([]);
+function openResources() {
+  if (!allowDetails() || loading.value || !rows.value.length) return;
+  close();
+  measuredProfiles.value = rows.value.filter((row) => row.instance);
+  modal.value = "resources";
+}
+function openTags() {
+  if (!allowDetails()) return;
+  close();
+  modal.value = "tags";
+}
 function groupForm(g?: Group, remove = false) {
   if (!allowDetails()) return;
   close();
   groupEdit.value = g?.id || "";
-  groupName.value = g?.groupName || "";
+  groupName.value =
+    groups.value.find((row) => row.id === g?.id)?.groupName ?? "";
+  groupSort.value = g?.sortNum?.toString() ?? "";
+  selectedCatalog.value = catalogRevision;
   modal.value = remove ? "deleteGroup" : "group";
 }
 
@@ -493,15 +529,23 @@ function groupCreated(item: Group) {
 }
 async function saveGroup() {
   if (!groupName.value.trim()) throw new Error(t("请填写分组名称。"));
+  const sort = groupSort.value.trim();
+  if (sort && (!/^-?\d+$/.test(sort) || !Number.isSafeInteger(Number(sort))))
+    throw new Error(t("排序值应为整数。"));
   await api(groupEdit.value ? "group/edit" : "group/add", {
     id: groupEdit.value,
     groupName: groupName.value.trim(),
+    sortNum: sort ? Number(sort) : null,
+    catalogRevision: selectedCatalog.value,
   });
   close();
 }
 async function confirmAction() {
   if (modal.value === "deleteGroup")
-    await api("group/delete", { id: groupEdit.value });
+    await api("group/delete", {
+      id: groupEdit.value,
+      catalogRevision: selectedCatalog.value,
+    });
   else if (modal.value === "stop")
     await api("v1/stop", {
       id: selected.value!.id,
@@ -722,6 +766,22 @@ const blankTitle = computed(() =>
               <kbd v-else aria-hidden="true">/</kbd>
             </div>
             <AButton
+              v-else
+              class="manage-tags"
+              :disabled="loading"
+              @click="openTags"
+            >
+              <PhTag :size="16" />{{ t("标签管理") }}
+            </AButton>
+            <AButton
+              v-if="section === 'running'"
+              class="manage-resources"
+              :disabled="loading || !rows.length"
+              @click="openResources"
+            >
+              <PhChartBar :size="16" />{{ t("资源用量") }}
+            </AButton>
+            <AButton
               type="primary"
               :disabled="loading"
               @click="
@@ -758,6 +818,7 @@ const blankTitle = computed(() =>
               <tr>
                 <th>{{ t("分组名称") }}</th>
                 <th>{{ t("环境数") }}</th>
+                <th>{{ t("排序值") }}</th>
                 <th>{{ t("操作") }}</th>
               </tr>
             </thead>
@@ -771,6 +832,9 @@ const blankTitle = computed(() =>
                   </button>
                 </td>
                 <td>{{ t("{n} 个环境", { n: counts.get(g.id) ?? 0 }) }}</td>
+                <td class="group-order">
+                  <span>{{ t("排序值") }} </span>{{ g.sortNum ?? 0 }}
+                </td>
                 <td>
                   <div class="buttons">
                     <button
@@ -804,8 +868,9 @@ const blankTitle = computed(() =>
         </div>
         <EnvironmentList
           v-else-if="rows.length"
-          :key="JSON.stringify([section, group, query])"
+          :key="JSON.stringify([section, group])"
           ref="envList"
+          :filter-text="query"
           :rows="rows"
           :masked="masked"
           @organize="openBatch($event, 'organize')"
@@ -842,6 +907,18 @@ const blankTitle = computed(() =>
         @tag-created="catalogChanged"
         @dismiss="dismissEditor"
         @saved="saved"
+      />
+      <ResourceDrawer
+        v-else-if="modal === 'resources'"
+        v-model:masked="masked"
+        :rows="measuredProfiles"
+        @dismiss="close"
+      />
+      <TagManager
+        v-else-if="modal === 'tags'"
+        v-model:masked="masked"
+        @changed="catalogChanged"
+        @dismiss="dismissEditor"
       />
       <OrganizeDrawer
         v-else-if="modal === 'organize'"
@@ -960,6 +1037,18 @@ const blankTitle = computed(() =>
               :maxlength="100"
               @input="error = ''"
             />
+            <label for="group-sort" class="sort-label">{{ t("排序值") }}</label>
+            <AInput
+              id="group-sort"
+              v-model:value="groupSort"
+              placeholder="0"
+              autocomplete="off"
+              aria-describedby="group-sort-help"
+              @input="error = ''"
+            />
+            <small id="group-sort-help">{{
+              t("越小越靠前，留空按 0 排序。")
+            }}</small>
             <div class="actions">
               <AButton html-type="button" :disabled="loading" @click="close">{{
                 t("取消")

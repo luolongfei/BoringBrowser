@@ -238,7 +238,7 @@ async def test_attachment_preserves_primary_error_and_closes_both_layers(monkeyp
         finally:
             stopped()
 
-    monkeypatch.setattr("boringbrowser.client.async_playwright", runtime)
+    monkeypatch.setattr("playwright.async_api.async_playwright", runtime)
     client.launch = AsyncMock(return_value=info)
     client.finish = AsyncMock(side_effect=Error("cleanup_failed"))
     primary = LookupError("task failed")
@@ -411,3 +411,222 @@ async def test_join_repeated_close_and_release_every_pool(monkeypatch, fail):
     assert client._http is None
     for session in sessions:
         session.close.assert_awaited_once_with()
+
+
+async def test_close_only_withdraws_own_one_shot_requests():
+    paths = (
+        "/v1/start",
+        "/browser/open",
+        "/v1/checkpoint",
+        "/v1/ack-pause",
+        "/v1/groups",
+    )
+    entered, cancelled = asyncio.Queue(), asyncio.Queue()
+    release = asyncio.Event()
+
+    async def respond(req):
+        await req.read()
+        if req.path != "/v1/instances":
+            entered.put_nowait(req.path)
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                cancelled.put_nowait(req.path)
+                raise
+        return web.json_response({"success": True, "data": []})
+
+    app = web.Application()
+    app.router.add_post("/{rest:.*}", respond)
+    async with TestServer(app) as peer, asyncio.timeout(5):
+        owner = Client(peer.make_url("/"), "first")
+        other = Client(peer.make_url("/"), "other")
+        calls = [asyncio.create_task(owner.call(path)) for path in paths]
+        sibling = asyncio.create_task(other.call("/v1/start"))
+        try:
+            for _ in range(len(calls) + 1):
+                await entered.get()
+            await asyncio.gather(owner.close(), owner.close())
+            errors = await asyncio.gather(*calls, return_exceptions=True)
+            assert all(
+                isinstance(e, Error) and e.code == "driver_disconnected" for e in errors
+            )
+            assert {await cancelled.get() for _ in paths} == set(paths)
+            assert not sibling.done()
+            assert await owner.instances() == []
+            assert not owner._one_shots
+        finally:
+            release.set()
+            await asyncio.gather(*calls, sibling, return_exceptions=True)
+        assert await sibling == []
+
+
+async def test_one_shot_started_during_close_has_a_separate_owner(monkeypatch):
+    client = Client("http://127.0.0.1", "fixture")
+    entered, closing, release = asyncio.Queue(), asyncio.Queue(), asyncio.Event()
+    sessions = []
+
+    def open_session():
+        http = MagicMock()
+        sessions.append(http)
+
+        async def read():
+            entered.put_nowait(http)
+            await asyncio.Future()
+
+        async def close():
+            closing.put_nowait(http)
+            if http is sessions[0]:
+                await release.wait()
+
+        http.post.return_value.__aenter__.side_effect = read
+        http.close = AsyncMock(side_effect=close)
+        return http
+
+    monkeypatch.setattr(client, "_open", open_session)
+    jobs = []
+    async with asyncio.timeout(3):
+        try:
+            for _ in range(2):
+                jobs.append(asyncio.create_task(client.instances()))
+                http = await entered.get()
+                jobs.append(asyncio.create_task(client.close()))
+                assert await closing.get() is http
+            assert not jobs[-1].done()
+            jobs[1].cancel()
+            await asyncio.sleep(0)
+            assert not jobs[-1].done()
+        finally:
+            release.set()
+            for request in jobs[::2]:
+                request.cancel()
+            results = await asyncio.gather(*jobs, return_exceptions=True)
+    assert isinstance(results[1], asyncio.CancelledError)
+    assert results[-1] is None
+    for session in sessions:
+        session.close.assert_awaited_once_with()
+
+
+@pytest.mark.parametrize("owned", [True, False], ids=["task", "external"])
+@pytest.mark.parametrize("stage", ["runtime", "handshake", "delivered", "disconnected"])
+async def test_only_pending_attachments_are_withdrawn(monkeypatch, owned, stage):
+    client = Client("http://127.0.0.1", "fixture")
+    info = {**OWNER, "ws": "ws://127.0.0.1:1/synthetic"}
+    client.launch = AsyncMock(return_value=info)
+    client.stop, client.finish = AsyncMock(), AsyncMock()
+    entered, release = asyncio.Event(), asyncio.Event()
+    browser = Mock(
+        contexts=[object()],
+        is_connected=Mock(return_value=stage != "disconnected"),
+        close=AsyncMock(),
+    )
+    delivered, stopped = Mock(), Mock()
+
+    async def hold(at):
+        if at == stage:
+            entered.set()
+            await release.wait()
+
+    async def handshake(*args, **kwargs):
+        await hold("handshake")
+        return browser
+
+    connect = AsyncMock(side_effect=handshake)
+
+    @asynccontextmanager
+    async def runtime():
+        try:
+            await hold("runtime")
+            yield SimpleNamespace(chromium=SimpleNamespace(connect_over_cdp=connect))
+        finally:
+            stopped()
+
+    monkeypatch.setattr("playwright.async_api.async_playwright", runtime)
+
+    async def use():
+        async with client.task("local") if owned else client.attach(info) as session:
+            delivered()
+            await hold("delivered")
+            assert session.browser.is_connected()
+
+    async with asyncio.timeout(3):
+        job = asyncio.create_task(use())
+        try:
+            if stage != "disconnected":
+                await entered.wait()
+                await client.close()
+                browser.close.assert_not_awaited()
+            async with client:  # Reopening cannot revive a stale handshake.
+                release.set()
+                if stage == "delivered":
+                    await job
+                    delivered.assert_called_once()
+                else:
+                    code = (
+                        "cdp_connect_failed"
+                        if stage == "disconnected"
+                        else "driver_disconnected"
+                    )
+                    with pytest.raises(Error, match=code):
+                        await job
+                    delivered.assert_not_called()
+        finally:
+            release.set()
+            await asyncio.gather(job, return_exceptions=True)
+
+    assert connect.await_count == int(stage != "runtime")
+    assert browser.close.await_count == int(stage in ("handshake", "delivered"))
+    stopped.assert_called_once_with()
+    assert client.stop.await_args_list == (
+        [call(OWNER)] if owned and stage != "delivered" else []
+    )
+    assert client.finish.await_args_list == (
+        [call(OWNER)] if owned and stage == "delivered" else []
+    )
+    browser.is_connected.return_value = True
+    async with client.attach({**OTHER, "ws": info["ws"]}) as fresh:
+        assert fresh.info["instanceId"] == OTHER["instanceId"]
+
+
+async def test_close_during_start_receipt_never_begins_handshake():
+    client = Client("http://127.0.0.1", "fixture")
+
+    async def launch(*args, **kwargs):
+        await client.close()
+        return dict(OWNER)
+
+    client.launch = launch
+    client.attach, client.stop, client.finish = Mock(), AsyncMock(), AsyncMock()
+    with pytest.raises(Error, match="driver_disconnected"):
+        async with client.task("local"):
+            pytest.fail("stale task ran")
+    client.attach.assert_not_called()
+    client.stop.assert_awaited_once_with(OWNER)
+    client.finish.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "closed,code", [(False, "cdp_connect_failed"), (True, "driver_disconnected")]
+)
+async def test_failed_handshake_drops_ticket_from_exception_chain(
+    monkeypatch, closed, code
+):
+    client = Client("http://127.0.0.1", "fixture")
+
+    async def connect(url, **_):
+        if closed:
+            await client.close()
+        raise RuntimeError(url)
+
+    @asynccontextmanager
+    async def runtime():
+        yield SimpleNamespace(chromium=SimpleNamespace(connect_over_cdp=connect))
+
+    monkeypatch.setattr("playwright.async_api.async_playwright", runtime)
+    info = {**OWNER, "ws": "ws://127.0.0.1:1/synthetic-ticket"}
+    with pytest.raises(Error) as raised:
+        async with client.attach(info):
+            pytest.fail("failed attachment delivered")
+    error = raised.value
+    if error.__context__ is not None or error.__cause__ is not None:
+        pytest.fail("retained private handshake error", pytrace=False)
+    assert (error.code, error.status) == (code, 502)

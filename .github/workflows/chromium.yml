@@ -16,7 +16,7 @@ on:
         description: "Which C++ change to test when probe is enabled"
         type: choice
         required: true
-        options: [preloading, image-limit]
+        options: [preloading, image-limit, omnibox]
         default: preloading
       probe:
         description: "Compile the candidate C++ change and verify rollback"

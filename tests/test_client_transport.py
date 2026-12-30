@@ -23,6 +23,8 @@ BODY = "synthetic error body"
         ("unsafe", "request_failed", 409),
         ("object", "request_failed", 409),
         ("reflected", "request_failed", 409),
+        ("prefixed", "request_failed", 409),
+        ("unknown", "request_failed", 409),
         ("long", "request_failed", 409),
         ("driver", "environment_busy", 409),
         ("disconnect", "driver_disconnected", 502),
@@ -45,6 +47,8 @@ async def test_remote_errors_are_redacted(kind, code, status):
         value = {
             "unsafe": BODY,
             "reflected": request.headers["X-Api-Key"],
+            "prefixed": "bad_" + request.headers["X-Api-Key"],
+            "unknown": "arbitrary_response_value",
             "object": {"detail": BODY},
             "long": "x" * 81,
             "driver": "environment_busy",
@@ -108,3 +112,34 @@ async def test_timeout_is_distinct_from_caller_cancellation(monkeypatch, cancel)
 def test_invalid_key_is_rejected_before_connecting(invalid):
     with pytest.raises(Error, match="invalid_api_key"):
         Client("http://127.0.0.1:1", invalid)
+
+
+async def test_even_a_known_error_code_cannot_echo_the_trimmed_api_key():
+    async def reflect(request):
+        return web.json_response(
+            {"success": False, "code": request.headers["X-Api-Key"].strip()},
+            status=403,
+        )
+
+    app = web.Application()
+    app.router.add_post("/v1/groups", reflect)
+    async with (
+        TestServer(app) as peer,
+        Client(peer.make_url("/"), " forbidden ") as client,
+    ):
+        with pytest.raises(Error, match="^request_failed$") as failed:
+            await client.groups()
+        assert failed.value.status == 403
+
+
+def test_published_sdk_error_codes_match_the_driver():
+    from pathlib import Path
+
+    with pytest.MonkeyPatch.context() as paths:
+        paths.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+        from tools.sdk_errors import outputs
+
+    for path, expected in outputs().items():
+        assert path.read_text(encoding="utf-8") == expected, (
+            "Run python tools/sdk_errors.py"
+        )

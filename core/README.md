@@ -6,9 +6,11 @@
 | --- | --- |
 | None | Inspect runner resources |
 | `plan` alone | Check the Debian target and measure how many shared objects each shard needs. The compressed report contains object names and dependency indices only. |
-| `probe` | Compile the selected [experiment](experiments/README.md) (`preloading` or `image-limit`), revert it and compare object hashes |
+| `probe` | Compile the selected [experiment](experiments/README.md) (`preloading`, `image-limit` or `omnibox`), revert it and compare object hashes |
 | `compile` | Build the full `chrome` target, then inspect the stable amd64 Debian package |
 | `probe` and `compile` | Verify the experiment, restore upstream defaults, then build |
+
+The omnibox probe also compiles the companion browser test. It does not link or run `browser_tests`.
 
 Use a clean Ubuntu x64 machine, at least 100 GB free and a non-root user with sudo for build dependencies. [Upstream requirements](https://chromium.googlesource.com/chromium/src/+/main/docs/linux/build_instructions.md)
 

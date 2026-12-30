@@ -141,3 +141,48 @@ async def test_slow_measurement_does_not_block_profile_actions(
         assert not drv._cache_measuring
         if mode != "shutdown":
             assert await drv.cache_usage(a) == {"bytes": 42}
+
+
+@pytest.mark.parametrize("read", ["available", "zero", "denied", "invalid"])
+async def test_optional_volume_capacity_is_admin_only(tmp_path, monkeypatch, read):
+    from types import SimpleNamespace
+
+    calls = []
+
+    def space(root):
+        calls.append(root)
+        assert root == tmp_path
+        if read == "denied":
+            raise OSError("private storage location")
+        free = {"available": 100, "zero": 0, "invalid": -1}[read]
+        return SimpleNamespace(total=2048, free=free)
+
+    async with Driver(tmp_path, idle_seconds=60) as drv:
+        api = API(drv, None)
+        ident = drv.configure()
+        monkeypatch.setattr(cache.shutil, "disk_usage", space)
+        request = {"ids": [ident], "includeStorage": True}
+        for scope, admin, path in [
+            ("*", False, USAGE),
+            (["default"], True, USAGE),
+            ("*", True, CLEAR),
+        ]:
+            with pytest.raises(Error, match="unsupported_field"):
+                await api.dispatch(path, request, scope, admin)
+        with pytest.raises(Error):
+            await api.dispatch(USAGE, dict(request, includeStorage=1), "*", True)
+        with pytest.raises(Error, match="profile_changed"):
+            await api.dispatch(
+                USAGE, dict(request, revisions={ident: "stale"}), "*", True
+            )
+        reference = await api.dispatch(USAGE, {"ids": [ident]}, "*", True)
+        assert "storage" not in reference and not calls
+        result = await api.dispatch(USAGE, request, "*", True)
+        assert calls == [tmp_path]
+        expected = (
+            {"totalBytes": 2048, "freeBytes": 100 if read == "available" else 0}
+            if read in ("available", "zero")
+            else None
+        )
+        assert result == {**reference, "storage": expected}
+        assert drv.pw is None

@@ -119,6 +119,16 @@ def selected_ids(data, field="ids", *, limit=1000, allow_empty=False):
     return dict.fromkeys(key_id(value) for value in values)
 
 
+def merge_tags(current, add, remove):
+    """Keep imported tags in order and append only genuinely new labels."""
+    kept = [tag for tag in current if tag not in remove]
+    added = [tag for tag in add if tag not in kept]
+    # A legacy profile above the editor limit can still shed labels.
+    check(not added or len(kept) + len(added) <= 3, "invalid_tags")
+    kept.extend(added)
+    return kept
+
+
 def group_view(groups, order, group):
     row = {"id": group, "groupName": groups[group]}
     if group in order:
@@ -126,12 +136,17 @@ def group_view(groups, order, group):
     return row
 
 
+def ordered_groups(groups, order, allowed):
+    rows = [group_view(groups, order, g) for g in groups if allowed(g)]
+    if order:
+        rows.sort(key=lambda row: row.get("sortNum", 0))
+    return rows
+
+
 def group_page(groups, order, allowed, data):
     all_groups = data.get("all", False)
     check(type(all_groups) is bool)
-    rows = [group_view(groups, order, g) for g in groups if allowed(g)]
-    rows.sort(key=lambda row: row.get("sortNum", 0))
-    return paginate(rows, data, all_groups=all_groups)
+    return paginate(ordered_groups(groups, order, allowed), data, all_groups=all_groups)
 
 
 def window_page(profiles, opened, data, view, authorized):

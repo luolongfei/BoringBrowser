@@ -28,6 +28,7 @@ import {
 import { modes, policies, proxyServer, type Env } from "./api";
 const props = defineProps<{
   rows: Env[];
+  filterText: string;
   masked: boolean;
   starting: string;
   loading: boolean;
@@ -71,6 +72,15 @@ function clearSelection() {
   picked.value = new Map();
 }
 defineExpose({ clearSelection });
+// Keep the table mounted while typing, but start each search with a clean page.
+watch(
+  () => props.filterText,
+  () => {
+    page.value = 1;
+    descending.value = false;
+    if (picked.value.size) clearSelection();
+  },
+);
 watch([current, batchable], ([rows, ok]) => {
   if (!picked.value.size) return;
   if (!ok || !rows.length) {

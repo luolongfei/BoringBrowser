@@ -2,10 +2,12 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { request as http, type IncomingMessage } from "node:http";
 import { request as https } from "node:https";
+import { createRequire } from "node:module";
 import { createInterface } from "node:readline";
 import { json } from "node:stream/consumers";
-import { chromium, type Browser, type BrowserContext } from "playwright-core";
+import type { Browser, BrowserContext } from "playwright-core";
 import { configureBrowsing, type Browsing } from "./browsing.js";
+import { publicCodes } from "./wireCodes.js";
 
 export type { Browsing };
 export type Mode = "temporary" | "persistent" | "resident";
@@ -85,6 +87,8 @@ export type Startup = {
 export type StartupCookies =
   | Parameters<BrowserContext["addCookies"]>[0]
   | { cookie: string; hostname?: string }[];
+export type GroupInfo = { id: string; groupName: string; sortNum?: number };
+export type TagInfo = { id: string; tagName: string; tagColor: string };
 type ProfileFields = {
   name: string;
   platform?: string;
@@ -227,13 +231,14 @@ function deadline(value: number) {
   return value;
 }
 
-// fetch can time out waiting for headers before an inherited queue or a
-// checkpoint completes. Use a single, non-replayed request for these waits.
-async function waitResponse(
+// fetch can resend a POST on HTTP 421. Submit each command exactly once.
+// A held launch or checkpoint must not occupy a control request's connection.
+async function postResponse(
   url: string,
   headers: Record<string, string>,
   body: string,
   signal: AbortSignal,
+  isolated: boolean,
 ) {
   const request = url.startsWith("https:") ? https : http;
   const response = await new Promise<IncomingMessage>((resolve, reject) => {
@@ -243,7 +248,7 @@ async function waitResponse(
         method: "POST",
         headers: { ...headers, "content-length": Buffer.byteLength(body) },
         signal,
-        agent: false,
+        agent: isolated ? false : undefined,
       },
       resolve,
     )
@@ -256,6 +261,20 @@ async function waitResponse(
     throw new Error("unexpected_redirect");
   }
   return { ok: status >= 200 && status < 300, json: () => json(response) };
+}
+
+// Resolve synchronously before requesting a short-lived CDP ticket. This keeps
+// launch/connect ordered with later commands. Node caches the loaded module.
+const require = createRequire(import.meta.url);
+function loadChromium() {
+  try {
+    const runtime: typeof import("playwright-core") = require("playwright-core");
+    if (typeof runtime.chromium?.connectOverCDP === "function")
+      return runtime.chromium;
+  } catch {
+    // Keep local paths and loader diagnostics out of public connection errors.
+  }
+  throw new Error("cdp_connect_failed");
 }
 
 function checkInstance(info: Instance, id: string, expected?: string) {
@@ -272,12 +291,21 @@ function checkInstance(info: Instance, id: string, expected?: string) {
     throw new Error("instance_changed");
 }
 
+// Session.attach is also public. Keep the client's closed flag private while
+// checking it on both sides of a CDP handshake.
+let disconnected: (client: Client) => boolean;
+
 export class Client {
   #child?: ChildProcessWithoutNullStreams;
   #remote?: { url: string; apiKey: string; pending: Set<AbortController> };
   #jobs = new Map<number, Job>();
+  #starting = new Set<InstanceRef>();
+  #taskOwners = new WeakMap<Session, InstanceRef>();
   #nextId = 0;
   private closed = false;
+  static {
+    disconnected = (client) => client.closed;
+  }
   private exited?: Promise<void>;
   private constructor(private timeoutMs = 300_000) {
     deadline(timeoutMs);
@@ -288,6 +316,7 @@ export class Client {
       data?: string;
       timeoutMs?: number;
       maxInstances?: number;
+      maxStarting?: number;
     } = {},
   ) {
     const client = new Client(options.timeoutMs);
@@ -296,6 +325,11 @@ export class Client {
       (!Number.isSafeInteger(options.maxInstances) || options.maxInstances < 1)
     )
       throw new Error("invalid_max_instances");
+    if (
+      options.maxStarting !== undefined &&
+      (!Number.isSafeInteger(options.maxStarting) || options.maxStarting < 1)
+    )
+      throw new Error("invalid_max_starting");
     const child = spawn(
       options.python ?? "python3",
       ["-m", "boringbrowser", "stdio"],
@@ -305,6 +339,8 @@ export class Client {
           ...process.env,
           BB_MAX_INSTANCES:
             options.maxInstances?.toString() ?? process.env.BB_MAX_INSTANCES,
+          BB_MAX_STARTING:
+            options.maxStarting?.toString() ?? process.env.BB_MAX_STARTING,
           BB_DATA: options.data ?? process.env.BB_DATA ?? "var",
         },
       },
@@ -417,16 +453,13 @@ export class Client {
       pending.add(controller);
       let ok: boolean | undefined;
       try {
-        const response =
-          opening || !timeout
-            ? await waitResponse(url + path, headers, body, signal)
-            : await fetch(url + path, {
-                method: "POST",
-                redirect: "error",
-                signal,
-                headers,
-                body,
-              });
+        const response = await postResponse(
+          url + path,
+          headers,
+          body,
+          signal,
+          opening || !timeout,
+        );
         ok = response.ok;
         result = (await response.json()) as Envelope;
       } catch {
@@ -477,14 +510,74 @@ export class Client {
     if (!result.success)
       throw new Error(
         typeof result.code === "string" &&
-          /^[A-Za-z0-9_]{1,80}$/.test(result.code)
+          result.code !== this.#remote?.apiKey.trim() &&
+          publicCodes.has(result.code)
           ? result.code
           : "request_failed",
       );
     return result.data as T;
   }
   async groups() {
-    return this.call<{ id: string; groupName: string }[]>("/v1/groups");
+    return this.call<GroupInfo[]>("/v1/groups");
+  }
+  async createGroup(name: string, { sortNum }: { sortNum?: number } = {}) {
+    return this.call<{ id: string }>("/group/add", {
+      groupName: name,
+      sortNum,
+    });
+  }
+  async editGroup(
+    id: string,
+    name: string,
+    { sortNum }: { sortNum?: number } = {},
+  ) {
+    return this.call<{ id: string }>("/group/edit", {
+      id,
+      groupName: name,
+      sortNum,
+    });
+  }
+  async deleteGroup(id: string) {
+    return this.call<{ id: string }>("/group/delete", { id });
+  }
+  async tags() {
+    return this.call<TagInfo[]>("/browserTag/list");
+  }
+  async createTag(name: string, color: string) {
+    return this.call<TagInfo>("/browserTag/create", {
+      tagName: name,
+      tagColor: color,
+    });
+  }
+  async editTag(
+    id: string,
+    { name, color }: { name?: string; color?: string },
+  ) {
+    return this.call<TagInfo>("/browserTag/update", {
+      id,
+      tagName: name,
+      tagColor: color,
+    });
+  }
+  async deleteTag(id: string) {
+    return this.call<Record<string, never>>("/browserTag/delete", { id });
+  }
+  /** Apply both changes in one request, preserving the other tags in order. */
+  async updateTags(
+    env: string,
+    {
+      add = [],
+      remove = [],
+    }: {
+      add?: readonly string[];
+      remove?: readonly string[];
+    } = {},
+  ) {
+    return this.call<Record<string, never>>("/browserTag/updateRelation", {
+      browserId: env,
+      addTagIds: add,
+      removeTagIds: remove,
+    });
   }
   async environments(
     filters: { groupId?: string; name?: string; ids?: string[] } = {},
@@ -538,9 +631,31 @@ export class Client {
     const path = flexible ? "/windowbounds/flexable" : "/windowbounds";
     return this.call<WindowLayout>(path, options);
   }
+  #prepareAttachment() {
+    if (this.closed) throw new Error("driver_disconnected");
+    loadChromium();
+  }
+  async #releaseOwned(owner: InstanceRef, path: "/v1/stop" | "/v1/finish") {
+    // A closed transport cannot stop a newly launched remote generation.
+    // Give rollback its own bounded request, independent of close() cancellation.
+    if (!this.#remote) {
+      if (!this.closed) await this.call(path, owner).catch(() => {});
+      return;
+    }
+    const { url, apiKey } = this.#remote;
+    const cleanup = Client.remote(url, apiKey, {
+      timeoutMs: Math.min(this.timeoutMs, 5000),
+    });
+    try {
+      await cleanup.call(path, owner).catch(() => {});
+    } finally {
+      await cleanup.close();
+    }
+  }
   async launch(id: string, options: Options = {}) {
     if (options.headed !== undefined && typeof options.headed !== "boolean")
       throw new Error("invalid_request");
+    this.#prepareAttachment();
     const { waitMs, ignoreUrls, ...rest } = options;
     const info = await this.call<Instance>("/v1/start", {
       ...rest,
@@ -549,12 +664,22 @@ export class Client {
       ...(ignoreUrls === undefined ? {} : { ignore_urls: ignoreUrls }),
     });
     checkInstance(info, id);
+    const owner = Object.freeze({ id, instanceId: info.instanceId });
+    this.#starting.add(owner);
     try {
-      return await Session.attach(this, info);
+      const session = await Session.attach(this, info);
+      if (this.closed) {
+        await session.disconnect().catch(() => {});
+        throw new Error("driver_disconnected");
+      }
+      if ("requireAttachment" in rest && rest.requireAttachment === true)
+        this.#taskOwners.set(session, owner);
+      this.#starting.delete(owner);
+      return session;
     } catch (err) {
-      await this.call("/v1/stop", { id, instanceId: info.instanceId }).catch(
-        () => {},
-      );
+      if (this.#starting.delete(owner))
+        await this.#releaseOwned(owner, "/v1/stop");
+      else if (this.#remote) await this.exited;
       throw err;
     }
   }
@@ -567,6 +692,14 @@ export class Client {
     if (typeof callback !== "function") throw new TypeError("invalid_callback");
     const start = { ...options, requireAttachment: true };
     const session = await this.launch(id, start);
+    const owner = this.#taskOwners.get(session);
+    this.#taskOwners.delete(session);
+    if (this.closed) {
+      // close() can run between launch resolving and this continuation.
+      await session.disconnect().catch(() => {});
+      if (owner) await this.#releaseOwned(owner, "/v1/stop");
+      throw new Error("driver_disconnected");
+    }
     let completed = false;
     try {
       const result = await callback(session);
@@ -574,6 +707,11 @@ export class Client {
       return result;
     } finally {
       try {
+        if (this.closed && this.#remote && owner) {
+          // The callback ran. Honor the selected lifecycle, including resident.
+          await this.#releaseOwned(owner, "/v1/finish");
+          throw new Error("driver_disconnected");
+        }
         await session.finish();
       } catch (error) {
         // A failed finish request can leave the CDP transport attached.
@@ -589,9 +727,15 @@ export class Client {
       (typeof instanceId !== "string" || !instanceId)
     )
       throw new Error("invalid_request");
+    this.#prepareAttachment();
     const info = await this.call<Instance>("/v1/connect", { id, instanceId });
     checkInstance(info, id, instanceId);
-    return Session.attach(this, info);
+    const session = await Session.attach(this, info);
+    if (this.closed) {
+      await session.disconnect().catch(() => {});
+      throw new Error("driver_disconnected");
+    }
+    return session;
   }
   #disconnect() {
     this.closed = true;
@@ -605,7 +749,17 @@ export class Client {
     if (this.closed) return this.exited;
     this.#disconnect();
     const child = this.#child;
-    if (!child) return;
+    if (!child) {
+      // Only unclaimed launches belong to us. Manual connections and sessions
+      // already delivered to callers remain under their original ownership.
+      const pending = [...this.#starting];
+      this.#starting.clear();
+      if (pending.length)
+        this.exited = Promise.all(
+          pending.map((owner) => this.#releaseOwned(owner, "/v1/stop")),
+        ).then(() => {});
+      return this.exited;
+    }
     // A blocked child cannot read stdin EOF. Give the driver time to clean up first.
     const terminate = setTimeout(() => child.kill("SIGTERM"), 5000);
     const kill = setTimeout(() => child.kill("SIGKILL"), 7000);
@@ -639,6 +793,7 @@ export class Session {
     this.#browsing = info.browsing && { ...info.browsing };
   }
   static async attach(client: Client, info: Instance) {
+    if (disconnected(client)) throw new Error("driver_disconnected");
     // BitBrowser-compatible replies repeat the single-use ticket in both
     // HTTP discovery URLs. Keep the original response owned by the caller.
     const snapshot: Instance & {
@@ -653,19 +808,24 @@ export class Session {
     let browser: Browser;
     try {
       // A default CDP attachment would replace the driver's media settings.
-      browser = await chromium.connectOverCDP(info.ws, {
+      browser = await loadChromium().connectOverCDP(info.ws, {
         timeout: 30000,
         noDefaults: true,
       });
     } catch {
       // Playwright errors can contain the full URL, including the ticket.
-      throw new Error("cdp_connect_failed");
+      throw new Error(
+        disconnected(client) ? "driver_disconnected" : "cdp_connect_failed",
+      );
     }
-    if (!browser.contexts().length) {
+    try {
+      if (disconnected(client)) throw new Error("driver_disconnected");
+      if (!browser.contexts().length) throw new Error("missing_context");
+      return new Session(client, snapshot, browser);
+    } catch (error) {
       await browser.close().catch(() => {});
-      throw new Error("missing_context");
+      throw error;
     }
-    return new Session(client, snapshot, browser);
   }
   get page() {
     return this.context.pages()[0];

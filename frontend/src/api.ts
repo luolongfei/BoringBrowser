@@ -5,6 +5,7 @@ export type Policy = "auto" | "fixed" | "random";
 export interface Group {
   id: string;
   groupName: string;
+  sortNum?: number;
 }
 export interface WebPreferences {
   locale: string;
@@ -90,6 +91,7 @@ export const policies: Record<Policy, string> = {
   random: "每次启动随机",
 };
 export const messages: Record<string, string> = {
+  startup_limit: "同时启动的实例已达上限，请稍后再试。",
   instance_limit: "实例数已达上限，请先停止其他实例。",
   environment_busy: "环境已占用，请先停止实例。",
   cache_usage_busy: "缓存正在统计，请稍后再试。",
@@ -104,6 +106,13 @@ export const messages: Record<string, string> = {
   invalid_startup: "请检查启动与清理设置。",
   invalid_browsing: "此浏览器未能应用浏览设置。",
   native_image_limit_unavailable: "当前内核无法启用原生图片限制。",
+  tag_name_taken: "标签名称已存在。",
+  tag_in_use: "标签已被使用，无法删除。",
+  tag_limit: "最多创建 20 个标签。",
+  invalid_tag_name: "请输入 1 至 50 个字符。",
+  invalid_tag_color: "请输入 #RRGGBB 格式的颜色。",
+  group_name_taken: "分组名称已存在。",
+  invalid_sort_number: "排序值应为整数。",
   invalid_tags: "标签已失效或超过了 3 个。",
   invalid_platform: "平台名称格式无效。",
   invalid_wait: "等待时间应为 0 至 3600 秒。",
@@ -174,7 +183,7 @@ export async function api<T = unknown>(
   const body = await response.json().catch(() => null);
   if (signal?.aborted) throw cancelled();
   if (!response.ok || body?.success !== true) {
-    if (response.status === 409 && body?.code === "profile_changed")
+    if (body?.code === "profile_changed")
       window.dispatchEvent(new Event("profile-changed"));
     throw new ApiError(
       typeof body?.code === "string" ? body.code : "request_failed",

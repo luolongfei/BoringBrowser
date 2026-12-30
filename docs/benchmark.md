@@ -1,6 +1,6 @@
 # Linux 浏览器基准
 
-[English](benchmark.en.md) · **简体中文** · [运行记录](https://github.com/luolongfei/BoringBrowser/actions/runs/52729993468) · [源码](https://github.com/luolongfei/BoringBrowser/tree/977d0c6)
+[English](benchmark.en.md) · **简体中文** · [有界面与无头](windows.md) · [运行记录](https://github.com/luolongfei/BoringBrowser/actions/runs/52729993468) · [源码](https://github.com/luolongfei/BoringBrowser/tree/977d0c6)
 
 Linux x64，4 个逻辑 CPU，Playwright 1.66.1。每实例独立进程、固定视口。离线页面每 100 毫秒更新 200 行，采样 5 秒。容器跑 3 轮取中位数，宿主机跑 1 轮。
 

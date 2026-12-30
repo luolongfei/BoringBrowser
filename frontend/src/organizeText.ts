@@ -1,5 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-only
 export const organizeText: Record<string, string[]> = {
+  "驱动数据卷可用 {free} / {total}": [
+    "Driver volume · {free} free of {total}",
+    "驅動程式資料磁碟區可用 {free} / {total}",
+    "驅動程式資料卷可用 {free} / {total}",
+    "ドライバーのデータ領域の空き容量 {free} / {total}",
+    "드라이버 데이터 볼륨 여유 공간 {free} / {total}",
+  ],
+  "可用空间不足 10%。": [
+    "Less than 10% free.",
+    "可用空間不足 10%。",
+    "可用空間不足 10%。",
+    "空き容量が 10% 未満です。",
+    "여유 공간이 10% 미만입니다.",
+  ],
   保留原分组: [
     "Keep current groups",
     "保留原群組",

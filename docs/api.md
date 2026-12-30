@@ -26,6 +26,19 @@ asyncio.run(main())
 
 Linux 下，`await task.resources()` 或 `await api.resources(instance)` 测量约 0.5 秒，返回进程数 `processes`、总内存 `pssMiB`、单核百分比 `cpuPercent` 和采样时长 `sampleMs`。缺测返回 `null`。其他系统返回 `resources_unavailable`。
 
+## 分组与标签
+
+仅调用 HTTP 管理接口时，客户端不加载 Playwright。分组写入和标签管理需要全范围密钥。
+
+```python
+group = await api.create_group("Review", sort_num=-1)
+tag = await api.create_tag("Ready", "#3366EF")
+await api.edit(env_id, groupId=group["id"])
+await api.update_tags(env_id, add=[tag["id"]])
+```
+
+通过 `groups()` 和 `tags()` 查询，`edit_group()` 和 `edit_tag()` 修改。删除前先移走环境或解除标签引用，再调用 `delete_group()` 或 `delete_tag()`。
+
 ## HTTP
 
 发送 JSON POST，带 `Content-Type: application/json` 和 `X-Api-Key`，无参数时传 `{}`。检查 HTTP 状态和 `success`，成功取 `data`，失败读 `code` 和 `msg`。
@@ -49,11 +62,13 @@ Linux 下，`await task.resources()` 或 `await api.resources(instance)` 测量�
 | `/v1/cookies/get`、`/v1/cookies/set`、`/v1/cookies/clear` | 读取、设置、清空 Cookie。传 `context` 选择上下文，设置时附 `cookies` 数组 |
 | `/v1/preview` | 随机选择一次视口，不写入环境 |
 
+`/v1/instances/resources` 返回 `processes`、`pssMiB`、`cpuPercent` 和 `sampleMs`。单核满载为 100%。缺测返回 `null`，实例变更后需重新获取 ID。后台的批量测量与卷空间查询仅限管理员会话。
+
 Cookie 接口仅接受 `/v1/instances` 列出的 `context`。CDP 创建的上下文直接调用 SDK 的 `context.cookies()`。
 
 操作运行中的任务时同时传 `id` 和 `instanceId`，防止误操作新实例。`data.ws` 仅可用一次，60 秒内连接。重连前先断开已有连接。禁止记录连接地址和凭据。
 
-`/v1/start` 默认允许独立运行。Python 和 Node.js 的 `client.task` 自动传 `requireAttachment: true`。启动后 60 秒内没有成功连接 CDP，也没有确认人工接管时，驱动回收该实例。已接管的任务按[接管规则](#人工接管)处理。关闭远程客户端会取消本客户端的等待，已提交的操作不会自动重试。
+`/v1/start` 默认允许独立运行。Python 和 Node.js 的 `client.task` 自动传 `requireAttachment: true`。启动后 60 秒内没有成功连接 CDP，也没有确认人工接管时，驱动回收该实例。已接管的任务按[接管规则](#人工接管)处理。关闭远程客户端会取消本客户端的等待，已提交的操作不会自动重试。SDK 只返回已知错误码，其他错误码统一显示 `request_failed`。
 
 ## 配置
 
@@ -61,7 +76,7 @@ Cookie 接口仅接受 `/v1/instances` 列出的 `context`。CDP 创建的上下
 - `policy` 取 `fixed`、`random`、`auto`。自动策略仅在临时实例启动时重新抽取测试视口。`size` 为 `[宽, 高]`，每边 320–4096 像素。
 - `proxy` 接受 `server`（带端口的 HTTP、HTTPS 或 SOCKS5 地址），可附 `username` 和 `password`。启动参数仅本次生效。上下文默认继承本次代理。用 `task.new_context(proxy=...)` 单独指定，认证失败不会回退到原代理。管理 API 不返回保存的凭据。CDP 允许完整控制浏览器，只授予可信程序。
 - 新建或编辑时直接传 `locale`、`timezoneId`、`colorScheme`、`reducedMotion`。启动和新上下文用 `preferences` 覆盖选定字段。
-- `wait_ms` 默认继承 `startup.waitMs`，未设置时为 0。取值 0 至 3600000 毫秒。显式 0 立即返回占用状态。
+- `wait_ms` 取 0 至 3600000 毫秒，继承 `startup.waitMs`，默认 0。环境占用和[两项容量限制](deployment.md)共用这段时间。设为 0 时，环境占用返回 409，实例总数或同时启动数已满分别返回 429 `instance_limit` 或 `startup_limit`。等待超时返回 408 `wait_timeout`。
 - `platform` 为平台名称，`tags` 为标签 ID 数组。平台账号仅管理员可用。
 - `startup` 支持 `waitMs`、`showHome`、`requireNetwork`、`restoreTabs`、`clearCookies`、`clearHistory`、`cache`（`keep`、`resources`、`all`）。恢复标签与清除历史互斥。
 - `requireNetwork` 使用本次连接检测 [BB_PROXY_CHECK_URL](deployment.md)。配置无效返回 `proxy_check_unavailable`。检测未通过返回 `network_check_failed`。启动页返回 407 时报告 `proxy_check_failed`。两种情况均保留待导入 Cookie。
