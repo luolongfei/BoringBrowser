@@ -42,4 +42,4 @@
 | 预测加载 | [候选 C++ 补丁](../core/experiments/README.md)默认禁用 | 编译与回退通过，关闭后候选链接导航变慢 |
 | 翻译、阅读列表、云服务、闲置页回收 | 未从内核移除，完整 Chromium 可禁用翻译提示或启用内存节省 | 测得收益且不损害扩展、表单和接管状态后再裁剪 |
 
-未单独注明的运行记录来自 Playwright 分发版。[0.3.11 常规验收](https://github.com/luolongfei/BoringBrowser/actions/runs/52861535202)通过 Python 测试 1,398 项、前端 205 项、虚拟显示器桌面测试 44 项。[自编 Chromium 159 复验](https://github.com/luolongfei/BoringBrowser/actions/runs/52862490900)通过 175 项功能测试、3 项驱动测试和 3 个图片场景。各组覆盖有重叠，本轮未压测。
+未单独注明的运行记录来自 Playwright 分发版。[0.3.12 常规验收](https://github.com/luolongfei/BoringBrowser/actions/runs/52864462346)通过 Python 测试 1,414 项、前端 211 项、虚拟显示器桌面测试 44 项。[自编 Chromium 159 复验](https://github.com/luolongfei/BoringBrowser/actions/runs/52865372078)通过 175 项功能测试、3 项驱动测试和 3 个图片场景。各组覆盖有重叠，本轮未压测。
