@@ -1,3 +1,5 @@
+import { t } from "./i18n";
+
 export type Mode = "persistent" | "temporary" | "resident";
 export type Policy = "auto" | "fixed" | "random";
 export interface Group {
@@ -25,12 +27,18 @@ export interface Env extends Partial<WebPreferences> {
   proxy: null | { server: string; authenticated: boolean };
   instance: null | {
     instanceId: string;
+    mode: Mode;
+    policy: Exclude<Policy, "auto">;
+    preferences: WebPreferences;
     state: string;
     size: number[];
     contexts: string[];
     pid: number;
     proxyServer: string | null;
   };
+}
+export function proxyServer(e: Env) {
+  return (e.instance ? e.instance.proxyServer : e.proxy?.server) || "";
 }
 export const modes: Record<Mode, string> = {
   persistent: "持久化按需启动",
@@ -52,7 +60,13 @@ export const messages: Record<string, string> = {
   invalid_url: "启动网址需以 http:// 或 https:// 开头，且不能包含登录凭据。",
   invalid_request: "请检查输入内容。",
   group_forbidden: "分组不可用，请刷新列表后重试。",
+  group_missing: "分组不可用，请刷新列表后重试。",
   instance_mismatch: "实例已变更，请刷新列表后重试。",
+  instance_changed: "实例已变更，请刷新列表后重试。",
+  instance_busy: "实例忙，请稍后重试。",
+  control_busy: "实例正在接管中。",
+  context_not_found: "找不到该上下文，请刷新列表后重试。",
+  proxy_conflict: "请先停止实例再更换代理。",
   not_found: "找不到该环境，请刷新列表后重试。",
   invalid_cookies: "请检查 Cookie 数组中的域名和路径。",
   not_running: "实例已停止。",
@@ -69,7 +83,7 @@ export const messages: Record<string, string> = {
 };
 export class ApiError extends Error {
   constructor(readonly code: string) {
-    super(messages[code] ?? code ?? "请求失败");
+    super(t(Object.hasOwn(messages, code) ? messages[code] : "请求失败"));
   }
 }
 export async function api<T = unknown>(
@@ -77,26 +91,31 @@ export async function api<T = unknown>(
   data: unknown = {},
   signal?: AbortSignal,
 ): Promise<T> {
+  const cancelled = () => new DOMException(t("请求已取消"), "AbortError");
   const response = await fetch("/api/" + path, {
     method: "POST",
     headers: { "X-BB-Request": "1", "Content-Type": "application/json" },
     signal,
     body: JSON.stringify(data),
-  }).catch((err: unknown) => {
-    if (signal?.aborted) throw err;
-    throw new Error("无法连接服务，请检查网络。");
+  }).catch(() => {
+    if (signal?.aborted) throw cancelled();
+    throw new Error(t("无法连接服务，请检查网络。"));
   });
-  if (signal?.aborted)
-    throw new DOMException("Request cancelled", "AbortError");
+  if (signal?.aborted) throw cancelled();
   if (response.status === 401) {
     window.dispatchEvent(new Event("signed-out"));
-    throw new Error("请检查管理员密码或重新登录。");
+    throw new Error(t("请检查管理员密码或重新登录。"));
   }
   if (response.status === 429 && path === "login")
-    throw new Error("尝试次数过多，请稍后再试。");
+    throw new Error(t("尝试次数过多，请稍后再试。"));
   if (!response.headers.get("content-type")?.includes("application/json"))
-    throw new Error("服务暂不可用。");
-  const body = await response.json();
-  if (!body.success) throw new ApiError(body.code);
+    throw new Error(t("服务暂不可用。"));
+  const body = await response.json().catch(() => null);
+  if (signal?.aborted) throw cancelled();
+  if (!response.ok || body?.success !== true) {
+    throw new ApiError(
+      typeof body?.code === "string" ? body.code : "request_failed",
+    );
+  }
   return body.data;
 }

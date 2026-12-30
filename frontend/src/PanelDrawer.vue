@@ -1,0 +1,298 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<!-- ColabOne ModelDrawer, adapted to profile tasks. See public/assets/NOTICE.txt. -->
+<script setup lang="ts">
+import {
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  useId,
+  watchEffect,
+} from "vue";
+import { Drawer as ADrawer } from "ant-design-vue";
+import {
+  PhBrowsers,
+  PhCookie,
+  PhMonitor,
+  PhSlidersHorizontal,
+  PhX,
+} from "@phosphor-icons/vue";
+import { t } from "./i18n";
+import { attachDrawerSwipe } from "./drawerSwipe";
+import { registerOverlayBack } from "./overlayHistory";
+
+const icons = {
+  edit: PhSlidersHorizontal,
+  details: PhBrowsers,
+  cookies: PhCookie,
+  view: PhMonitor,
+};
+const props = defineProps<{
+  title: string;
+  kind: keyof typeof icons;
+  busy?: boolean;
+}>();
+const emit = defineEmits<{ dismiss: [] }>();
+const label = useId();
+const open = ref(true);
+const titleEl = ref<HTMLElement>();
+const root = () => titleEl.value?.closest<HTMLElement>(".ant-drawer");
+// Ant Design Vue 4's portal drops ARIA attributes passed to ADrawer.
+watchEffect(
+  () => {
+    const content = titleEl.value?.closest(".ant-drawer-content");
+    if (!content) return;
+    content.setAttribute("role", "dialog");
+    content.setAttribute("aria-modal", "true");
+    content.setAttribute("aria-labelledby", label);
+    content.setAttribute("aria-busy", String(!!props.busy));
+  },
+  { flush: "post" },
+);
+let stopSwipe: (() => void) | undefined;
+let stopBack: (() => void) | undefined;
+let timer = 0;
+let done = false;
+
+function finish() {
+  if (done) return;
+  done = true;
+  emit("dismiss");
+}
+function dismiss() {
+  if (props.busy || !open.value) return false;
+  open.value = false;
+  // Also handle a close requested before the enter transition has mounted.
+  timer = window.setTimeout(finish, 450);
+  return true;
+}
+function focusInside() {
+  const panel = root();
+  if (
+    !panel ||
+    !open.value ||
+    (panel.contains(document.activeElement) && document.activeElement !== panel)
+  )
+    return;
+  const target =
+    panel.querySelector<HTMLElement>("[autofocus], [data-initial-focus]") ??
+    panel.querySelector<HTMLElement>(".ant-drawer-close");
+  target?.focus({ preventScroll: true });
+}
+function onTransition(visible: boolean) {
+  if (visible) focusInside();
+  else if (!open.value) finish();
+}
+function keydown(event: KeyboardEvent) {
+  if (event.isComposing || event.defaultPrevented) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    dismiss();
+    return;
+  }
+  if (event.key !== "Tab") return;
+  const panel = root();
+  if (!panel) return;
+  const choices = Array.from(
+    panel.querySelectorAll<HTMLElement>(
+      "button, input, textarea, select, a[href], [tabindex]",
+    ),
+  ).filter(
+    (el) =>
+      el.tabIndex >= 0 &&
+      !el.matches(":disabled") &&
+      el.getClientRects().length,
+  );
+  if (!choices.length) {
+    event.preventDefault();
+    panel.focus();
+    return;
+  }
+  const current = choices.indexOf(document.activeElement as HTMLElement);
+  if (
+    current < 0 ||
+    (event.shiftKey ? current === 0 : current === choices.length - 1)
+  ) {
+    event.preventDefault();
+    choices[event.shiftKey ? choices.length - 1 : 0].focus();
+  }
+}
+onMounted(() => {
+  window.addEventListener("keydown", keydown, true);
+  stopBack = registerOverlayBack(dismiss);
+  stopSwipe = attachDrawerSwipe({
+    getDrawerElement: () =>
+      root()?.querySelector<HTMLElement>(".ant-drawer-content-wrapper") ?? null,
+    getMaskElement: () =>
+      root()?.querySelector<HTMLElement>(".ant-drawer-mask") ?? null,
+    isOpen: () => open.value && !props.busy,
+    onClose: () => {
+      if (!props.busy) finish();
+    },
+  });
+  nextTick(focusInside);
+});
+onBeforeUnmount(() => {
+  clearTimeout(timer);
+  window.removeEventListener("keydown", keydown, true);
+  stopBack?.();
+  stopSwipe?.();
+});
+</script>
+<template>
+  <ADrawer
+    :open="open"
+    placement="right"
+    :width="
+      kind === 'view' ? 'min(1140px, 100vw - 48px)' : 'min(720px, 100vw - 48px)'
+    "
+    :mask="true"
+    :mask-closable="!busy"
+    :keyboard="false"
+    :closable="false"
+    :autofocus="false"
+    :destroy-on-close="true"
+    :z-index="1010"
+    :root-class-name="'bb-drawer bb-drawer-' + kind"
+    @close="dismiss"
+    @after-open-change="onTransition"
+  >
+    <template #title>
+      <div
+        class="bb-drawer-title"
+        ref="titleEl"
+        @vue:mounted="nextTick(focusInside)"
+      >
+        <button
+          class="ant-drawer-close"
+          type="button"
+          :disabled="busy"
+          :aria-label="t('关闭')"
+          :title="t('关闭')"
+          @click="dismiss"
+        >
+          <PhX :size="17" aria-hidden="true" />
+        </button>
+        <component
+          :is="icons[kind]"
+          :size="18"
+          weight="duotone"
+          aria-hidden="true"
+        />
+        <h2 :id="label" :title="title">{{ title }}</h2>
+      </div>
+    </template>
+    <slot />
+    <template v-if="$slots.footer" #footer>
+      <slot name="footer" :dismiss="dismiss" />
+    </template>
+  </ADrawer>
+</template>
+
+<style>
+.bb-drawer .ant-drawer-mask {
+  background: var(--co-overlay) !important;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+.bb-drawer .ant-drawer-content-wrapper {
+  max-width: 100vw;
+}
+.bb-drawer .ant-drawer-content {
+  background: var(--co-elevated);
+  color: var(--co-text);
+  border-inline-start: 1px solid var(--co-border-secondary);
+}
+.bb-drawer .ant-drawer-wrapper-body,
+.bb-drawer .ant-drawer-body,
+.bb-drawer .ant-drawer-header-title,
+.bb-drawer .ant-drawer-title {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+}
+.bb-drawer .ant-drawer-header {
+  padding: 16px 22px;
+  background: transparent;
+  border-block-end-color: var(--co-border-secondary);
+}
+.bb-drawer-title {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+.bb-drawer-title > svg {
+  color: var(--co-accent);
+}
+.bb-drawer-title h2 {
+  color: var(--co-text);
+  font-size: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bb-drawer-title .ant-drawer-close {
+  flex: none;
+  min-width: 28px;
+  min-height: 28px;
+  margin: 0 1px 0 0;
+  justify-content: center;
+  align-items: center;
+  border-radius: var(--co-radius-sm);
+}
+.bb-drawer-title .ant-drawer-close:hover {
+  background: var(--co-hover);
+}
+.bb-drawer-title .ant-drawer-close:focus-visible {
+  outline-offset: -2px;
+}
+.bb-drawer .ant-drawer-body {
+  padding: 12px 20px 24px;
+  overscroll-behavior: contain;
+}
+.bb-drawer .ant-drawer-footer {
+  padding: 12px 20px;
+  background: var(--co-elevated);
+  border-top: 1px solid var(--co-border-secondary);
+}
+.bb-drawer .actions {
+  margin: 0;
+}
+.bb-drawer p {
+  overflow-wrap: anywhere;
+}
+.bb-drawer .alert {
+  margin-bottom: 14px;
+}
+@media (max-width: 768px) {
+  .bb-drawer .ant-drawer-header {
+    padding: 12px 14px;
+  }
+  .bb-drawer .ant-drawer-body {
+    padding: 12px 14px calc(20px + env(safe-area-inset-bottom, 0px));
+  }
+  .bb-drawer .ant-drawer-wrapper-body:has(.ant-drawer-footer) .ant-drawer-body {
+    padding-bottom: 16px;
+  }
+  .bb-drawer .ant-drawer-footer {
+    padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px));
+  }
+  .bb-drawer .ant-drawer-close {
+    min-width: 32px;
+    min-height: 32px;
+  }
+}
+@media (max-width: 560px) {
+  .bb-drawer.ant-drawer-right .ant-drawer-content-wrapper {
+    width: 100vw !important;
+  }
+  .bb-drawer .ant-drawer-header {
+    padding-top: calc(12px + env(safe-area-inset-top, 0px));
+  }
+  .bb-drawer .ant-drawer-content {
+    border: 0;
+  }
+}
+</style>

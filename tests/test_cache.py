@@ -166,26 +166,53 @@ async def test_next_session_protected_during_cancelled_cleanup(tmp_path, monkeyp
 async def test_clear_cache_preserves_saved_browser_data(tmp_path):
     from aiohttp import web
 
-    async def html(request):
-        return web.Response(text="<h1>Local</h1>", content_type="text/html")
+    async def login(request):
+        response = web.Response(text="Login", content_type="text/html")
+        response.set_cookie("session", "fixture", httponly=True, max_age=600)
+        return response
+
+    async def account(request):
+        if request.cookies.get("session") != "fixture":
+            raise web.HTTPUnauthorized()
+        return web.Response(
+            text="Account",
+            content_type="text/html",
+            headers={"Cache-Control": "no-store"},
+        )
 
     site = web.Application()
-    site.router.add_get("/", html)
+    site.router.add_get("/login", login)
+    site.router.add_get("/", account)
     async with TestServer(site) as server, Driver(tmp_path) as driver:
         ident = driver.configure(mode="persistent")
-        url = str(server.make_url("/"))
+
+        async def check_saved(page, stage):
+            response = await page.goto(str(server.make_url("/")))
+            assert response.status == 200, stage
+            item = await page.evaluate("localStorage.getItem('item')")
+            assert item == "retained", stage
+            assert await page.evaluate("document.cookie") == "example=retained", stage
+
         async with await driver.launch(ident) as first:
-            await first.page.goto(url)
-            await first.page.evaluate("""() => {
+            # Closing the origin's last tab lets Chromium commit pending storage
+            # while the initial blank tab keeps the browser alive.
+            page = await first.context.new_page()
+            await page.goto(str(server.make_url("/login")))
+            await page.evaluate("""() => {
                 localStorage.setItem("item", "retained")
                 document.cookie = "example=retained; Max-Age=600; Path=/"
             }""")
+            await check_saved(page, "initial write")
+            await page.close()
             with pytest.raises(Error, match="environment_busy"):
                 await driver.clear_cache(ident)
-        make(tmp_path / "profiles" / ident, "Default/Code Cache")
+
+        async with await driver.launch(ident) as baseline:
+            await check_saved(baseline.page, "reopened before clearing cache")
+
+        cache = make(tmp_path / "profiles" / ident, "Default/Code Cache")
         result = await driver.clear_cache(ident)
         assert result["directories"] >= 1
+        assert not cache.exists()
         async with await driver.launch(ident) as reopened:
-            await reopened.page.goto(url)
-            assert await reopened.page.evaluate("localStorage.item") == "retained"
-            assert await reopened.page.evaluate("document.cookie") == "example=retained"
+            await check_saved(reopened.page, "reopened after clearing cache")

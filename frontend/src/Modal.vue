@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
+import { t } from "./i18n";
 import { PhX } from "@phosphor-icons/vue";
 const props = defineProps<{
   title?: string;
   busy?: boolean;
-  drawer?: boolean;
 }>();
 const emit = defineEmits<{ dismiss: [] }>();
 const panel = ref<HTMLDialogElement>();
@@ -28,21 +28,20 @@ onBeforeUnmount(() => panel.value?.close());
 <template>
   <dialog
     ref="panel"
-    :class="drawer ? 'drawer' : 'dialog'"
-    :aria-label="drawer ? '导航' : undefined"
-    :aria-labelledby="drawer ? undefined : 'dialog-title'"
+    class="dialog"
+    aria-labelledby="dialog-title"
     :aria-busy="busy"
     @cancel.prevent="dismiss"
     @pointerdown="outside = backdrop($event)"
     @click="outside && backdrop($event) && dismiss()"
   >
-    <div v-if="!drawer" class="bar dialog-heading">
+    <div class="bar dialog-heading">
       <h2 id="dialog-title">{{ title }}</h2>
       <button
         class="icon-button"
         type="button"
-        aria-label="关闭"
-        title="关闭"
+        :aria-label="t('关闭')"
+        :title="t('关闭')"
         :disabled="busy"
         @click="dismiss"
       >

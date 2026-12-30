@@ -21,11 +21,20 @@ docker compose up -d --build --wait
 docker compose ps
 ```
 
-Sign in with `BB_ADMIN_PASSWORD`. Sessions expire after eight hours or on the next login. Press `/` to search and `Esc` to clear the search or close a dialog.
-
 ```sh
 docker compose --profile admin up -d --build --wait admin
 ```
+
+Sign in with `BB_ADMIN_PASSWORD`. Sessions expire after eight hours or on the next login. The console follows the browser language and supports six locales. Right-click or hold the theme button to follow the system.
+
+Select a profile name to compare saved and live settings. Editing, cookies and live view open on the right. Swipe right to close on mobile.
+
+| Shortcut | Action |
+| --- | --- |
+| `Alt + 1 / 2 / 3` | All profiles, running profiles, groups |
+| `/`, `Esc` | Search, clear the search or close a dialog or drawer |
+| `Ctrl / ⌘ + Shift + M` | Hide profile names, group names and proxies |
+| `Ctrl / ⌘ + J` | Show the last 100 actions. Reload or sign out to clear the log |
 
 Keep `.env` private (`0600`). [Shell variables override the file](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/). For [mounted secrets](https://docs.docker.com/compose/how-tos/use-secrets/), set `BB_KEYS_FILE` on the driver and `BB_ADMIN_PASSWORD_FILE` on the console, then remove the plaintext variables.
 

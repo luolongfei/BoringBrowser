@@ -1,6 +1,7 @@
 """Standalone HTTP gateway. No browser runtime, vault or browser binary in the image."""
 
 import os
+import re
 import secrets
 import ssl
 import sys
@@ -136,6 +137,20 @@ def frontend(sock, static=None, password=None):
                 },
             )
 
+        async def cache_policy(request, response):
+            if request.path.startswith("/api/"):
+                response.headers["Cache-Control"] = "no-store"
+            elif response.status == 200 and re.fullmatch(
+                r"/assets/[\w.-]+-[A-Za-z0-9_-]{8}\.(?:woff2|js|css|svg)",
+                request.path,
+            ):
+                response.headers["Cache-Control"] = (
+                    "public, max-age=31536000, immutable"
+                )
+                if request.path.endswith((".js", ".css")):
+                    response.headers["Vary"] = "Accept-Encoding"
+
+        app.on_response_prepare.append(cache_policy)
         app.router.add_get("/", index)
         app.router.add_static("/assets/", Path(static) / "assets")
     else:

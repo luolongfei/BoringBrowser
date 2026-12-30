@@ -65,6 +65,8 @@ def exercise(page, api, password):
         "reducedMotion": "reduce",
     }
 
+    nav = page.get_by_role("navigation", name="主导航")
+    page.emulate_media(color_scheme="light", reduced_motion="reduce")
     with stage("login"):
         page.goto(ADMIN, wait_until="networkidle")
         password_input.fill(password)
@@ -74,25 +76,41 @@ def exercise(page, api, password):
         require(not post(api, "environments", name=name))
 
     with stage("navigation and appearance"):
-        page.get_by_title("收起导航").click()
-        page.get_by_title("深色", exact=True).click()
+        page.get_by_role("button", name="切换深色").click()
         expect(root).to_have_attribute("data-theme", "dark")
         page.reload(wait_until="networkidle")
         expect(root).to_have_attribute("data-theme", "dark")
-        page.get_by_title("展开导航").click()
-        page.get_by_title("跟随系统", exact=True).click()
-        page.emulate_media(color_scheme="light", reduced_motion="reduce")
+        page.get_by_role("button", name="切换浅色").press("Shift+Enter")
         expect(root).to_have_attribute("data-theme", "light")
         page.emulate_media(color_scheme="dark")
         expect(root).to_have_attribute("data-theme", "dark")
-        page.get_by_title("浅色", exact=True).click()
+        page.emulate_media(color_scheme="light")
+        expect(root).to_have_attribute("data-theme", "light")
+
+    with stage("language selection and persistence"):
+        trigger = page.get_by_test_id("topbar-locale-trigger")
+        trigger.click()
+        page.locator('[data-locale="en-US"]').click()
+        expect(root).to_have_attribute("lang", "en-US")
+        expect(page.get_by_role("heading", name="All profiles")).to_be_visible()
+        page.reload(wait_until="networkidle")
+        expect(root).to_have_attribute("lang", "en-US")
+        trigger.press("ArrowDown")
+        expect(page.locator('[data-locale="en-US"]')).to_be_focused()
+        page.keyboard.press("Home")
+        page.keyboard.press("Enter")
+        expect(root).to_have_attribute("lang", "zh-CN")
+        expect(trigger).to_be_focused()
 
     with stage("group confirmation and focus"):
-        page.get_by_title("新建分组", exact=True).click()
+        page.keyboard.press("Alt+3")
+        expect(nav.get_by_role("button", name="分组管理")).to_have_attribute(
+            "aria-current", "page"
+        )
+        page.get_by_role("button", name="新建分组").click()
         expect(dialog.get_by_label("分组名称")).to_be_focused()
         dialog.get_by_label("分组名称").fill(name)
         dialog.get_by_role("button", name="保存", exact=True).click()
-        page.get_by_title("分组管理").click()
         row.get_by_title("删除空分组").click()
         expect(dialog).to_contain_text(name)
         page.keyboard.press("Escape")
@@ -100,7 +118,7 @@ def exercise(page, api, password):
         row.get_by_title("删除空分组").click()
         dialog.get_by_role("button", name="确认删除").click()
         row.wait_for(state="detached")
-        page.get_by_title("全部环境", exact=True).click()
+        page.keyboard.press("Alt+1")
 
     with stage("desktop profile creation"):
         page.get_by_role("button", name="新建环境").click()
@@ -129,6 +147,34 @@ def exercise(page, api, password):
         require(prefs.items() <= profile.items())
         ident = profile["id"]
 
+    with stage("privacy and activity log"):
+        group_search = page.locator(".bb-group-filter input")
+        group_search.fill(name)
+        page.keyboard.press("Control+Shift+M")
+        expect(group_search).to_have_value("")
+        profiles = page.locator(".profiles")
+        expect(profiles).not_to_contain_text(name)
+        require(name not in profiles.inner_html())
+        page.keyboard.press("Control+j")
+        logs = page.get_by_role("dialog", name="操作日志")
+        expect(logs).to_be_visible()
+        require(name not in logs.inner_text() and ident not in logs.inner_text())
+        handle = logs.get_by_role("separator")
+        handle.press("ArrowLeft")
+        expect(handle).to_have_attribute("aria-valuenow", "440")
+        page.keyboard.press("Escape")
+        logs.wait_for(state="hidden")
+        page.keyboard.press("Control+j")
+        expect(handle).to_have_attribute("aria-valuenow", "440")
+        handle.dblclick()
+        expect(handle).to_have_attribute("aria-valuenow", "420")
+        page.keyboard.press("Escape")
+        page.reload(wait_until="networkidle")
+        profiles.wait_for()
+        expect(profiles).not_to_contain_text(name)
+        page.keyboard.press("Control+Shift+M")
+        row.wait_for()
+
     with stage("filtering and keyboard"):
         page.keyboard.press("/")
         search = page.get_by_label("搜索环境")
@@ -141,7 +187,14 @@ def exercise(page, api, password):
         row.wait_for()
         page.get_by_label("清空关键词").click()
         row.get_by_title("编辑环境").click()
-        dialog.wait_for()
+        expect(dialog).to_have_accessible_name("编辑环境")
+        expect(dialog).to_have_attribute("aria-modal", "true")
+        expect(dialog.get_by_label("环境名称")).to_be_focused()
+        close_button = dialog.get_by_title("关闭", exact=True)
+        close_button.press("Shift+Tab")
+        expect(dialog.get_by_role("button", name="保存环境")).to_be_focused()
+        page.keyboard.press("Tab")
+        expect(close_button).to_be_focused()
         page.mouse.click(4, 4)
         expect(row.get_by_title("编辑环境")).to_be_focused()
 
@@ -155,17 +208,29 @@ def exercise(page, api, password):
 
     with stage("mobile profile editing"):
         page.set_viewport_size({"width": 390, "height": 844})
-        menu = page.get_by_role("button", name="打开导航")
-        menu.click()
-        dialog.get_by_title("深色", exact=True).click()
+        page.get_by_role("button", name="切换深色").click()
         expect(root).to_have_attribute("data-theme", "dark")
-        dialog.get_by_title("全部环境", exact=True).click()
-        dialog.wait_for(state="hidden")
+        nav.get_by_role("button", name="运行中").click()
+        expect(page.get_by_role("heading", name="运行中")).to_be_visible()
+        nav.get_by_role("button", name="全部环境").click()
+        row.wait_for()
         fit(root)
+        row.locator(".profile-link").click()
+        expect(dialog).to_have_accessible_name("环境详情")
+        expect(dialog).to_contain_text(ident)
+        expect(dialog).to_contain_text("已保存的配置")
+        expect(dialog).not_to_contain_text("本次启动")
+        # An ordinary Back should dismiss the drawer, keeping the same page.
+        page.evaluate("history.back()")
+        dialog.wait_for(state="hidden")
+        expect(row.locator(".profile-link")).to_be_focused()
         row.get_by_title("编辑环境").click()
+        expect(dialog).to_have_accessible_name("编辑环境")
+        require(dialog.evaluate("el => Math.abs(el.clientWidth - innerWidth) <= 2"))
         for setting in ("基础设置", "代理设置", "窗口尺寸", "网页偏好"):
             dialog.get_by_role("button", name=setting).click()
             fit(dialog)
+            fit(dialog.locator(".tabs"))
         for field, value in prefs.items():
             expect(dialog.locator("#" + field)).to_have_value(value)
         # A sparse edit must preserve the other three fields.
@@ -173,6 +238,7 @@ def exercise(page, api, password):
         dialog.get_by_label("时区（IANA）").fill(prefs["timezoneId"])
         dialog.get_by_role("button", name="保存环境").click()
         dialog.wait_for(state="hidden")
+        expect(row.get_by_title("编辑环境")).to_be_focused()
         saved = post(api, "environments/detail", id=ident)
         require(prefs.items() <= saved.items())
 
@@ -185,7 +251,9 @@ def exercise(page, api, password):
         target = {"id": ident, "instanceId": current["instanceId"]}
         fit(root)
         page.set_viewport_size({"width": 1280, "height": 850})
-        view.click()
+        row.locator(".profile-link").click()
+        expect(dialog).to_contain_text("本次启动")
+        dialog.get_by_role("button", name="查看与接管").click()
         image = dialog.get_by_alt_text("实时浏览器画面")
         image.wait_for()
         require(
@@ -231,12 +299,60 @@ def exercise(page, api, password):
         row.get_by_title("清理缓存").click()
         dialog.get_by_role("button", name="确认清理缓存").click()
         expect(dialog.get_by_role("status")).to_have_text("没有可清理的缓存。")
-        dialog.get_by_role("button", name="完成", exact=True).click()
+        done = dialog.get_by_role("button", name="完成", exact=True)
+        expect(done).to_be_focused()
+        done.click()
+
+    with stage("live overrides and externally stopped viewer"):
+        live = post(
+            api,
+            "start",
+            id=ident,
+            mode="resident",
+            policy="fixed",
+            preferences={"timezoneId": "Asia/Tokyo"},
+        )
+        page.get_by_role("button", name="刷新", exact=True).click()
+        expect(row).to_contain_text("长期常驻")
+        expect(row).to_contain_text("固定配置")
+        row.locator(".profile-link").click()
+        expect(dialog).to_contain_text("Asia/Tokyo")
+        expect(dialog).to_contain_text("UTC")
+        dialog.get_by_role("button", name="查看与接管").click()
+        image.wait_for()
+        post(api, "stop", id=ident, instanceId=live["instanceId"])
+        expect(dialog.get_by_role("alert")).to_be_visible(timeout=15000)
+        expect(image).to_have_count(0)
+        page.keyboard.press("Escape")
+        page.get_by_role("button", name="刷新", exact=True).click()
+        expect(row).to_contain_text("临时实例")
         row.get_by_title("删除环境").click()
         dialog.get_by_role("button", name="确认删除").click()
         row.wait_for(state="detached")
         require(post(api, "environments", ids=[ident]) == [])
+
+    with stage("single administrator session expiry with a draft"):
+        page.get_by_role("button", name="新建环境").click()
+        dialog.get_by_label("环境名称").fill(name)
+        other = page.context.browser.new_context()
+        try:
+            require(
+                other.request.post(
+                    ADMIN + "/api/login",
+                    data={"password": password},
+                    headers={"X-BB-Request": "1"},
+                ).ok
+            )
+        finally:
+            other.close()
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        password_input.wait_for()
+        expect(page.get_by_role("alert")).to_contain_text("登录已过期")
+        expect(dialog).to_have_count(0)
+        password_input.fill(password)
+        page.get_by_role("button", name="登录", exact=True).click()
         page.get_by_title("退出登录").click()
+        page.get_by_role("button", name="退出", exact=True).click()
         password_input.wait_for()
         page.reload(wait_until="networkidle")
         password_input.wait_for()
@@ -256,7 +372,9 @@ def main():
         )
         browser = pw.chromium.launch(chromium_sandbox=True)
         try:
-            page = browser.new_page(viewport={"width": 1280, "height": 850})
+            page = browser.new_page(
+                locale="zh-CN", viewport={"width": 1280, "height": 850}
+            )
             exercise(page, api, password)
         finally:
             browser.close()

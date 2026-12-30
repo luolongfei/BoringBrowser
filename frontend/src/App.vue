@@ -1,53 +1,103 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, onBeforeUnmount, nextTick } from "vue";
 import {
-  PhBrowsers,
-  PhSidebarSimple,
+  computed,
+  ref,
+  onMounted,
+  onBeforeUnmount,
+  nextTick,
+  watch,
+  defineAsyncComponent,
+} from "vue";
+import {
+  ConfigProvider as AConfigProvider,
+  Button as AButton,
+  Input as AInput,
+  InputPassword as AInputPassword,
+  Textarea as ATextarea,
+  Card as ACard,
+} from "ant-design-vue";
+import {
   PhMagnifyingGlass,
-  PhFolderSimple,
   PhPlus,
-  PhPlay,
+  PhBrowsers,
+  PhFolderSimple,
+  PhX,
   PhPencilSimple,
   PhTrash,
-  PhSignOut,
-  PhArrowsClockwise,
-  PhX,
-  PhList,
   PhArrowRight,
-  PhCheck,
   PhWarningCircle,
+  PhEyeSlash,
 } from "@phosphor-icons/vue";
 import { api, type Env, type Group } from "./api";
+import { effectiveTheme } from "./appearance";
+import { t, locale, antLocale } from "./i18n";
+import { buildConsoleTheme } from "./theme";
+import { notify, clearToasts } from "./toasts";
+import { record, activity } from "./activity";
 import markUrl from "./mark.svg?no-inline";
-import Viewer from "./Viewer.vue";
-import Modal from "./Modal.vue";
-import EnvironmentEditor from "./EnvironmentEditor.vue";
-import EnvironmentList from "./EnvironmentList.vue";
-import { collapsed, theme, themeOptions } from "./appearance";
 
+import Modal from "./Modal.vue";
+import { clearControlTickets } from "./controlTickets";
+import PanelDrawer from "./PanelDrawer.vue";
+import ToastHost from "./ToastHost.vue";
+import ThemeButton from "./ThemeButton.vue";
+import LanguageSwitcher from "./LanguageSwitcher.vue";
+import EnvironmentList from "./EnvironmentList.vue";
+const Workspace = defineAsyncComponent(() => import("./Workspace.vue"));
+const EnvironmentEditor = defineAsyncComponent(
+  () => import("./EnvironmentEditor.vue"),
+);
+const ProfileDetails = defineAsyncComponent(
+  () => import("./ProfileDetails.vue"),
+);
+const Viewer = defineAsyncComponent(() => import("./Viewer.vue"));
+const config = computed(() =>
+  buildConsoleTheme(effectiveTheme.value, locale.value),
+);
+watch(
+  locale,
+  () => {
+    document.title = t("控制台") + " · BoringBrowser";
+  },
+  { immediate: true },
+);
 const auth = ref(false),
   checking = ref(true),
   password = ref(""),
   loading = ref(false),
   starting = ref("");
+const maskKey = "boringbrowser.masked";
+function readMask() {
+  try {
+    return sessionStorage.getItem(maskKey) === "yes";
+  } catch {
+    return false;
+  }
+}
 const error = ref(""),
   stale = ref(false),
-  toast = ref("");
+  masked = ref(readMask());
+watch(
+  masked,
+  (value) => {
+    try {
+      if (value) sessionStorage.setItem(maskKey, "yes");
+      else sessionStorage.removeItem(maskKey);
+    } catch {
+      /* Do not persist when storage is blocked. */
+    }
+  },
+  { flush: "sync" },
+);
 const groups = ref<Group[]>([]),
   envs = ref<Env[]>([]),
   section = ref("all"),
   group = ref(""),
   query = ref("");
-const search = ref<HTMLInputElement>(),
-  page = ref<HTMLElement>();
-const media = matchMedia("(max-width: 780px)");
-const compact = ref(media.matches),
-  drawer = ref(false);
-function resize() {
-  compact.value = media.matches;
-  drawer.value = false;
-}
-type Action = "view" | "cookies" | "stop" | "cache" | "delete" | "edit" | "id";
+
+const search = ref<HTMLInputElement>();
+type Action =
+  "details" | "view" | "cookies" | "stop" | "cache" | "delete" | "edit" | "id";
 const modal = ref<Action | "group" | "deleteGroup" | "">(""),
   selected = ref<Env>(),
   groupName = ref(""),
@@ -56,22 +106,89 @@ const cookies = ref(""),
   context = ref("default"),
   confirmClear = ref(false),
   cleared = ref<number>();
-const tabs = [
-  ["all", "全部环境", PhBrowsers],
-  ["running", "运行中", PhPlay],
-  ["groups", "分组管理", PhFolderSimple],
-] as const;
+
+const displayGroups = computed(() =>
+  groups.value.map((g, i) => ({
+    ...g,
+    groupName: masked.value
+      ? t("分组 {n}", { n: i + 1 })
+      : g.id === "default" && g.groupName === "未分组"
+        ? t("未分组")
+        : g.groupName,
+  })),
+);
+const groupNames = computed(
+  () => new Map(displayGroups.value.map((g) => [g.id, g.groupName])),
+);
+let opener: HTMLElement | null = null;
+watch(
+  modal,
+  (value, previous) => {
+    if (
+      value &&
+      !previous &&
+      !opener &&
+      document.activeElement instanceof HTMLElement
+    )
+      opener = document.activeElement;
+  },
+  { flush: "sync" },
+);
+watch(
+  [modal, loading],
+  async ([panel, busy]) => {
+    if (panel || busy || !opener) return;
+    const last = opener;
+    opener = null;
+    await nextTick();
+    if (!auth.value || modal.value || document.activeElement !== document.body)
+      return;
+    const target =
+      last.isConnected && !last.matches(":disabled") && last !== document.body
+        ? last
+        : document.querySelector<HTMLElement>(".co-page-header button.ant-btn");
+    target?.focus({ preventScroll: true });
+  },
+  { flush: "post" },
+);
+function toggleMask() {
+  query.value = "";
+  masked.value = !masked.value;
+}
+function present(e: Env): Env {
+  const groupName = groupNames.value.get(e.groupId) ?? t("未分组");
+  if (!masked.value) return { ...e, groupName };
+  const hidden = t("已隐藏");
+  return {
+    ...e,
+    groupName,
+    name: t("环境 #{n}", { n: e.seq }),
+    remark: "",
+    urls: [],
+    proxy: e.proxy ? { ...e.proxy, server: hidden } : null,
+    instance: e.instance
+      ? { ...e.instance, proxyServer: e.instance.proxyServer ? hidden : null }
+      : null,
+  };
+}
 const rows = computed(() => {
   const q = query.value.trim().toLowerCase();
-  return envs.value.filter(
-    (e) =>
-      (section.value !== "running" || e.instance) &&
-      (!group.value || group.value === e.groupId) &&
-      (!q ||
-        [e.name, e.groupName, e.remark, e.id, String(e.seq), "#" + e.seq].some(
-          (v) => v.toLowerCase().includes(q),
-        )),
-  );
+  return envs.value
+    .map(present)
+    .filter(
+      (e) =>
+        (section.value !== "running" || e.instance) &&
+        (!group.value || group.value === e.groupId) &&
+        (!q ||
+          [
+            e.name,
+            e.groupName,
+            e.remark,
+            e.id,
+            String(e.seq),
+            "#" + e.seq,
+          ].some((v) => v.toLowerCase().includes(q))),
+    );
 });
 const counts = computed(() => {
   const totals = new Map<string, number>();
@@ -80,38 +197,49 @@ const counts = computed(() => {
   return totals;
 });
 const running = computed(() => envs.value.filter((e) => e.instance).length);
+
 const label = computed(
   () =>
-    groups.value.find((g) => g.id === group.value)?.groupName ??
-    tabs.find((t) => t[0] === section.value)?.[1],
+    groupNames.value.get(group.value) ??
+    t(
+      section.value === "groups"
+        ? "分组管理"
+        : section.value === "running"
+          ? "运行中"
+          : "全部环境",
+    ),
 );
-const heading = computed(
-  () =>
-    ({
-      group: groupEdit.value ? "编辑分组" : "新建分组",
-      deleteGroup: "删除分组",
-      id: "环境 ID",
-      stop: "停止实例",
-      cache: "清理缓存",
-      delete: "删除环境",
-      cookies: "管理 Cookie",
-      view: selected.value?.name,
-      edit: "",
-      "": "",
-    })[modal.value],
+const heading = computed(() =>
+  modal.value === "view"
+    ? (selected.value?.name ?? t("查看与接管"))
+    : t(
+        {
+          group: groupEdit.value ? "编辑分组" : "新建分组",
+          deleteGroup: "删除分组",
+          details: "环境详情",
+          id: "环境 ID",
+          stop: "停止实例",
+          cache: "清理缓存",
+          delete: "删除环境",
+          cookies: "管理 Cookie",
+          edit: "",
+          "": "",
+        }[modal.value],
+      ),
 );
 function navigate(k: string, g = "") {
   section.value = k;
   group.value = g;
-  error.value = query.value = "";
-  drawer.value = false;
-  page.value?.scrollTo(0, 0);
+  query.value = error.value = "";
 }
-let toastTimer = 0;
-function notify(message: string) {
-  clearTimeout(toastTimer);
-  toast.value = message;
-  toastTimer = window.setTimeout(() => (toast.value = ""), 3500);
+function feedback(key: string) {
+  notify(t(key));
+  record(key);
+}
+function allowDetails() {
+  if (!masked.value) return true;
+  notify(t("请先关闭隐私模式。"), "info");
+  return false;
 }
 function close() {
   modal.value = "";
@@ -122,14 +250,15 @@ function close() {
   cleared.value = undefined;
 }
 function show(e: Env | undefined, key: Action) {
+  if (!allowDetails()) return;
   close();
   selected.value = e;
   modal.value = key;
   context.value = "default";
 }
 function groupForm(g?: Group, remove = false) {
+  if (!allowDetails()) return;
   close();
-  drawer.value = false;
   groupEdit.value = g?.id || "";
   groupName.value = g?.groupName || "";
   modal.value = remove ? "deleteGroup" : "group";
@@ -140,12 +269,17 @@ function cancelRefresh() {
   refreshController?.abort();
   refreshController = undefined;
 }
-async function refresh() {
+async function refresh(probe = false) {
   cancelRefresh();
   const read = new AbortController();
   refreshController = read;
   const deadline = window.setTimeout(() => read.abort(), 15000);
   try {
+    if (probe) {
+      // Check the session without replacing an open form or its draft.
+      await api("v1/health", {}, read.signal);
+      return;
+    }
     const [nextGroups, nextEnvs] = await Promise.all([
       api<Group[]>("v1/groups", {}, read.signal),
       api<Env[]>("v1/environments", {}, read.signal),
@@ -167,13 +301,24 @@ async function refresh() {
     if (read === refreshController) refreshController = undefined;
   }
 }
+
+function expired() {
+  const active = auth.value;
+  signOut();
+  if (active) error.value = t("登录已过期，请重新登录。");
+}
 function signOut() {
+  clearControlTickets();
+  opener = null;
   cancelRefresh();
   close();
   auth.value = stale.value = false;
   envs.value = [];
   groups.value = [];
-  toast.value = password.value = "";
+  clearToasts();
+  activity.value = [];
+  password.value = "";
+  masked.value = false;
   navigate("all");
 }
 async function run(task: () => Promise<unknown>, reload = true, success = "") {
@@ -181,28 +326,25 @@ async function run(task: () => Promise<unknown>, reload = true, success = "") {
   cancelRefresh();
   loading.value = true;
   error.value = "";
+  const signedIn = auth.value;
   try {
     await task();
-    if (success && auth.value) notify(success);
+    if (success && auth.value) feedback(success);
     if (reload) await refresh();
   } catch (e) {
+    if (signedIn && !auth.value) return;
+    if (auth.value) record("操作失败", true);
     error.value =
       (e as Error).name === "AbortError"
-        ? "连接超时，请重试。"
+        ? t("连接超时，请重试。")
         : (e as Error).message;
   } finally {
     loading.value = false;
   }
 }
 function sync() {
-  if (
-    auth.value &&
-    !loading.value &&
-    !document.hidden &&
-    !modal.value &&
-    !refreshController
-  )
-    void refresh().catch(() => {
+  if (auth.value && !loading.value && !document.hidden && !refreshController)
+    void refresh(!!modal.value).catch(() => {
       /* The connection indicator offers a retry. */
     });
 }
@@ -215,7 +357,6 @@ function shortcut(event: KeyboardEvent) {
     event.isComposing ||
     !auth.value ||
     modal.value ||
-    drawer.value ||
     event.target instanceof HTMLInputElement ||
     event.target instanceof HTMLTextAreaElement ||
     !search.value
@@ -225,47 +366,43 @@ function shortcut(event: KeyboardEvent) {
   search.value.focus();
   search.value.select();
 }
+
 let timer = 0;
 onMounted(async () => {
-  window.addEventListener("signed-out", signOut);
+  window.addEventListener("signed-out", expired);
   window.addEventListener("keydown", shortcut);
   document.addEventListener("visibilitychange", sync);
-  media.addEventListener("change", resize);
   timer = window.setInterval(sync, 8000);
   try {
     await refresh();
   } catch {
-    error.value = "服务暂不可用，请检查连接。";
+    error.value = t("服务暂不可用，请检查连接。");
   } finally {
     checking.value = false;
   }
 });
 onBeforeUnmount(() => {
   cancelRefresh();
-  clearTimeout(toastTimer);
+  clearToasts();
   clearInterval(timer);
-  window.removeEventListener("signed-out", signOut);
+  window.removeEventListener("signed-out", expired);
   window.removeEventListener("keydown", shortcut);
   document.removeEventListener("visibilitychange", sync);
-  media.removeEventListener("change", resize);
 });
 async function start(e: Env) {
   if (loading.value) return;
   starting.value = e.id;
   try {
-    await run(
-      () => api("v1/start", { id: e.id }),
-      true,
-      "已启动「" + e.name + "」",
-    );
+    await run(() => api("v1/start", { id: e.id }), true, "已启动环境");
   } finally {
     starting.value = "";
   }
 }
 async function copyId(e: Env) {
+  if (!allowDetails()) return;
   try {
     await navigator.clipboard.writeText(e.id);
-    if (auth.value) notify("已复制环境 ID");
+    if (auth.value) feedback("已复制环境 ID");
   } catch {
     if (!auth.value || modal.value) return;
     show(e, "id");
@@ -276,11 +413,11 @@ async function copyId(e: Env) {
 function saved() {
   const message = selected.value ? "已保存环境" : "已创建环境";
   close();
-  notify(message);
+  feedback(message);
   void run(refresh, false);
 }
 async function saveGroup() {
-  if (!groupName.value.trim()) throw new Error("请填写分组名称。");
+  if (!groupName.value.trim()) throw new Error(t("请填写分组名称。"));
   await api(groupEdit.value ? "group/edit" : "group/add", {
     id: groupEdit.value,
     groupName: groupName.value.trim(),
@@ -308,6 +445,9 @@ async function clearCache() {
   );
   if (selected.value === profile && modal.value === "cache") {
     cleared.value = result.directories;
+    record("清理缓存");
+    await nextTick();
+    document.getElementById("cache-done")?.focus();
   }
 }
 
@@ -332,9 +472,9 @@ async function cookieOp(action: string) {
       try {
         values = JSON.parse(cookies.value);
       } catch {
-        throw new Error("Cookie 格式有误，请输入 JSON 数组。");
+        throw new Error(t("Cookie 格式有误，请输入 JSON 数组。"));
       }
-      if (!Array.isArray(values)) throw new Error("请使用 JSON 数组。");
+      if (!Array.isArray(values)) throw new Error(t("请使用 JSON 数组。"));
     }
     await api("v1/cookies/" + action, {
       ...payload,
@@ -343,254 +483,194 @@ async function cookieOp(action: string) {
     close();
   }
 }
+
+async function login() {
+  await api("login", { password: password.value });
+  password.value = "";
+  record("登录");
+}
+async function logout() {
+  await api("logout");
+  signOut();
+}
+const blankTitle = computed(() =>
+  t(
+    query.value
+      ? "没有匹配的环境"
+      : section.value === "running"
+        ? "暂无运行实例"
+        : "此处还没有环境",
+  ),
+);
 </script>
 <template>
-  <main v-if="checking" class="login"><p role="status">正在连接…</p></main>
-  <main class="login" v-else-if="!auth">
-    <form
-      class="auth"
-      @submit.prevent="
-        run(async () => {
-          await api('login', { password });
-          password = '';
-        })
-      "
-    >
-      <div class="brand">
-        <img :src="markUrl" width="33" height="33" alt="" />BoringBrowser
+  <AConfigProvider
+    :theme="config"
+    :locale="antLocale"
+    :auto-insert-space-in-button="false"
+    :wave="{ disabled: true }"
+  >
+    <main v-if="checking" class="login">
+      <p role="status">{{ t("正在连接…") }}</p>
+    </main>
+    <main v-else-if="!auth" class="login">
+      <div class="login-options co-nav-right">
+        <ThemeButton
+          :light-label="t('切换浅色')"
+          :dark-label="t('切换深色')"
+          :system-label="t('跟随系统')"
+        /><LanguageSwitcher />
       </div>
-      <h1>登录管理后台</h1>
-      <p>使用部署时设置的管理员密码。</p>
-      <label
-        >管理员密码<input
-          v-model="password"
-          required
-          type="password"
-          autocomplete="current-password"
-          placeholder="输入密码"
-      /></label>
-      <p class="danger" role="alert" v-if="error">{{ error }}</p>
-      <button class="primary" :disabled="loading">登录 <PhArrowRight /></button>
-    </form>
-  </main>
-
-  <div v-else class="shell" :class="{ collapsed: collapsed && !compact }">
-    <component
-      v-if="!compact || drawer"
-      :is="compact ? Modal : 'aside'"
-      :drawer="compact || undefined"
-      class="sidebar"
-      @dismiss="drawer = false"
-    >
-      <div class="brand">
-        <img :src="markUrl" width="36" height="36" alt="" />
-        <span>无聊浏览器</span>
-      </div>
-      <button
-        v-if="compact"
-        class="icon-button drawer-close"
-        aria-label="关闭导航"
-        @click="drawer = false"
+      <ACard class="login-card">
+        <form @submit.prevent="run(login)">
+          <div class="co-brand">
+            <span class="co-brand-icon"><img :src="markUrl" alt="" /></span
+            >BoringBrowser
+          </div>
+          <h1 class="co-page-title">{{ t("登录管理后台") }}</h1>
+          <label for="admin-password">{{ t("管理员密码") }}</label>
+          <AInputPassword
+            id="admin-password"
+            v-model:value="password"
+            type="password"
+            required
+            autocomplete="current-password"
+            :placeholder="t('输入密码')"
+          />
+          <p v-if="error" class="alert" role="alert">{{ error }}</p>
+          <AButton
+            type="primary"
+            html-type="submit"
+            block
+            size="large"
+            :loading="loading"
+            :disabled="!password"
+            >{{ t("登录") }}<PhArrowRight
+          /></AButton>
+        </form>
+      </ACard>
+    </main>
+    <template v-else>
+      <Workspace
+        :section="section"
+        :group="group"
+        :groups="displayGroups"
+        :counts="counts"
+        :running="running"
+        :total="envs.length"
+        :busy="loading"
+        :stale="stale"
+        :popup="!!modal"
+        :masked="masked"
+        @navigate="navigate"
+        @privacy="toggleMask"
+        @logout="run(logout, false)"
+        @refresh="run(refresh, false, '已刷新环境列表')"
       >
-        <PhX />
-      </button>
-      <button
-        v-else
-        class="icon-button sidebar-toggle"
-        :title="collapsed ? '展开导航' : '收起导航'"
-        :aria-label="collapsed ? '展开导航' : '收起导航'"
-        :aria-expanded="!collapsed"
-        @click="collapsed = !collapsed"
-      >
-        <PhSidebarSimple />
-      </button>
-      <small>工作空间</small>
-      <nav aria-label="主导航">
-        <button
-          v-for="[key, name, icon] in tabs"
-          :key="key"
-          :title="name"
-          :aria-label="name"
-          :class="{ active: section === key && !group }"
-          :aria-current="section === key && !group ? 'page' : undefined"
-          @click="navigate(key)"
-        >
-          <component :is="icon" /><span>{{ name }}</span
-          ><b v-if="key === 'running'">{{ running }}</b>
-        </button>
-      </nav>
-      <div class="groupTitle">
-        <small>环境分组</small>
-        <button
-          class="icon-button"
-          title="新建分组"
-          aria-label="新建分组"
-          :disabled="loading"
-          @click="groupForm()"
-        >
-          <PhPlus />
-        </button>
-      </div>
-      <nav class="groupNav" aria-label="环境分组">
-        <button
-          v-for="g in groups"
-          :key="g.id"
-          :title="g.groupName"
-          :class="{ active: g.id === group }"
-          :aria-current="g.id === group ? 'page' : undefined"
-          @click="navigate('all', g.id)"
-        >
-          <PhFolderSimple /><span>{{ g.groupName }}</span
-          ><b>{{ counts.get(g.id) ?? 0 }}</b>
-        </button>
-      </nav>
-      <footer>
-        <div class="themes segmented" role="group" aria-label="后台外观">
-          <button
-            v-for="[k, n, icon] in themeOptions"
-            :key="k"
-            :aria-label="n"
-            :title="n"
-            :aria-pressed="theme === k"
-            @click="theme = k"
-          >
-            <component :is="icon" />
-          </button>
-        </div>
-        <button
-          title="退出登录"
-          aria-label="退出登录"
-          :disabled="loading"
-          @click="
-            run(async () => {
-              await api('logout');
-              signOut();
-            }, false)
-          "
-        >
-          <PhSignOut /><span>退出登录</span>
-        </button>
-      </footer>
-    </component>
-    <div class="workspace">
-      <header>
-        <button
-          v-if="compact"
-          class="icon-button"
-          aria-label="打开导航"
-          :aria-expanded="drawer"
-          @click="drawer = true"
-        >
-          <PhList />
-        </button>
-        <div class="connection" role="status" :class="{ offline: stale }">
-          <i></i><strong>{{ stale ? "同步失败" : "已连接" }}</strong>
-          <span class="divider"></span><span>BoringBrowser</span>
-        </div>
-        <span class="spacer"></span>
-        <button class="running-count" @click="navigate('running')">
-          <span>{{ running }}</span> 个实例运行中
-        </button>
-        <button
-          class="icon-button"
-          title="刷新"
-          aria-label="刷新"
-          @click="run(refresh, false, '已刷新环境列表')"
-          :disabled="loading"
-        >
-          <PhArrowsClockwise :class="{ spin: loading && !starting }" />
-        </button>
-      </header>
-      <main class="body" ref="page">
-        <div class="bar page-heading">
-          <h1 :title="label">{{ label }}</h1>
-          <span class="spacer"></span>
-          <div v-if="section !== 'groups'" class="search">
-            <PhMagnifyingGlass />
-            <input
-              ref="search"
-              type="search"
-              aria-label="搜索环境"
-              aria-keyshortcuts="/"
-              placeholder="搜索名称、分组或备注"
-              v-model="query"
-              @keydown.esc.prevent="query = ''"
-            />
-            <button
-              v-if="query"
-              class="icon-button"
-              aria-label="清空关键词"
+        <div class="co-page-header">
+          <h1 class="co-page-title" :title="label">{{ label }}</h1>
+          <div class="bb-toolbar">
+            <div v-if="section !== 'groups'" class="search">
+              <PhMagnifyingGlass :size="17" />
+              <input
+                ref="search"
+                v-model="query"
+                :type="masked ? 'password' : 'search'"
+                :aria-label="t('搜索环境')"
+                autocomplete="off"
+                aria-keyshortcuts="/"
+                :placeholder="t('搜索名称、分组或备注')"
+                @keydown.esc.prevent="query = ''"
+              />
+              <button
+                v-if="query"
+                class="icon-button"
+                :aria-label="t('清空关键词')"
+                @click="
+                  query = '';
+                  search?.focus();
+                "
+              >
+                <PhX />
+              </button>
+              <kbd v-else aria-hidden="true">/</kbd>
+            </div>
+            <AButton
+              type="primary"
+              :disabled="loading"
               @click="
-                query = '';
-                search?.focus();
+                section === 'groups' ? groupForm() : show(undefined, 'edit')
               "
             >
-              <PhX />
-            </button>
-            <kbd v-else aria-hidden="true">/</kbd>
+              <PhPlus weight="bold" :size="16" />{{
+                section === "groups" ? t("新建分组") : t("新建环境")
+              }}
+            </AButton>
           </div>
-          <button
-            class="primary"
-            :disabled="loading"
-            @click="
-              section === 'groups' ? groupForm() : show(undefined, 'edit')
-            "
-          >
-            <PhPlus weight="bold" />{{
-              section === "groups" ? "新建分组" : "新建环境"
-            }}
-          </button>
         </div>
         <p v-if="!modal && (error || stale)" role="alert" class="alert">
-          <PhWarningCircle />{{ error || "同步失败，当前显示上次加载的数据。"
+          <PhWarningCircle :size="17" />{{
+            error || t("同步失败，当前显示上次加载的数据。")
           }}<button
-            type="button"
-            class="icon-button"
-            aria-label="关闭提示"
             v-if="error"
+            class="icon-button"
+            :aria-label="t('关闭提示')"
             @click="error = ''"
           >
             <PhX />
           </button>
         </p>
-        <div class="table groups" v-if="section === 'groups'">
-          <table aria-label="分组管理">
+        <p v-if="masked" class="note" role="status">
+          <PhEyeSlash :size="16" />{{ t("隐私模式已开启，名称和代理已隐藏。")
+          }}<button class="link" @click="toggleMask">
+            {{ t("显示敏感信息") }}
+          </button>
+        </p>
+        <div v-if="section === 'groups'" class="table groups">
+          <table :aria-label="t('分组管理')">
             <thead>
               <tr>
-                <th>分组名称</th>
-                <th>环境数</th>
-                <th>操作</th>
+                <th>{{ t("分组名称") }}</th>
+                <th>{{ t("环境数") }}</th>
+                <th>{{ t("操作") }}</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="g in groups" :key="g.id">
+              <tr v-for="g in displayGroups" :key="g.id">
                 <td>
-                  <button :title="g.groupName" @click="navigate('all', g.id)">
-                    <PhFolderSimple /><span>{{ g.groupName }}</span>
+                  <button class="group-link" @click="navigate('all', g.id)">
+                    <PhFolderSimple :size="18" /><span :title="g.groupName">{{
+                      g.groupName
+                    }}</span>
                   </button>
                 </td>
-                <td>{{ counts.get(g.id) ?? 0 }}</td>
+                <td>{{ t("{n} 个环境", { n: counts.get(g.id) ?? 0 }) }}</td>
                 <td>
-                  <button
-                    title="编辑分组"
-                    aria-label="编辑分组"
-                    :disabled="loading"
-                    @click="groupForm(g)"
-                  >
-                    <PhPencilSimple />
-                  </button>
-                  <button
-                    v-if="g.id !== 'default'"
-                    class="destructive"
-                    :title="
-                      counts.get(g.id) ? '请先移走组内环境' : '删除空分组'
-                    "
-                    aria-label="删除空分组"
-                    :disabled="loading || !!counts.get(g.id)"
-                    @click="groupForm(g, true)"
-                  >
-                    <PhTrash />
-                  </button>
+                  <div class="buttons">
+                    <button
+                      class="icon-button"
+                      :title="t('编辑分组')"
+                      :aria-label="t('编辑分组')"
+                      :disabled="loading"
+                      @click="groupForm(g)"
+                    >
+                      <PhPencilSimple />
+                    </button>
+                    <button
+                      v-if="g.id !== 'default'"
+                      class="icon-button destructive"
+                      :title="
+                        counts.get(g.id)
+                          ? t('请先移走组内环境。')
+                          : t('删除空分组')
+                      "
+                      :aria-label="t('删除空分组')"
+                      :disabled="loading || !!counts.get(g.id)"
+                      @click="groupForm(g, true)"
+                    >
+                      <PhTrash />
+                    </button>
+                  </div>
                 </td>
               </tr>
             </tbody>
@@ -606,229 +686,249 @@ async function cookieOp(action: string) {
           @start="start"
           @copy="copyId"
         />
-        <div class="empty" v-else>
-          <PhBrowsers />
-          <h2>
-            {{
-              query
-                ? "没有匹配的环境"
-                : section === "running"
-                  ? "暂无运行实例"
-                  : "此处还没有环境"
-            }}
-          </h2>
-          <p>
-            {{
-              query
-                ? "换个关键词，或清空搜索。"
-                : section === "running"
-                  ? "在环境列表中启动浏览器后，可以在这里查看。"
-                  : "创建环境，保存启动网址、代理和显示配置。"
-            }}
-          </p>
-          <button v-if="query" class="soft" @click="query = ''">清空搜索</button
-          ><button
-            class="soft"
-            v-else-if="section === 'running'"
-            @click="navigate('all')"
+        <section v-else class="empty">
+          <PhBrowsers :size="42" weight="duotone" />
+          <h2>{{ blankTitle }}</h2>
+          <AButton v-if="query" @click="query = ''">{{
+            t("清空搜索")
+          }}</AButton>
+          <AButton v-else-if="section === 'running'" @click="navigate('all')">{{
+            t("查看全部环境")
+          }}</AButton>
+          <AButton v-else :disabled="loading" @click="show(undefined, 'edit')"
+            ><PhPlus :size="16" />{{ t("创建第一个环境") }}</AButton
           >
-            查看全部环境</button
-          ><button
-            v-else
-            class="soft"
-            @click="show(undefined, 'edit')"
-            :disabled="loading"
-          >
-            <PhPlus />创建第一个环境
-          </button>
-        </div>
-      </main>
-    </div>
-    <div v-if="toast && !modal && !drawer" class="toast" role="status">
-      <PhCheck weight="bold" />{{ toast }}
-    </div>
-    <EnvironmentEditor
-      v-if="modal === 'edit'"
-      :selected="selected"
-      :groups="groups"
-      :group="group"
-      @dismiss="close"
-      @saved="saved"
-    />
-    <Modal
-      v-else-if="modal"
-      :title="heading"
-      :busy="loading"
-      :class="{ wide: modal === 'view' }"
-      @dismiss="close"
-    >
-      <p v-if="error" role="alert" class="alert">
-        <PhWarningCircle />{{ error }}
-      </p>
-      <form
-        v-if="modal === 'group'"
-        @submit.prevent="
-          run(saveGroup, true, groupEdit ? '已保存分组' : '已创建分组')
-        "
-      >
-        <label
-          >分组名称<input
-            required
-            v-model="groupName"
-            maxlength="100"
-            autofocus
-            @input="error = ''"
-        /></label>
-        <div class="actions">
-          <button type="button" class="soft" :disabled="loading" @click="close">
-            取消
-          </button>
-          <button class="primary" :disabled="loading || !groupName.trim()">
-            保存
-          </button>
-        </div>
-      </form>
-      <div v-else-if="modal === 'id'">
-        <label
-          >复制「{{ selected?.name }}」的环境 ID<input
-            readonly
-            id="copy-id"
-            :value="selected?.id"
-            @focus="($event.target as HTMLInputElement).select()"
-        /></label>
-        <div class="actions">
-          <button class="primary" @click="close">完成</button>
-        </div>
-      </div>
-      <div
+        </section>
+      </Workspace>
+      <ToastHost />
+      <EnvironmentEditor
+        v-if="modal === 'edit'"
+        :selected="selected"
+        :groups="groups"
+        :group="group"
+        @dismiss="close"
+        @saved="saved"
+      />
+      <PanelDrawer
         v-else-if="
-          modal === 'delete' || modal === 'stop' || modal === 'deleteGroup'
+          selected &&
+          (modal === 'cookies' || modal === 'view' || modal === 'details')
         "
+        :key="modal"
+        :kind="modal"
+        :title="heading"
+        :busy="loading"
+        @dismiss="close"
       >
-        <p v-if="modal === 'delete'">
-          删除「{{ selected?.name }}」及其本地浏览数据？此操作无法撤销。
+        <p v-if="error" role="alert" class="alert">
+          <PhWarningCircle />{{ error }}
         </p>
-        <p v-else-if="modal === 'stop'">
-          停止「{{ selected?.name }}」？正在执行的任务将中断。
-        </p>
-        <p v-else>删除空分组「{{ groupName }}」？此操作无法撤销。</p>
-        <div class="actions">
-          <button class="soft" autofocus :disabled="loading" @click="close">
-            取消
-          </button>
-          <button
-            class="remove"
-            :disabled="loading"
-            @click="
-              run(
-                confirmAction,
-                true,
-                modal === 'stop'
-                  ? '已停止实例'
-                  : modal === 'deleteGroup'
-                    ? '已删除分组'
-                    : '已删除环境',
-              )
-            "
-          >
-            {{ modal === "stop" ? "确认停止" : "确认删除" }}
-          </button>
-        </div>
-      </div>
-      <div v-else-if="modal === 'cache'">
-        <template v-if="cleared === undefined">
-          <p>
-            清理「{{
-              selected?.name
-            }}」的网页和图形缓存？Cookie、站点数据和扩展设置会保留。
-          </p>
-          <div class="actions">
-            <button
-              class="soft"
-              type="button"
-              autofocus
-              :disabled="loading"
-              @click="close"
-            >
-              取消
-            </button>
-            <button
-              class="primary"
-              :disabled="loading"
-              @click="run(clearCache, false)"
-            >
-              确认清理缓存
-            </button>
-          </div>
-        </template>
-        <template v-else>
-          <p role="status">
-            {{
-              cleared
-                ? "已清理 " + cleared + " 个缓存目录。"
-                : "没有可清理的缓存。"
-            }}
-          </p>
-          <div class="actions">
-            <button class="primary" @click="close">完成</button>
-          </div>
-        </template>
-      </div>
-
-      <div v-else-if="modal === 'cookies'">
-        <label
-          >目标上下文<select
+        <ProfileDetails v-if="modal === 'details'" :env="selected" />
+        <Viewer v-else-if="modal === 'view'" :env="selected" />
+        <div v-else class="cookie-panel">
+          <label for="cookie-context">{{ t("目标上下文") }}</label>
+          <select
             v-model="context"
+            id="cookie-context"
             @change="
               cookies = '';
               confirmClear = false;
+              error = '';
             "
           >
             <option v-for="id in selected?.instance?.contexts" :key="id">
               {{ id }}
             </option>
-          </select></label
-        >
-        <label
-          >导入 JSON 数组<textarea
-            rows="6"
-            v-model="cookies"
+          </select>
+          <label for="cookie-import">{{ t("导入 JSON 数组") }}</label>
+          <ATextarea
+            id="cookie-import"
+            data-initial-focus
+            v-model:value="cookies"
+            :rows="12"
             @input="
               error = '';
               confirmClear = false;
             "
             spellcheck="false"
             autocomplete="off"
-            placeholder="仅限获准使用的测试数据"
-          ></textarea>
-        </label>
-        <p>导出文件可能包含登录凭据，请妥善保管。</p>
-        <div class="actions">
-          <button
-            class="danger"
-            :disabled="loading"
-            @click="
-              confirmClear
-                ? run(() => cookieOp('clear'), false, '已清理 Cookie')
-                : (confirmClear = true)
-            "
-          >
-            {{ confirmClear ? "确认清理所选上下文" : "清理" }}</button><button
-            class="soft"
-            :disabled="loading"
-            @click="run(() => cookieOp('get'), false)"
-          >
-            导出</button
-          ><button
-            class="primary"
-            :disabled="!cookies.trim() || loading"
-            @click="run(() => cookieOp('set'), false, '已导入 Cookie')"
-          >
-            导入
-          </button>
+            :placeholder="t('仅限获准使用的测试数据')"
+          />
+          <p class="hint">{{ t("导出文件可能包含登录凭据，请妥善保管。") }}</p>
         </div>
-      </div>
-      <Viewer v-else-if="modal === 'view' && selected" :env="selected" />
-    </Modal>
-  </div>
+        <template v-if="modal !== 'view'" #footer="{ dismiss }">
+          <div v-if="modal === 'details'" class="actions">
+            <AButton @click="dismiss">{{ t("关闭") }}</AButton>
+            <AButton
+              type="primary"
+              @click="show(selected, selected?.instance ? 'view' : 'edit')"
+            >
+              {{ selected.instance ? t("查看与接管") : t("编辑环境") }}
+            </AButton>
+          </div>
+          <div v-else class="cookie-panel">
+            <div class="actions">
+              <AButton
+                danger
+                :disabled="loading"
+                @click="
+                  confirmClear
+                    ? run(() => cookieOp('clear'), false, '已清理 Cookie')
+                    : (confirmClear = true)
+                "
+                >{{
+                  confirmClear ? t("确认清理所选上下文") : t("清理")
+                }}</AButton
+              >
+              <AButton
+                :disabled="loading"
+                @click="run(() => cookieOp('get'), false, '已导出 Cookie')"
+                >{{ t("导出") }}</AButton
+              >
+              <AButton
+                type="primary"
+                :disabled="!cookies.trim() || loading"
+                @click="run(() => cookieOp('set'), false, '已导入 Cookie')"
+                >{{ t("导入") }}</AButton
+              >
+            </div>
+          </div>
+        </template>
+      </PanelDrawer>
+      <Modal
+        v-else-if="modal"
+        :title="heading"
+        :busy="loading"
+        @dismiss="close"
+      >
+        <p v-if="error" role="alert" class="alert">
+          <PhWarningCircle />{{ error }}
+        </p>
+        <form
+          v-if="modal === 'group'"
+          @submit.prevent="
+            run(saveGroup, true, groupEdit ? '已保存分组' : '已创建分组')
+          "
+        >
+          <label for="group-name">{{ t("分组名称") }}</label>
+          <AInput
+            id="group-name"
+            required
+            autofocus
+            v-model:value="groupName"
+            :maxlength="100"
+            @input="error = ''"
+          />
+          <div class="actions">
+            <AButton html-type="button" :disabled="loading" @click="close">{{
+              t("取消")
+            }}</AButton>
+            <AButton
+              type="primary"
+              html-type="submit"
+              :disabled="!groupName.trim()"
+              :loading="loading"
+              >{{ t("保存") }}</AButton
+            >
+          </div>
+        </form>
+        <div v-else-if="modal === 'id'">
+          <label for="copy-id">{{ t("环境 ID") }}</label>
+          <AInput
+            readonly
+            id="copy-id"
+            :value="selected?.id"
+            @focus="($event.target as HTMLInputElement).select()"
+          />
+          <div class="actions">
+            <AButton type="primary" @click="close">{{ t("完成") }}</AButton>
+          </div>
+        </div>
+        <div
+          v-else-if="
+            modal === 'delete' || modal === 'stop' || modal === 'deleteGroup'
+          "
+        >
+          <p v-if="modal === 'delete'">
+            {{
+              t("删除「{name}」及其本地浏览数据？此操作无法撤销。", {
+                name: selected!.name,
+              })
+            }}
+          </p>
+          <p v-else-if="modal === 'stop'">
+            {{
+              t("停止「{name}」？正在执行的任务将中断。", {
+                name: selected!.name,
+              })
+            }}
+          </p>
+          <p v-else>
+            {{
+              t("删除空分组「{name}」？此操作无法撤销。", { name: groupName })
+            }}
+          </p>
+          <div class="actions">
+            <AButton autofocus :disabled="loading" @click="close">{{
+              t("取消")
+            }}</AButton>
+            <AButton
+              type="primary"
+              danger
+              :loading="loading"
+              @click="
+                run(
+                  confirmAction,
+                  true,
+                  modal === 'stop'
+                    ? '已停止实例'
+                    : modal === 'deleteGroup'
+                      ? '已删除分组'
+                      : '已删除环境',
+                )
+              "
+              >{{ modal === "stop" ? t("确认停止") : t("确认删除") }}</AButton
+            >
+          </div>
+        </div>
+        <div v-else-if="modal === 'cache'">
+          <template v-if="cleared === undefined">
+            <p>
+              {{
+                t(
+                  "清理「{name}」的网页和图形缓存？Cookie、站点数据和扩展设置会保留。",
+                  { name: selected!.name },
+                )
+              }}
+            </p>
+            <div class="actions">
+              <AButton autofocus :disabled="loading" @click="close">{{
+                t("取消")
+              }}</AButton>
+              <AButton
+                type="primary"
+                :loading="loading"
+                @click="run(clearCache, false)"
+                >{{ t("确认清理缓存") }}</AButton
+              >
+            </div>
+          </template>
+          <template v-else>
+            <p role="status">
+              {{
+                cleared
+                  ? t("已清理 {n} 个缓存目录。", { n: cleared })
+                  : t("没有可清理的缓存。")
+              }}
+            </p>
+            <div class="actions">
+              <AButton id="cache-done" type="primary" @click="close">{{
+                t("完成")
+              }}</AButton>
+            </div>
+          </template>
+        </div>
+      </Modal>
+    </template>
+  </AConfigProvider>
 </template>

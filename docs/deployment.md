@@ -21,11 +21,20 @@ docker compose up -d --build --wait
 docker compose ps
 ```
 
-用 `BB_ADMIN_PASSWORD` 登录。会话 8 小时后失效，重新登录会结束旧会话。按 `/` 搜索环境，按 `Esc` 清空搜索或关闭弹窗。
-
 ```sh
 docker compose --profile admin up -d --build --wait admin
 ```
+
+用 `BB_ADMIN_PASSWORD` 登录。会话 8 小时后失效，重新登录会结束旧会话。后台支持六种语言，默认跟随浏览器。右键或长按主题按钮可恢复跟随系统。
+
+点环境名查看保存值和本次启动值。编辑、Cookie 与接管从右侧打开，手机可向右滑动关闭。
+
+| 快捷键 | 操作 |
+| --- | --- |
+| `Alt + 1 / 2 / 3` | 全部环境、运行中、分组管理 |
+| `/`、`Esc` | 搜索、清空搜索或关闭弹窗与抽屉 |
+| `Ctrl / ⌘ + Shift + M` | 隐藏环境名、分组名和代理 |
+| `Ctrl / ⌘ + J` | 查看本页最近 100 次操作。刷新或退出后清空 |
 
 `.env` 权限为 `0600`。[同名环境变量优先](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/)。改用 [Compose secrets](https://docs.docker.com/compose/how-tos/use-secrets/) 时，分别给驱动和后台设置 `BB_KEYS_FILE`、`BB_ADMIN_PASSWORD_FILE`，移除明文变量。
 

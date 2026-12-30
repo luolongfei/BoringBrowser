@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from "./i18n";
 import { computed, ref, watch } from "vue";
 import {
   PhEye,
@@ -14,7 +15,7 @@ import {
   PhArrowDown,
   PhArrowUp,
 } from "@phosphor-icons/vue";
-import { modes, policies, type Env } from "./api";
+import { modes, policies, proxyServer, type Env } from "./api";
 const props = defineProps<{
   rows: Env[];
   starting: string;
@@ -23,7 +24,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   show: [
     env: Env,
-    action: "view" | "cookies" | "stop" | "edit" | "cache" | "delete",
+    action:
+      "details" | "view" | "cookies" | "stop" | "edit" | "cache" | "delete",
   ];
   start: [env: Env];
   copy: [env: Env];
@@ -72,41 +74,50 @@ function state(e: Env) {
 </script>
 <template>
   <div class="compact-order" v-if="rows.length > 1">
-    <span>{{ rows.length }} 个环境</span
-    ><button class="sort" title="切换排列顺序" @click="reverseOrder">
-      序号{{ descending ? "降序" : "升序"
+    <span>{{ t("{n} 个环境", { n: rows.length }) }}</span><button
+      class="sort"
+      :title="t('切换排列顺序')"
+      @click="reverseOrder"
+    >
+      {{ descending ? t("序号降序") : t("序号升序")
       }}<component :is="descending ? PhArrowDown : PhArrowUp" />
     </button>
   </div>
   <div class="table profiles" ref="table" tabindex="-1">
-    <table aria-label="浏览器环境">
+    <table :aria-label="t('浏览器环境')">
       <thead>
         <tr>
           <th :aria-sort="descending ? 'descending' : 'ascending'">
-            <button class="sort" title="按序号排序" @click="reverseOrder">
-              序号 / 环境名称
+            <button class="sort" :title="t('按序号排序')" @click="reverseOrder">
+              {{ t("序号 / 环境名称") }}
               <component :is="descending ? PhArrowDown : PhArrowUp" />
             </button>
           </th>
-          <th>状态</th>
-          <th>生命周期</th>
-          <th>窗口尺寸</th>
-          <th>代理</th>
-          <th>操作</th>
+          <th>{{ t("状态") }}</th>
+          <th>{{ t("生命周期") }}</th>
+          <th>{{ t("窗口尺寸") }}</th>
+          <th>{{ t("代理") }}</th>
+          <th>{{ t("操作") }}</th>
         </tr>
       </thead>
       <tbody>
         <tr v-for="e in visible" :key="e.id" :aria-busy="starting === e.id">
           <td>
-            <strong :title="e.name">{{ e.name }}</strong>
+            <button
+              class="profile-link"
+              :title="e.name"
+              @click="emit('show', e, 'details')"
+            >
+              {{ e.name }}
+            </button>
             <div class="identity">
               <small :title="e.groupName"
                 >#{{ e.seq }} · {{ e.groupName }}</small
               >
               <button
                 class="copy"
-                title="复制环境 ID"
-                aria-label="复制环境 ID"
+                :title="t('复制环境 ID')"
+                :aria-label="t('复制环境 ID')"
                 @click="emit('copy', e)"
               >
                 <PhCopy />
@@ -117,43 +128,41 @@ function state(e: Env) {
             <span
               class="status"
               :class="{ inactive: !e.instance && starting !== e.id }"
-              ><i></i>{{ starting === e.id ? "启动中" : state(e) }}</span
+              ><i></i>{{ t(starting === e.id ? "启动中" : state(e)) }}</span
             >
           </td>
-          <td>{{ modes[e.mode] }}</td>
+          <td>{{ t(modes[e.instance?.mode ?? e.mode]) }}</td>
           <td>
-            {{ policies[e.effectivePolicy]
+            {{ t(policies[e.instance?.policy ?? e.effectivePolicy])
             }}<small>{{ (e.instance?.size || e.size).join(" × ") }}</small>
           </td>
-          <td>
-            <span
-              class="clip"
-              :title="e.instance?.proxyServer || e.proxy?.server || ''"
-              >{{ e.instance?.proxyServer || e.proxy?.server || "直连" }}</span
-            >
+          <td :data-label="t('代理')">
+            <span class="clip" :title="proxyServer(e)">{{
+              proxyServer(e) || t("直连")
+            }}</span>
           </td>
           <td>
             <div class="buttons">
               <template v-if="e.instance">
                 <button
-                  title="查看与接管"
+                  :title="t('查看与接管')"
                   class="link"
                   :disabled="loading"
                   @click="emit('show', e, 'view')"
                 >
-                  <PhEye />查看
+                  <PhEye />{{ t("查看") }}
                 </button>
                 <button
-                  title="管理 Cookie"
-                  aria-label="管理 Cookie"
+                  :title="t('管理 Cookie')"
+                  :aria-label="t('管理 Cookie')"
                   :disabled="loading"
                   @click="emit('show', e, 'cookies')"
                 >
                   <PhCookie />
                 </button>
                 <button
-                  title="停止实例"
-                  aria-label="停止实例"
+                  :title="t('停止实例')"
+                  :aria-label="t('停止实例')"
                   :disabled="loading"
                   class="destructive"
                   @click="emit('show', e, 'stop')"
@@ -168,28 +177,28 @@ function state(e: Env) {
                   @click="emit('start', e)"
                 >
                   <PhPlay weight="fill" />{{
-                    starting === e.id ? "启动中" : "启动"
+                    t(starting === e.id ? "启动中" : "启动")
                   }}
                 </button>
                 <button
-                  title="编辑环境"
-                  aria-label="编辑环境"
+                  :title="t('编辑环境')"
+                  :aria-label="t('编辑环境')"
                   :disabled="loading"
                   @click="emit('show', e, 'edit')"
                 >
                   <PhPencilSimple />
                 </button>
                 <button
-                  title="清理缓存"
-                  aria-label="清理缓存"
+                  :title="t('清理缓存')"
+                  :aria-label="t('清理缓存')"
                   :disabled="loading"
                   @click="emit('show', e, 'cache')"
                 >
                   <PhBroom />
                 </button>
                 <button
-                  title="删除环境"
-                  aria-label="删除环境"
+                  :title="t('删除环境')"
+                  :aria-label="t('删除环境')"
                   :disabled="loading"
                   class="destructive"
                   @click="emit('show', e, 'delete')"
@@ -203,11 +212,13 @@ function state(e: Env) {
       </tbody>
     </table>
   </div>
-  <nav v-if="pages > 1" class="pagination" aria-label="环境分页">
-    <span>共 {{ rows.length }} 个环境</span><span class="spacer"></span>
+  <nav v-if="pages > 1" class="pagination" :aria-label="t('环境分页')">
+    <span>{{ t("{n} 个环境", { n: rows.length }) }}</span><span
+      class="spacer"
+    ></span>
     <button
       class="soft"
-      aria-label="上一页"
+      :aria-label="t('上一页')"
       :disabled="page <= 1"
       @click="go(page - 1)"
     >
@@ -216,7 +227,7 @@ function state(e: Env) {
     <span aria-live="polite">{{ page }} / {{ pages }}</span>
     <button
       class="soft"
-      aria-label="下一页"
+      :aria-label="t('下一页')"
       :disabled="page >= pages"
       @click="go(page + 1)"
     >

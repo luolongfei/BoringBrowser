@@ -4,7 +4,7 @@ WORKDIR /app
 COPY frontend/package*.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY frontend/ ./
-RUN npm run build
+RUN npm run build && find dist/assets -type f \( -name '*.js' -o -name '*.css' \) -exec gzip -9k {} +
 
 FROM python:3.12-slim-bookworm AS base
 WORKDIR /app

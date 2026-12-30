@@ -18,3 +18,5 @@
 !frontend/src/*.ts
 !frontend/src/*.css
 !frontend/src/mark.svg
+!frontend/src/assets/fonts/*.woff2
+!frontend/public/assets/*.txt

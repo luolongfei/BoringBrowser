@@ -2,6 +2,7 @@
 """Exercise both gateways against a private Unix socket and a synthetic CDP peer."""
 
 import asyncio
+import gzip
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -56,6 +57,40 @@ async def test_api_uses_only_key_scope(socket_path):
                         "path": "/v1/groups",
                     }
                     assert response.headers["Cache-Control"] == "no-store"
+
+
+async def test_admin_caches_only_versioned_assets(socket_path, tmp_path):
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (tmp_path / "index.html").write_text("<html></html>")
+    (assets / "NOTICE.txt").write_text("notice")
+    script = b"export default 'ok';"
+    name = "index-D6WPR_rn.js"
+    (assets / name).write_bytes(script)
+    (assets / (name + ".gz")).write_bytes(gzip.compress(script))
+    font = "regular-DEadb33F.woff2"
+    (assets / font).write_bytes(b"font")
+    async with TestClient(TestServer(frontend(socket_path, tmp_path, PASSWORD))) as ui:
+        for encoding in ("gzip", "identity"):
+            async with ui.get(
+                "/assets/" + name, headers={"Accept-Encoding": encoding}
+            ) as response:
+                assert response.headers.get("Content-Encoding", "identity") == encoding
+                assert "immutable" in response.headers["Cache-Control"]
+                assert response.headers["Vary"] == "Accept-Encoding"
+                assert await response.read() == script
+        assert "immutable" in (await ui.get("/assets/" + font)).headers["Cache-Control"]
+        for path in ("/assets/NOTICE.txt", "/assets/missing-DEadb33F.js"):
+            assert "immutable" not in (await ui.get(path)).headers.get(
+                "Cache-Control", ""
+            )
+        assert (await ui.get("/")).headers["Cache-Control"] == "no-store"
+        for path in ("login", "v1/groups", "logout"):
+            response = await ui.post(
+                "/api/" + path, json={"password": PASSWORD}, headers=CSRF
+            )
+            assert response.status == 200
+            assert response.headers["Cache-Control"] == "no-store"
 
 
 async def test_admin_session_csrf_and_logout(socket_path, tmp_path, monkeypatch):
