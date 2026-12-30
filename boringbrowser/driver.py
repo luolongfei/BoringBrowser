@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -24,6 +25,32 @@ from .settings import (
     proxy_config,
     validate_profile,
 )
+
+
+async def _debug_endpoint(port_file: Path, timeout=5.0):
+    # Playwright's control pipe can be ready before Chrome publishes its CDP
+    # socket. Never reuse a previous launch's port or accept a partial UUID.
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            lines = port_file.read_text(encoding="ascii").splitlines()
+        except FileNotFoundError:
+            lines = []
+        if len(lines) >= 2:
+            port, path = lines[:2]
+            if (
+                port.isdecimal()
+                and len(port) <= 5
+                and 0 < int(port) < 65536
+                and re.fullmatch(
+                    r"/devtools/browser/[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}",
+                    path,
+                )
+            ):
+                return f"ws://127.0.0.1:{port}{path}"
+        if time.monotonic() >= deadline:
+            raise Error("invalid_debug_endpoint", 502)
+        await asyncio.sleep(0.02)
 
 
 class Session:
@@ -110,14 +137,7 @@ class Session:
         self.stack.push_async_callback(self.context.close)
         self.contexts["default"] = self.context
         self.browser = self.context.browser
-        port, path = port_file.read_text().splitlines()[:2]
-        check(
-            port.isdecimal()
-            and 0 < int(port) < 65536
-            and path.startswith("/devtools/browser/"),
-            "invalid_debug_endpoint",
-        )
-        self.endpoint = f"ws://127.0.0.1:{port}{path}"
+        self.endpoint = await _debug_endpoint(port_file)
         session = await self.browser.new_browser_cdp_session()
         try:
             info = await session.send("SystemInfo.getProcessInfo")

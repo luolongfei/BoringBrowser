@@ -94,9 +94,16 @@ async def test_http_proxy_rejection_stays_in_one_context(tmp_path):
         try:
             response = await page.goto(ORIGIN + "/reject", timeout=10000)
         except PlaywrightError as exc:
-            assert "ERR_INVALID_AUTH_CREDENTIALS" in str(
-                exc
-            ) or "ERR_PROXY_AUTH_REQUESTED" in str(exc)
+            # Linux system Chrome can map the same verified 407 to a generic
+            # HTTP error. The peer and isolation assertions below are required.
+            assert any(
+                code in str(exc)
+                for code in (
+                    "ERR_INVALID_AUTH_CREDENTIALS",
+                    "ERR_PROXY_AUTH_REQUESTED",
+                    "ERR_HTTP_RESPONSE_CODE_FAILURE",
+                )
+            )
         else:
             assert response is not None and response.status == 407
         assert ("/reject", "denied") in restricted_hits

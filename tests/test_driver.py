@@ -6,6 +6,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from boringbrowser import Driver, Error
+from boringbrowser.driver import _debug_endpoint
 from boringbrowser.server import frontend, supervise
 from boringbrowser.settings import Store, policy, proxy_config
 
@@ -107,7 +108,9 @@ async def test_api_restart_and_scope(tmp_path, sock):
                 p["id"] for p in (await request("/browser/list"))["data"]["list"]
             ] == [first]
             assert not (await request("/browser/open", id=other))["success"]
-            item = (await request("/browser/open", id=first))["data"]
+            opened = await request("/browser/open", id=first)
+            assert opened["success"], opened.get("code")
+            item = opened["data"]
             assert item["ws"].startswith("ws://127.0.0.1:")
             browser = await api.driver.pw.chromium.connect_over_cdp(item["ws"])
             page = browser.contexts[0].pages[0]
@@ -176,3 +179,18 @@ async def test_admin_cooperation(tmp_path, sock):
             assert s.phase == "running"
             assert (await post("logout"))[0] == 200
             assert (await post("v1/groups"))[0] == 401
+
+
+async def test_debug_endpoint_waits_for_complete_file(tmp_path):
+    path = tmp_path / "DevToolsActivePort"
+    url = "/devtools/browser/1f150b9b-1513-4b88-99a6-97b5c1bd019a"
+    task = asyncio.create_task(_debug_endpoint(path))
+    await asyncio.sleep(0.025)
+    path.write_text("43210\n" + url[:24])
+    await asyncio.sleep(0.045)
+    assert not task.done()
+    path.write_text("43210\n" + url)
+    assert await task == "ws://127.0.0.1:43210" + url
+    path.write_text("65536\n" + url)
+    with pytest.raises(Error, match="invalid_debug_endpoint"):
+        await _debug_endpoint(path, timeout=0)
