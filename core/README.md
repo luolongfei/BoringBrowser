@@ -58,6 +58,8 @@ To repeat only packaging and tests, open **Check packaged Chromium** on `main`. 
 
 [Chromium 159.0.8154.112 · Linux x64](https://github.com/luolongfei/BoringBrowser/actions/runs/52743869739) built on standard hosted runners with `image_limit` included and disabled by default. The original build passed 168 functional tests and two native image tests. Common objects through linking took 3 h 5 min. The final ccache counters recorded 46,945 hits in 47,068 cacheable calls, including the sample. [Headless measurements](../docs/benchmark.en.md) cover the full browser.
 
+The [0.3.9 recheck](https://github.com/luolongfei/BoringBrowser/actions/runs/52783062767) passed 175 functional tests, two native driver tests and three image scenarios. It reused the Chromium binary and added the [better_any license](ci/notices/README.md). No resource benchmarks ran.
+
 ## Run a verified candidate
 
 Download `chromium-linux-amd64-portable` and `chromium-candidate-tests` from one trusted, successful run. Extract the artifacts into separate directories named below. On Linux x64 with Docker Compose, stop tasks before switching builds.

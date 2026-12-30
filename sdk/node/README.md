@@ -7,7 +7,7 @@ npm --prefix sdk/node ci
 npm --prefix sdk/node run build
 ```
 
-Run the examples from `sdk/node`.
+Run either driver example as a `.mjs` file from `sdk/node`. If you installed the SDK tarball in another project, import from `@boringbrowser/sdk` there.
 
 ## Shared driver
 
@@ -44,7 +44,6 @@ try {
     mode: "temporary",
     locale: "en-US",
     platform: "Test",
-    tags: ["smoke"],
     startup: { waitMs: 5000 },
     browsing: { blockMedia: true },
   });
@@ -54,9 +53,13 @@ try {
       const context = await session.newContext({
         preferences: { colorScheme: "dark" },
       });
-      const page = await context.newPage();
-      await page.setContent("<h1>Ready</h1>");
-      return page.innerText("h1");
+      try {
+        const page = await context.newPage();
+        await page.setContent("<h1>Ready</h1>");
+        return await page.innerText("h1");
+      } finally {
+        await context.close();
+      }
     },
     { preferences: { timezoneId: "UTC" } },
   );
@@ -94,13 +97,13 @@ if (selected) await client.stop(selected);
 ## Usage
 
 - Close the client in the outermost `finally`, after `task()` or `withConnection()` returns.
-- `groups()`, `environments({ groupId, name, ids })` and `instances()` list authorized groups, profiles and active instances. All filters are optional.
+- `groups()`, `environments({ groupId, name, ids })` and `instances()` list authorized groups, profiles and active instances. Omit `ids` for all matches. Pass `[]` for none. Explicit `ids: undefined` is invalid.
 - `create`, `detail` and `edit` return one profile. Its `proxy` is `null` or `{ server, authenticated }`. Instance summaries omit CDP tickets.
 - `await client.withConnection(id, session => session.page.title(), { instanceId })` borrows a running browser and disconnects when the callback ends, including on failure. Omit `instanceId` to use the current instance. With manual `connect()`, call `disconnect()` in `finally`.
 - `task(id, callback, options)` returns the callback result and finishes on success or failure. A callback error takes priority over cleanup errors. Temporary and persistent browsers stop. Resident browsers stay open. The driver reclaims a task after 60 seconds if neither CDP nor a human operator took control.
-- If the same client successfully ends the same instance with `session.stop()`, `session.finish()` or `client.stop(instance)`, task exit only disconnects. You can start a replacement before the callback returns.
+- After a successful `session.stop()`, `session.finish()` or `client.stop(instance)` for the same instance, task exit only disconnects. A resident browser keeps its profile in use until stopped.
 - If another client stops the instance, automatic finish reports `not_running` or `instance_changed` after a restart. Explicit `session.stop()` and `session.finish()` still accept `not_running`.
-- Automatic cleanup skips instances claimed by another client or operator. This protection requires both SDK and driver 0.3.6 or later. Manual `stop()` and `finish()` still target the selected instance.
+- With SDK and driver 0.3.6+, a failed attachment leaves the browser open if another client connected or an operator confirmed a handoff. After a normal handoff returns, task exit follows the selected lifecycle.
 - `delete(id)` permanently removes a stopped profile and its data directory. Active profiles return `environment_busy`.
 - `await session.resources()` or `await client.resources(instance)` samples the Linux process tree for about 0.5 s. Missing `pssMiB` or `cpuPercent` values are `null`. Other driver platforms return `resources_unavailable`.
 - `Client.local({ maxInstances: 8, maxStarting: 2 })` allows eight instances and two simultaneous starts. Both limits default to unlimited. Set `waitMs` to wait for capacity or receive `instance_limit` or `startup_limit` immediately. The local driver starts Playwright on the first launch and releases it after `BB_IDLE_SECONDS` of inactivity (default 60).
@@ -111,7 +114,7 @@ if (selected) await client.stop(selected);
 - Launch-time `browsing` overrides individual profile flags. New contexts inherit the session’s browsing settings.
 - `ignoreUrls: true` skips startup pages. Choose either `startup.restoreTabs` or `startup.clearHistory`.
 - `startupCookies` queues authorized test cookies for one import before navigation on the next successful launch. Profiles expose only `pendingCookieCount`. Pass `[]` to cancel the import.
-- `newContext(proxy)` and `newContext({ proxy, preferences })` both accept HTTP or SOCKS5 proxies.
+- `newContext(proxy)` and `newContext({ proxy, preferences })` override the launch proxy for one context. Use an HTTP, HTTPS or SOCKS5 `server` URL with a port. For authentication, supply both `username` and `password` separately.
 - Call `checkpoint()` before handing control to the console. After `finish()`, reconnect with `client.connect(id)` or pin the resident instance with `client.connect(id, { instanceId })`. A replacement returns `instance_changed`. Use `stop()` to end the instance. Closing a local client stops its driver. Closing a remote client cancels its pending requests and leaves the shared driver running.
 
 Run the local and HTTP tests from the repository root with `PYTHON="$PWD/.venv/bin/python" node sdk/node/test.mjs`.

@@ -15,7 +15,7 @@
 | `finish` | 结束任务，临时和持久化实例停止，常驻实例保留 |
 | `stop` | 关闭指定实例，含常驻实例，无需连接 CDP |
 
-环境重启后，旧 `instanceId` 会触发 `instance_changed`。重新核对列表，勿自动改用新实例。人工接管不会更改实例 ID，显式结束前请确认使用权。
+正常交还保留 `instanceId`。重启实例或常驻自动化任务[接管超时](api.md#人工接管)会更换 ID。遇到 `instance_changed` 时重新查询列表，确认目标后再重连、结束任务或关闭实例。
 
 ## Python
 
@@ -70,9 +70,11 @@ asyncio.run(main())
 ```js
 import { Client } from "./dist/index.js";
 
+const key = process.env.BB_API_KEY;
+if (!key) throw new Error("Set BB_API_KEY");
 const client = Client.remote(
   process.env.BB_API_URL ?? "http://127.0.0.1:8831",
-  process.env.BB_API_KEY,
+  key,
 );
 const [action, id, instanceId] = process.argv.slice(2);
 try {
@@ -104,6 +106,6 @@ try {
 
 Node 的 `finish` 通过借用的会话执行。每个实例同时只允许一个 CDP 连接。先断开原连接，再借用。退出借用或任务后再关闭客户端。
 
-在 `client.task` 回调里，同一客户端通过 `session.stop()`、`session.finish()` 或 `client.stop(row)` 成功结束原实例后，可以立即启动替代实例。旧任务退出时只断开连接。
+在 `client.task` 回调里，同一客户端对原实例成功执行 `session.stop()`、`session.finish()` 或 `client.stop(row)` 后，退出时不会重复结束任务。常驻实例在 `finish` 后仍占用环境，重启前请先调用 `stop`。
 
 参见[启动与自动清理](api.md#http)。

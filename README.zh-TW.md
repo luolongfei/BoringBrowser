@@ -25,7 +25,7 @@
 
 ## 在本機啟動
 
-以非 root 帳號在儲存庫根目錄執行，無須啟動服務。
+以非 root 帳號在儲存庫根目錄執行，無須啟動服務。此範例使用獨立的 `Driver` 在無介面模式下執行，[開啟桌面視窗](docs/desktop.md)需安裝完整版 Chromium。
 
 ```sh
 python3.12 -m venv .venv
@@ -49,12 +49,19 @@ PY
 
 ## Docker 部署
 
-首次執行 `init_env.py` 會建立 `.env`。需要管理後台時，再執行最後一道指令。
+在儲存庫根目錄啟動驅動程式與 API，保留現有的 `.env` 設定。
 
 ```sh
-python3 tools/init_env.py
-docker compose up -d --build --wait
-docker compose --profile admin up -d --build --wait admin
+[ -f .env ] || python3 tools/init_env.py
+docker compose config --quiet
+docker compose up -d --build --wait driver api
+docker compose ps
+```
+
+驅動程式就緒後，可視需要啟動管理後台。
+
+```sh
+docker compose --profile admin up -d --build --no-deps --wait admin
 ```
 
 | 服務 | 本機連接埠 | 存取方式 |
@@ -63,4 +70,4 @@ docker compose --profile admin up -d --build --wait admin
 | HTTP API | 8831 | 依環境群組授權的 API 金鑰 |
 | [管理後台](http://127.0.0.1:8832/) | 8832 | `BB_ADMIN_PASSWORD` |
 
-[桌面瀏覽](docs/desktop.md) · [部署](docs/deployment.md) · [Python 與 HTTP](docs/api.md) · [TypeScript](sdk/node/README.md) · [比特瀏覽器 API 相容性](docs/bitbrowser-api-compatibility.md) · [資源用量實測](docs/benchmark.md) · [核心編譯](core/README.md)
+[桌面瀏覽](docs/desktop.md) · [環境編輯器](docs/editor.md) · [部署](docs/deployment.md) · [Python 與 HTTP](docs/api.md) · [TypeScript](sdk/node/README.md) · [比特瀏覽器 API 相容性](docs/bitbrowser-api-compatibility.md) · [資源用量實測](docs/benchmark.md) · [核心編譯](core/README.md)

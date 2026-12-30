@@ -25,7 +25,7 @@
 
 ## 로컬에서 브라우저 실행
 
-일반 사용자 계정으로 저장소 최상위 디렉터리에서 실행하세요. 별도의 서버는 필요하지 않습니다.
+일반 사용자 계정으로 저장소 최상위 디렉터리에서 실행하세요. 별도의 서버는 필요하지 않습니다. 이 예제는 독립형 `Driver`로 창 없이 실행되며, [데스크톱 창을 열려면](docs/desktop.md) Chromium 전체 버전을 설치해야 합니다.
 
 ```sh
 python3.12 -m venv .venv
@@ -49,12 +49,19 @@ PY
 
 ## Docker로 서비스 실행
 
-처음 한 번만 `init_env.py`를 실행해 `.env`를 만드세요. 웹 콘솔도 사용하려면 마지막 명령까지 실행하세요.
+저장소 루트에서 드라이버와 API를 시작합니다. 기존 `.env` 설정은 유지됩니다.
 
 ```sh
-python3 tools/init_env.py
-docker compose up -d --build --wait
-docker compose --profile admin up -d --build --wait admin
+[ -f .env ] || python3 tools/init_env.py
+docker compose config --quiet
+docker compose up -d --build --wait driver api
+docker compose ps
+```
+
+드라이버가 준비되면 필요에 따라 웹 콘솔을 시작하세요.
+
+```sh
+docker compose --profile admin up -d --build --no-deps --wait admin
 ```
 
 | 서비스 | 로컬 포트 | 접속 방식 |
@@ -63,4 +70,4 @@ docker compose --profile admin up -d --build --wait admin
 | HTTP API | 8831 | 프로필 그룹별로 권한을 지정한 API 키 |
 | [웹 콘솔](http://127.0.0.1:8832/) | 8832 | `BB_ADMIN_PASSWORD` |
 
-[데스크톱](docs/desktop.md) · [배포](docs/deployment.en.md) · [Python 및 HTTP](docs/api.en.md) · [TypeScript](sdk/node/README.md) · [BitBrowser 호환성](docs/bitbrowser-api-compatibility.md) · [벤치마크](docs/benchmark.md) · [Chromium 빌드](core/README.md)
+[데스크톱](docs/desktop.md) · [프로필 편집기](docs/editor.en.md) · [배포](docs/deployment.en.md) · [Python 및 HTTP](docs/api.en.md) · [TypeScript](sdk/node/README.md) · [BitBrowser 호환성](docs/bitbrowser-api-compatibility.md) · [벤치마크](docs/benchmark.en.md) · [Chromium 빌드](core/README.md)

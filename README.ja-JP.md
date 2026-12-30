@@ -25,7 +25,7 @@
 
 ## ローカルでブラウザを起動
 
-一般ユーザーでリポジトリのルートディレクトリから実行します。サーバーは不要です。
+一般ユーザーでリポジトリのルートディレクトリから実行します。サーバーは不要です。この例は独立した `Driver` で動作するヘッドレス構成のため、[ウィンドウを開く](docs/desktop.md)には Chromium 本体を追加でインストールしてください。
 
 ```sh
 python3.12 -m venv .venv
@@ -49,12 +49,19 @@ PY
 
 ## Docker でサービスを起動
 
-初回のみ `init_env.py` を実行して `.env` を作成します。Web コンソールも使う場合は、最後のコマンドまで実行してください。
+リポジトリのルートでドライバーと API を起動します。既存の `.env` はそのまま使います。
 
 ```sh
-python3 tools/init_env.py
-docker compose up -d --build --wait
-docker compose --profile admin up -d --build --wait admin
+[ -f .env ] || python3 tools/init_env.py
+docker compose config --quiet
+docker compose up -d --build --wait driver api
+docker compose ps
+```
+
+ドライバーの準備が整ったら、必要に応じて Web コンソールを起動します。
+
+```sh
+docker compose --profile admin up -d --build --no-deps --wait admin
 ```
 
 | サービス | ローカルポート | 接続方法 |
@@ -63,4 +70,4 @@ docker compose --profile admin up -d --build --wait admin
 | HTTP API | 8831 | プロファイルグループ単位で権限を設定した API キー |
 | [Web コンソール](http://127.0.0.1:8832/) | 8832 | `BB_ADMIN_PASSWORD` |
 
-[デスクトップ](docs/desktop.md) · [デプロイ](docs/deployment.en.md) · [Python と HTTP](docs/api.en.md) · [TypeScript](sdk/node/README.md) · [BitBrowser との互換性](docs/bitbrowser-api-compatibility.md) · [ベンチマーク](docs/benchmark.md) · [Chromium のビルド](core/README.md)
+[デスクトップ](docs/desktop.md) · [プロファイルエディター](docs/editor.en.md) · [デプロイ](docs/deployment.en.md) · [Python と HTTP](docs/api.en.md) · [TypeScript](sdk/node/README.md) · [BitBrowser との互換性](docs/bitbrowser-api-compatibility.md) · [ベンチマーク](docs/benchmark.en.md) · [Chromium のビルド](core/README.md)

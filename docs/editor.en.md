@@ -9,7 +9,7 @@ Create and edit use the same right drawer. Select a section or scroll. Back, swi
 | Basics | Name, group, tags, platform, notes, lifecycle, wait time, start URLs, copy ID | New groups and tags persist even if you discard the profile draft. Select up to three tags and 12 HTTP(S) URLs. One instance per profile. Wait 0–3,600 s with millisecond precision. |
 | Account | Store, replace or remove a username, password and 2FA secret | Replacement clears omitted fields. Use Remove to clear all. Viewing requires the admin password. Hidden after 60 seconds or on tab switch. No automated login, code generation or sync. |
 | Cookies | Paste, group, validate, back up draft entries, discard pending entries | Clear on request, import before navigation, consume on successful launch. Manage running contexts separately. |
-| Proxy | Direct, HTTP(S), SOCKS5, IPv4/IPv6, authentication, paste, copy address, library and checks | Copy an address from a profile or a complete route from the encrypted library. Checks require [your endpoint](deployment.en.md). |
+| Proxy | Direct, HTTP(S), SOCKS5, IPv4/IPv6, authentication, paste, copy address, library and checks | Under **Proxy source**, selecting another profile copies only its proxy address. Only entries from the encrypted **Proxy library** include saved credentials. Checks require [your endpoint](deployment.en.md). |
 | Launch check | Stop on connection failure | Send HEAD over the selected route to your endpoint. A timeout, TLS failure or non-2xx response blocks cookie import and start pages. |
 | Proxy library | Save, find, select, rename, replace or delete a route | Renaming retains credentials. Check both addresses before replacing the whole entry. Changes take effect immediately. Existing profiles keep their own copies. |
 | Browsing | Local start page, block images, mute, deny notifications, clipboard permissions, restore tabs, clean up on launch | Block clipboard reads or both reads and writes. |
@@ -22,7 +22,7 @@ Create and edit use the same right drawer. Select a section or scroll. Back, swi
 
 Cancel an edit or a copy opened from profile details to return to that profile. Saving returns to the list.
 
-Choose **Reuse settings** in the profile details to copy the group, tags, browser preferences and window settings. Names, accounts, cookies, URLs, proxy routes, startup cleanup and browsing data stay separate. For a proxied source, select a new route or explicitly switch to direct.
+Choose **Reuse settings** in the profile details to copy the group, tags, browser preferences and window settings. The draft excludes names, notes, accounts, cookies, URLs, startup cleanup settings and browsing data. It also excludes the original proxy address and credentials. If the source uses a proxy, select a route or explicitly switch to **Direct**.
 
 After a create timeout, retry the original draft in the same drawer. A matching receipt returns the original profile. Check the list after a driver restart or an expired receipt.
 

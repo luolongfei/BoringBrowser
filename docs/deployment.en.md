@@ -12,12 +12,12 @@
 
 ## Docker Compose
 
-Run from the repository root with Compose and Engine versions supporting `start_interval`. The Linux/macOS initializer requires hard links and never overwrites `.env`.
+Run from the repository root. Compose and Engine must support `start_interval`. Setup requires hard links. The project name defaults to `boringbrowser`. Give each deployment on the same host a distinct, stable `COMPOSE_PROJECT_NAME` to keep containers and volumes separate.
 
 ```sh
-python3 tools/init_env.py
+[ -f .env ] || python3 tools/init_env.py
 docker compose config --quiet
-docker compose up -d --build --wait
+docker compose up -d --build --wait driver api
 docker compose ps
 ```
 
@@ -42,9 +42,9 @@ The visible console polls every 8 seconds. Unchanged lists return a revision onl
 
 Keep `.env` private (`0600`). [Shell variables override the file](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/). For [Compose secrets](https://docs.docker.com/compose/how-tos/use-secrets/), mount the files in the Compose configuration, set `BB_KEYS_FILE` on the driver and `BB_ADMIN_PASSWORD_FILE` on the console, then remove the plaintext variables.
 
-[Mount a verified Chromium build](../core/README.md#run-a-verified-candidate) from its portable archive on Linux x64. Do not install the intermediate `.deb`. Its scripts modify system repositories. The default image uses Headless Shell.
+The default driver image uses Headless Shell. On Linux x64, [mount full Chromium read-only](../core/README.md#run-a-verified-candidate). The candidate image is `<project>-candidate-driver:local`. For every candidate command, keep `BB_ENGINE_ROOT` set and load `compose.yaml` followed by `compose.candidate.yaml`. Avoid the intermediate `.deb`. Its scripts modify system repositories.
 
-After extraction, use the [offline check](../tools/verify_engine.py) to validate runtime files, licenses and permissions. New candidates record the executable digest in `candidate-report/engine.json`. Compare `chrome_sha256` across repacks. The `archive` digest covers the entire archive.
+Use both artifacts from the same successful verification run. After extraction, [check files, licenses and permissions](../tools/verify_engine.py). Pass the test artifact’s `candidate.txt` to `--report` and the portable package’s outer `SHA256SUMS` to `--manifest`. Compare `chrome_sha256` in `candidate-report/engine.json` across repacks.
 
 ## Standalone driver and API
 
@@ -65,7 +65,7 @@ python3.12 -m venv .venv
 .venv/bin/python -m pip install -c constraints.txt ./*.whl
 ```
 
-Install Chromium Headless Shell. Standalone commands ignore Compose’s `.env`. Create a private key file once.
+Install Headless Shell by default. If full Chromium and its system dependencies are ready, run `export BB_CHROME=/absolute/path/to/chrome` in the driver terminal and skip the first line. Standalone commands ignore Compose’s `.env`. Create the private key file once.
 
 ```sh
 .venv/bin/python -m playwright install --with-deps --only-shell chromium
@@ -95,6 +95,8 @@ BB_KEYS_FILE="$PWD/.env.keys" .venv/bin/boringbrowser driver
 - For direct TLS on standalone services, set `BB_HOST` to a private address. Set both `BB_TLS_CERT` (certificate chain) and `BB_TLS_KEY` (key file) in each process. Clients must trust the certificate and match its hostname. Override ports with `BB_CDP_PORT` and `BB_API_PORT`. With TLS, local CDP defaults to `wss://`. For any bind address other than `127.0.0.1`, the driver requires `BB_CDP_URL`, for example `wss://driver.example.test:8830`. The default Compose file does not pass certificate settings.
 
 ## Access and recovery
+
+**Downgrades** · 0.3.8 rejects a nonzero `diskCacheMiB` saved in 0.3.9. Before downgrading, stop affected profiles in 0.3.9, restore the default disk cache setting and save. Passing `0` at launch affects only that run.
 
 - `BB_KEYS` maps API keys of at least 24 ASCII characters to lists of group IDs. The initial key covers `default` only. Use `"*"` for all groups. `/browser/close/all` affects all authorized windows, including those opened manually.
 - POST `{}` to `/health` with `Content-Type: application/json` and `X-Api-Key`. Expect `success=true`. Without a key, expect HTTP 401.

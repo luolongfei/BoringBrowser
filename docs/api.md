@@ -14,6 +14,7 @@ async def main():
     async with Client(url, os.environ["BB_API_KEY"]) as api:
         env = await api.create(name="Demo", mode="temporary")
         async with api.task(env["id"], wait_ms=5000) as task:
+            await task.checkpoint()
             await task.page.set_content("<button>Save</button>")
             await task.checkpoint()
             await task.page.get_by_role("button", name="Save").click()
@@ -58,7 +59,7 @@ await api.update_tags(env_id, add=[tag["id"]])
 
 ## HTTP
 
-发送 JSON POST，带 `Content-Type: application/json` 和 `X-Api-Key`，无参数时传 `{}`。检查 HTTP 状态和 `success`，成功取 `data`，失败读 `code` 和 `msg`。
+API 默认地址为 `http://127.0.0.1:8831`。发送 JSON POST，带 `Content-Type: application/json` 和 `X-Api-Key`，无参数时传 `{}`。检查 HTTP 状态和 `success`，成功取 `data`，失败读 `code` 和 `msg`。
 
 | 路径 | 参数与行为 |
 | --- | --- |
@@ -83,7 +84,9 @@ await api.update_tags(env_id, add=[tag["id"]])
 
 Cookie 接口仅接受 `/v1/instances` 列出的 `context`。CDP 创建的上下文直接调用 SDK 的 `context.cookies()`。
 
-操作运行中的任务时同时传 `id` 和 `instanceId`，防止误操作新实例。`data.ws` 仅可用一次，60 秒内连接。重连前先断开已有连接。禁止记录连接地址和凭据。
+操作运行中实例时同时传 `id` 和 `instanceId`。在 60 秒内使用 `/v1/start` 或 `/v1/connect` 返回的完整 `data.ws`。每张票据仅可握手一次，重连前先断开已有连接。
+
+CDP 默认端口为 8830。若需查询连接地址，将 `ws` 换成 `http`、`wss` 换成 `https`，保留票据路径并追加 `/json/version`。原生客户端用 GET 获取 `webSocketDebuggerUrl`，查询不消耗票据。勿向 CDP 发送 `X-Api-Key`，勿记录连接地址和凭据。
 
 `/v1/start` 默认允许独立运行。两种 SDK 的 `client.task` 和 Python 的 `client.cdp_task` 自动传 `requireAttachment: true`。启动后 60 秒内没有成功连接 CDP，也没有确认人工接管时，驱动回收该实例。已接管的任务按[接管规则](#人工接管)处理。关闭远程客户端会取消本客户端的等待，已提交的操作不会自动重试。SDK 只返回已知错误码，其他错误码统一显示 `request_failed`。
 
@@ -93,7 +96,8 @@ Cookie 接口仅接受 `/v1/instances` 列出的 `context`。CDP 创建的上下
 
 - `mode` 取 `temporary`、`persistent`、`resident`。保存环境默认按需持久化，匿名启动默认临时。
 - `policy` 取 `fixed`、`random`、`auto`。自动策略仅在临时实例启动时重新抽取测试视口。`size` 为 `[宽, 高]`，每边 320–4096 像素。
-- `proxy` 接受 `server`（带端口的 HTTP、HTTPS 或 SOCKS5 地址），可附 `username` 和 `password`。启动参数仅本次生效。上下文默认继承本次代理。用 `task.new_context(proxy=...)` 单独指定，认证失败不会回退到原代理。管理 API 不返回保存的凭据。CDP 允许完整控制浏览器，只授予可信程序。
+- `proxy.server` 接受带端口的 HTTP、HTTPS 或 SOCKS5 地址。认证时分别传入 `username` 和 `password`，两者须成对提供。编辑环境时传 `proxy: null` 可清除代理。启动默认继承环境代理，另传代理仅本次生效。
+- 上下文默认继承本次代理。`await task.new_context(proxy=...)` 仅覆盖新上下文，认证失败不会回退。重连不能更换代理。管理 API 不返回保存的凭据。CDP 可完全控制浏览器，只授予可信程序。
 - 新建或编辑时直接传 `locale`、`timezoneId`、`colorScheme`、`reducedMotion`。启动和新上下文用 `preferences` 覆盖选定字段。
 - `wait_ms` 取 0 至 3600000 毫秒，继承 `startup.waitMs`，默认 0。环境占用和[两项容量限制](deployment.md)共用这段时间。设为 0 时，环境占用返回 409，实例总数或同时启动数已满分别返回 429 `instance_limit` 或 `startup_limit`。等待超时返回 408 `wait_timeout`。
 - `platform` 为平台名称，`tags` 为标签 ID 数组。平台账号仅管理员可用。
@@ -108,7 +112,7 @@ Cookie 接口仅接受 `/v1/instances` 列出的 `context`。CDP 创建的上下
 | 权限与隐私 | `blockNotifications`、`blockClipboard`、`blockClipboardRead`、`blockCamera`、`blockLocation`、`blockMicrophone`、`doNotTrack` |
 | 浏览器 | `disableGpu`、`memorySaver`、`diskCacheMiB`、`blockTranslation`、`blockPasswordPrompt` |
 
-`browsing.diskCacheMiB` 向完整 Chromium 请求 1–2047 MiB 的[磁盘缓存](https://raw.githubusercontent.com/chromium/chromium/320e043c27115e490236803d38a3bac84239eff5/components/policy/resources/templates/policy_definitions/Miscellaneous/DiskCacheSize.yaml)。启动传 `0` 可临时恢复默认。返回值只表示请求，实际用量可超出。Headless Shell 可能忽略此项。
+`browsing.diskCacheMiB` 向完整 Chromium 请求 1–2047 MiB 的[磁盘缓存](https://raw.githubusercontent.com/chromium/chromium/320e043c27115e490236803d38a3bac84239eff5/components/policy/resources/templates/policy_definitions/Miscellaneous/DiskCacheSize.yaml)，实际用量可超出。启动传 `0` 仅本次恢复浏览器默认值，实例信息会省略该字段。此设置不会切换内核，Headless Shell 可能忽略它。
 
 `startup.windowSize` 指定桌面窗口初始外框，如 `[1280, 720]`。宽度 500–8192，高度 200–8192。省略时由系统决定。无头模式使用 `size`。
 
@@ -131,6 +135,6 @@ async with api.task(env_id, preferences=prefs) as task:
 
 程序启动的实例、曾建立 CDP 连接或调用过 `checkpoint()` 的实例需要脚本确认暂停。后台在收到接管票据后才用首次心跳请求暂停。未确认收票的申请最多保留 10 秒，脚本继续运行。
 
-在可暂停的步骤前调用 `checkpoint()`。交还后重新读取页面。已确认接管的任务断线超过 `BB_RECONNECT_SECONDS`（默认 300 秒）后结束，仅常驻实例保留页面，可用 `connect` 接回。
+在可暂停的步骤前调用 `checkpoint()`。交还后重新读取页面。已确认接管的自动化任务若超过 `BB_RECONNECT_SECONDS`（默认 300 秒）未收到心跳，临时和持久化实例停止。常驻实例保留页面并更换 `instanceId`，重连前请查 `/v1/instances`。
 
 接管后可用滚轮、触控板或单指滑动。将焦点移到画面上后，可用翻页键和方向键滚动。

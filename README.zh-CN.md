@@ -25,7 +25,7 @@
 
 ## 本地启动
 
-在仓库根目录用非 root 账户执行，无需启动服务。
+在仓库根目录用非 root 账户执行，无需启动服务。本例用独立的 `Driver` 无界面运行，[打开桌面窗口](docs/desktop.md)需安装完整的 Chromium。
 
 ```sh
 python3.12 -m venv .venv
@@ -49,12 +49,19 @@ PY
 
 ## Docker 部署
 
-首次运行 `init_env.py` 生成 `.env`。需要管理后台时再执行最后一条命令。
+在仓库根目录启动驱动和 API，保留已有的 `.env` 配置。
 
 ```sh
-python3 tools/init_env.py
-docker compose up -d --build --wait
-docker compose --profile admin up -d --build --wait admin
+[ -f .env ] || python3 tools/init_env.py
+docker compose config --quiet
+docker compose up -d --build --wait driver api
+docker compose ps
+```
+
+驱动就绪后，按需启动管理后台。
+
+```sh
+docker compose --profile admin up -d --build --no-deps --wait admin
 ```
 
 | 服务 | 本机端口 | 访问方式 |

@@ -25,7 +25,7 @@
 
 ## Local browser
 
-Run from the repository root as a non-root user. No server required.
+Run from the repository root as a non-root user. No server required. This example uses a standalone headless `Driver`, and [desktop windows](docs/desktop.md) require full Chromium.
 
 ```sh
 python3.12 -m venv .venv
@@ -49,12 +49,19 @@ PY
 
 ## Docker services
 
-Run `init_env.py` once to create `.env`. The last command adds the optional console.
+Start the driver and API from the repository root. Existing `.env` settings are preserved.
 
 ```sh
-python3 tools/init_env.py
-docker compose up -d --build --wait
-docker compose --profile admin up -d --build --wait admin
+[ -f .env ] || python3 tools/init_env.py
+docker compose config --quiet
+docker compose up -d --build --wait driver api
+docker compose ps
+```
+
+Once the driver is healthy, you can start the optional console.
+
+```sh
+docker compose --profile admin up -d --build --no-deps --wait admin
 ```
 
 | Service | Local port | Access |

@@ -15,7 +15,7 @@ Run the script without arguments. Each line shows the profile `id` and its curre
 | `finish` | End the task. Temporary and persistent instances stop. Resident instances stay open. |
 | `stop` | Close the selected instance, including a resident one, without attaching to CDP |
 
-After a restart, the old `instanceId` returns `instance_changed`. Check the list again before selecting the replacement. A human handoff keeps the same instance ID. Confirm ownership before an explicit stop or finish.
+A normal handoff keeps the same `instanceId`. A restart or a [handoff timeout](api.en.md#handoff) on a resident automation task changes it. On `instance_changed`, list instances again and confirm the target before reconnecting, finishing or stopping.
 
 ## Python
 
@@ -70,9 +70,11 @@ Inside `task` or `cdp_task`, a successful `stop` or `finish` by the same client 
 ```js
 import { Client } from "./dist/index.js";
 
+const key = process.env.BB_API_KEY;
+if (!key) throw new Error("Set BB_API_KEY");
 const client = Client.remote(
   process.env.BB_API_URL ?? "http://127.0.0.1:8831",
-  process.env.BB_API_KEY,
+  key,
 );
 const [action, id, instanceId] = process.argv.slice(2);
 try {
@@ -104,6 +106,6 @@ try {
 
 Node runs `finish` through the borrowed session. Each instance allows one CDP connection at a time. Disconnect the previous client before borrowing. Close your client after the callback or task returns.
 
-Inside a `client.task` callback, once the same client successfully ends the original instance with `session.stop()`, `session.finish()` or `client.stop(row)`, you can start a replacement immediately. The old task only disconnects on exit.
+Inside `client.task`, a successful `session.stop()`, `session.finish()` or `client.stop(row)` for the same instance prevents a second finish on exit. To restart a resident browser, call `stop` first. Finishing leaves its profile in use.
 
 See [launch and automatic cleanup](api.en.md#http).

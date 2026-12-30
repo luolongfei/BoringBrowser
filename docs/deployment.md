@@ -12,12 +12,12 @@
 
 ## Docker Compose
 
-在仓库根目录运行。Compose 和 Engine 需支持 `start_interval`。初始化依赖硬链接，已有 `.env` 时跳过首行。
+在仓库根目录运行。Compose 和 Engine 需支持 `start_interval`。初始化需要硬链接。默认项目名为 `boringbrowser`。若同机有多套部署，请为每套设置不同的 `COMPOSE_PROJECT_NAME`，后续保持一致，避免复用容器和数据卷。
 
 ```sh
-python3 tools/init_env.py
+[ -f .env ] || python3 tools/init_env.py
 docker compose config --quiet
-docker compose up -d --build --wait
+docker compose up -d --build --wait driver api
 docker compose ps
 ```
 
@@ -42,9 +42,9 @@ docker compose --profile admin up -d --build --no-deps --wait admin
 
 `.env` 权限为 `0600`。[同名环境变量优先](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/)。改用 [Compose secrets](https://docs.docker.com/compose/how-tos/use-secrets/) 时，在 Compose 配置中挂载密钥，分别给驱动和后台设置 `BB_KEYS_FILE`、`BB_ADMIN_PASSWORD_FILE`，移除明文变量。
 
-[自编译 Chromium](../core/README.md#run-a-verified-candidate) 使用便携包只读挂载到 Linux x64 驱动。请勿安装中间产物 `.deb`，其安装脚本会修改系统软件源。默认镜像使用 Headless Shell。
+默认驱动镜像使用 Headless Shell。Linux x64 上可[只读挂载完整 Chromium](../core/README.md#run-a-verified-candidate)。候选镜像名为 `<项目名>-candidate-driver:local`。每次操作候选版时保留 `BB_ENGINE_ROOT`，依次加载 `compose.yaml` 和 `compose.candidate.yaml`。请勿安装会修改系统软件源的中间产物 `.deb`。
 
-解压后先用[离线检查](../tools/verify_engine.py)核对运行文件、许可和权限。新版候选的 `candidate-report/engine.json` 记录内核摘要。重新打包后用 `chrome_sha256` 对比内核，`archive` 仅标识整个压缩包。
+从同一次成功复验获取两个制品。解压后用[离线检查](../tools/verify_engine.py)核对文件、许可和权限。`--report` 指向测试制品的 `candidate.txt`，`--manifest` 指向便携包外层的 `SHA256SUMS`。重新打包后用 `candidate-report/engine.json` 的 `chrome_sha256` 对比内核。
 
 ## 独立驱动与 API
 
@@ -65,7 +65,7 @@ python3.12 -m venv .venv
 .venv/bin/python -m pip install -c constraints.txt ./*.whl
 ```
 
-安装 Chromium Headless Shell。独立服务不读取 Compose 的 `.env`。仅首次生成密钥文件。
+默认安装 Headless Shell。若已有完整 Chromium 和系统依赖，在驱动终端执行 `export BB_CHROME=/实际路径/chrome`，跳过第一行。独立服务不读取 Compose 的 `.env`。仅首次生成密钥文件。
 
 ```sh
 .venv/bin/python -m playwright install --with-deps --only-shell chromium
@@ -95,6 +95,8 @@ BB_KEYS_FILE="$PWD/.env.keys" .venv/bin/boringbrowser driver
 - 独立服务可直接启用 TLS。两个进程各自设置 `BB_HOST` 为内网地址，`BB_TLS_CERT` 和 `BB_TLS_KEY` 须成对指向证书链和私钥文件。客户端须信任证书且主机名匹配。端口由 `BB_CDP_PORT` 和 `BB_API_PORT` 指定。启用 TLS 后本机 CDP 默认用 `wss://`。驱动监听地址非 `127.0.0.1` 时必须设置 `BB_CDP_URL`，例如 `wss://driver.example.test:8830`。默认 Compose 不传入证书配置。
 
 ## 权限与恢复
+
+**降级提醒**　0.3.8 不识别 0.3.9 持久保存的非零 `diskCacheMiB`。降级前请在 0.3.9 停止受影响的环境，将磁盘缓存恢复默认并保存。启动时传 `0` 只影响当次。
 
 - `BB_KEYS` 将至少 24 个 ASCII 字符的密钥映射到分组 ID 列表。初始密钥只管 `default`，全组权限用字符串 `"*"`。跨组关闭遵循[授权范围](bitbrowser-api-compatibility.md)，包括手动打开的窗口。
 - 向 `/health` POST `{}`，带 `Content-Type: application/json` 和 `X-Api-Key`，预期 `success=true`。无密钥返回 401。

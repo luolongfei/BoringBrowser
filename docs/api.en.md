@@ -14,6 +14,7 @@ async def main():
     async with Client(url, os.environ["BB_API_KEY"]) as api:
         env = await api.create(name="Demo", mode="temporary")
         async with api.task(env["id"], wait_ms=5000) as task:
+            await task.checkpoint()
             await task.page.set_content("<button>Save</button>")
             await task.checkpoint()
             await task.page.get_by_role("button", name="Save").click()
@@ -58,7 +59,7 @@ List with `groups()` and `tags()`. Update with `edit_group()` and `edit_tag()`. 
 
 ## HTTP
 
-Send JSON POST requests with `Content-Type: application/json` and `X-Api-Key`. Send `{}` for empty requests. Check HTTP status and `success`. Read `data` on success, `code` and `msg` on failure.
+The API defaults to `http://127.0.0.1:8831`. Send JSON POST requests with `Content-Type: application/json` and `X-Api-Key`. Send `{}` for empty requests. Check HTTP status and `success`. Read `data` on success, `code` and `msg` on failure.
 
 | Path | Request or result |
 | --- | --- |
@@ -74,7 +75,7 @@ Send JSON POST requests with `Content-Type: application/json` and `X-Api-Key`. S
 | `/v1/start` | Pass `id`, optional `mode`, `policy`, `proxy`, `preferences`, `browsing`, `wait_ms`, `ignore_urls`, `requireAttachment`, [desktop](desktop.md) `headed` |
 | `/v1/connect` | Obtain a fresh CDP ticket for a running instance |
 | `/v1/checkpoint` | Pause at a safe boundary if an operator requested control |
-| `/v1/finish`, `/v1/stop` | Finish a task or close the browser, including a resident browser |
+| `/v1/finish`, `/v1/stop` | Finish keeps resident browsers open. Stop closes any selected instance. |
 | `/v1/stop-all` | Send `{}` to close every active instance in scope, including manually opened ones. Filters are rejected. |
 | `/v1/cookies/get`, `/v1/cookies/set`, `/v1/cookies/clear` | Read, set or clear cookies. Use `cookies` for the array and `context` for the target. |
 | `/v1/preview` | Sample a viewport without changing the profile |
@@ -83,7 +84,9 @@ Send JSON POST requests with `Content-Type: application/json` and `X-Api-Key`. S
 
 For Cookie operations use a `context` from `/v1/instances`. For CDP-created contexts, call the SDK’s `context.cookies()` directly.
 
-Pass `id` and `instanceId` for running tasks. The latter protects against stale handles. Use `data.ws` once within 60 seconds. Disconnect before reconnecting. Never log the URL or credentials.
+Pass `id` and `instanceId` together to target a running instance. Use the full `data.ws` from `/v1/start` or `/v1/connect` within 60 seconds. Each ticket allows one WebSocket handshake. Disconnect before reconnecting.
+
+CDP defaults to port 8830. For optional discovery, change `ws` to `http` or `wss` to `https`, keep the ticket path and append `/json/version`. A native HTTP client can GET `webSocketDebuggerUrl` there without consuming the ticket. Never send `X-Api-Key` to CDP or log URLs or credentials.
 
 `/v1/start` allows standalone use by default. Both SDKs’ `client.task` and Python’s `client.cdp_task` set `requireAttachment: true`. The driver closes the new instance after 60 seconds unless CDP connects or a human handoff is acknowledged. Closing a remote client withdraws its pending waits. Requests are never replayed automatically. The SDKs map unknown error codes to `request_failed`.
 
@@ -93,7 +96,8 @@ With SDK and driver 0.3.6 or later, automatic cleanup sends the launch response�
 
 - `mode` accepts `temporary`, `persistent` (saved default) or `resident`. Anonymous local launches are temporary.
 - `policy` accepts `fixed`, `random` or `auto`. Auto samples a viewport on each fresh temporary launch and keeps the configured size otherwise. `size` is `[width,height]`, 320–4096 per side.
-- `proxy` takes `server` (HTTP, HTTPS or SOCKS5 URL with port), plus optional `username` and `password`. Launch overrides last one run. Contexts inherit the launch proxy. `await task.new_context(proxy=...)` overrides it without fallback on authentication failure. The management API omits stored credentials. Give CDP access only to trusted clients with full control of the browser.
+- `proxy.server` takes an HTTP, HTTPS or SOCKS5 URL with a port. Supply `username` and `password` together as separate fields. Editing a profile with `proxy: null` clears it. A launch inherits the saved proxy unless you supply another one for that run.
+- Contexts inherit the launch proxy. `await task.new_context(proxy=...)` overrides it for one context without fallback on authentication failure. Reconnecting cannot change the route. The management API omits stored credentials. CDP grants full browser control. Allow only trusted clients.
 - Set `locale`, `timezoneId`, `colorScheme` and `reducedMotion` directly on a profile. Use `preferences` for per-launch or per-context overrides.
 - `wait_ms` (0–3,600,000) inherits `startup.waitMs` or defaults to zero. The profile lock and [both capacity limits](deployment.en.md) share one deadline. Zero returns 409 for a busy profile or 429 with `instance_limit` or `startup_limit` at capacity. An expired wait returns 408 with `wait_timeout`.
 - Set `platform` to a label and `tags` to an array of tag IDs. Account data requires the admin console.
@@ -108,7 +112,7 @@ With SDK and driver 0.3.6 or later, automatic cleanup sends the launch response�
 | Permissions and privacy | `blockNotifications`, `blockClipboard`, `blockClipboardRead`, `blockCamera`, `blockLocation`, `blockMicrophone`, `doNotTrack` |
 | Browser | `disableGpu`, `memorySaver`, `diskCacheMiB`, `blockTranslation`, `blockPasswordPrompt` |
 
-`browsing.diskCacheMiB` requests a [disk cache target](https://raw.githubusercontent.com/chromium/chromium/320e043c27115e490236803d38a3bac84239eff5/components/policy/resources/templates/policy_definitions/Miscellaneous/DiskCacheSize.yaml) of 1–2047 MiB in full Chromium. Pass `0` at launch to use the default for that run. The response echoes the request. Actual usage can exceed it. Headless Shell may ignore it.
+`browsing.diskCacheMiB` requests a [disk cache target](https://raw.githubusercontent.com/chromium/chromium/320e043c27115e490236803d38a3bac84239eff5/components/policy/resources/templates/policy_definitions/Miscellaneous/DiskCacheSize.yaml) of 1–2047 MiB in full Chromium. Actual usage can exceed it. Pass `0` at launch to use the browser default once. The instance then omits this key. The setting never switches engines. Headless Shell may ignore it.
 
 `startup.windowSize` requests an initial desktop window size, e.g. `[1280, 720]`. Width 500–8192, height 200–8192. Omit to let the OS decide. Headless instances use `size`.
 
@@ -131,6 +135,6 @@ The console’s admin-only `/v1/console/start` accepts only `id` and issues no C
 
 Program launches and instances that have accepted CDP or a `checkpoint()` call require a script to confirm the pause. The first heartbeat requests it. Unconfirmed reservations expire within 10 seconds without interrupting the script.
 
-Call `checkpoint()` before each operation that can safely pause. After control returns, read the page again. A confirmed handoff expires after `BB_RECONNECT_SECONDS` (default 300 seconds) without a heartbeat. Expiry stops the task. Resident pages remain available through `connect`.
+Call `checkpoint()` before each operation that can safely pause. After control returns, read the page again. Without a heartbeat for `BB_RECONNECT_SECONDS` (default 300), a confirmed automation handoff expires. Temporary and persistent browsers stop. Resident browsers keep their pages under a new `instanceId`. Check `/v1/instances` before reconnecting.
 
 During handoff, scroll with a mouse, trackpad or one-finger swipe. Focus the preview to use Page Up, Page Down or the arrow keys.
