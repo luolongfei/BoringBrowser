@@ -45,6 +45,38 @@ class CachePartsTest(unittest.TestCase):
         self.assertEqual(len(set(linked)), 9)
         self.assertTrue(all(url.endswith("|read-only") for url in linked))
 
+    def test_read_old_objects_without_changing_current_revision(self):
+        previous = "a" * 40
+        with patch.dict(os.environ, GITHUB_SHA=previous):
+            for name in PARTS:
+                self.create(name)
+        with patch.dict(os.environ, BB_CACHE_REVISION=previous, BB_LINK_RUN="777"):
+            linked = configure(self.base, GRAPH, "link").split()
+            self.assertEqual(len(linked), len(PARTS))
+            self.assertTrue(all(url.endswith("|read-only") for url in linked))
+            self.assertEqual(os.environ["GITHUB_SHA"], "source")
+            with self.assertRaises(ValueError):
+                configure(self.base, "7" * 64, "link")
+            with (
+                patch.dict(os.environ, CCACHE_COMPILERCHECK="other"),
+                self.assertRaises(ValueError),
+            ):
+                configure(self.base, GRAPH, "link")
+            (self.base / "part-7" / "data" / "bucket" / "value").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "verification failed"):
+                configure(self.base, GRAPH, "link")
+        with self.assertRaisesRegex(ValueError, "verification failed"):
+            configure(self.base, GRAPH, "link")
+
+    def test_reject_incomplete_link_parameters(self):
+        for revision, run in [("a" * 40, ""), ("", "123"), ("../invalid", "222")]:
+            with (
+                self.subTest(revision=revision, run=run),
+                patch.dict(os.environ, BB_CACHE_REVISION=revision, BB_LINK_RUN=run),
+                self.assertRaisesRegex(ValueError, "replay metadata"),
+            ):
+                configure(self.base, GRAPH, "link")
+
     def test_reject_missing_and_corrupt_cache(self):
         self.create("common")
         with self.assertRaises(FileNotFoundError):

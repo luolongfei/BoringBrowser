@@ -10,6 +10,10 @@ on:
         description: "Optional completed run ID with a matching common cache on main"
         required: false
         type: string
+      link_run:
+        description: "Optional run ID with nine validated caches. Skip warm-up. Excludes seed_run."
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -27,24 +31,42 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     outputs:
-      prefix: ${{ steps.quota.outputs.prefix }}
-      graph: ${{ steps.warm.outputs.graph }}
+      prefix: ${{ steps.reuse.outputs.prefix || steps.quota.outputs.prefix }}
+      graph: ${{ steps.reuse.outputs.graph || steps.warm.outputs.graph }}
+      cache_revision: ${{ steps.reuse.outputs.revision }}
       leaf_mb: ${{ steps.warm.outputs.leaf_mb }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Check repository cache allocation and graph tests
+      - name: Check build inputs and graph tests
+        env:
+          SEED: ${{ inputs.seed_run }}
+          REUSE: ${{ inputs.link_run }}
+        run: |
+          if [[ -n "$SEED" && -n "$REUSE" ]]; then
+            echo "Choose either seed_run or link_run."
+            exit 2
+          fi
+          python3 -m unittest discover -s core/ci
+      - name: Identify a previous build with all nine caches
+        id: reuse
+        if: inputs.link_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BB_LINK_RUN: ${{ inputs.link_run }}
+        run: python3 core/ci/relink.py plan
+      - name: Check repository cache allocation
         id: quota
+        if: inputs.link_run == ''
         env:
           GH_TOKEN: ${{ github.token }}
           BB_SEED_RUN: ${{ inputs.seed_run }}
-        run: |
-          python3 -m unittest discover -s core/ci
-          python3 core/ci/parts.py quota
+        run: python3 core/ci/parts.py quota
       - uses: ./core/ci/warm
         id: warm
+        if: inputs.link_run == ''
         env:
           BB_PREFIX: ${{ steps.quota.outputs.prefix }}
           BB_BUDGET: ${{ steps.quota.outputs.budget }}
@@ -54,6 +76,7 @@ jobs:
 
   objects:
     needs: common
+    if: inputs.link_run == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     strategy:
@@ -73,16 +96,23 @@ jobs:
 
   link:
     needs: [common, objects]
+    if: >-
+      !cancelled() && needs.common.result == 'success' &&
+      ((inputs.link_run == '' && needs.objects.result == 'success') ||
+       (inputs.link_run != '' && needs.objects.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     env:
       BB_PREFIX: ${{ needs.common.outputs.prefix }}
       BB_GRAPH: ${{ needs.common.outputs.graph }}
       BB_PART: link
+      BB_LINK_RUN: ${{ inputs.link_run }}
+      BB_CACHE_REVISION: ${{ needs.common.outputs.cache_revision }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: ./core/ci/prepare
       - name: Verify full graph
         run: bash core/ci/shards.sh select
@@ -104,6 +134,11 @@ jobs:
         with: { operation: restore, part: part-6 }
       - uses: ./core/ci/cache-part
         with: { operation: restore, part: part-7 }
+      - name: Compare all nine caches with the source run
+        if: inputs.link_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 core/ci/relink.py verify
       - name: Validate all cache digests and pin read-only paths
         run: |
           mkdir -p "$CCACHE_DIR" "$CCACHE_TEMPDIR"
@@ -148,6 +183,7 @@ jobs:
 
   verify:
     needs: link
+    if: ${{ !cancelled() && needs.link.result == 'success' }}
     uses: ./.github/workflows/chromium-verify.yml
     with:
       image_limit: ${{ inputs.image_limit }}

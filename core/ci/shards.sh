@@ -26,26 +26,18 @@ case "${1:?select or warm}" in
     ccache --zero-stats
     code=0
     # A partial cache is valid. Never accept a compiler failure as a timeout.
+    started=$SECONDS
     timeout --signal=INT --kill-after=90s 292m \
       autoninja -C out/BB -j "${BB_JOBS:-4}" -f bb-shard.ninja bb_objects || code=$?
-    if [[ "$code" == 124 ]]; then
-      echo "Warm-up time limit reached. The link job rebuilds cache misses." | tee -a "$GITHUB_STEP_SUMMARY"
-    elif [[ "$code" != 0 ]]; then
-      exit "$code"
-    fi
+    elapsed=$((SECONDS - started))
     echo "$code" > "$report/warm-status"
-    ccache --show-stats --verbose | tee "$report/stats.txt"
-    ccache --print-stats > "$report/stats.tsv"
-    python3 - "$report" <<'PY'
-from pathlib import Path
-import sys
-report = Path(sys.argv[1])
-targets = (report/"targets.txt").read_text().splitlines()
-built = sum((Path("out/BB") / target).is_file() for target in targets)
-print(f"Compiled {built}/{len(targets)} selected objects")
-if not built or (built != len(targets) and (report/"warm-status").read_text().strip()=="0"):
-    raise SystemExit("Unexpected object count")
-PY
+    ccache --show-stats --verbose > "$report/stats.txt" || true
+    ccache --print-stats > "$report/stats.tsv" || : > "$report/stats.tsv"
+    report_code=0
+    python3 "$here/warm_report.py" "$report" "$elapsed" \
+      | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}" || report_code=$?
+    if [[ "$code" != 0 && "$code" != 124 ]]; then exit "$code"; fi
+    if [[ "$report_code" != 0 ]]; then exit "$report_code"; fi
     df -h .
     ;;
   *) exit 2 ;;

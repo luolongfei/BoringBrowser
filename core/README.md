@@ -27,7 +27,16 @@ bash core/build.sh --package
 
 [Partitioned build](../.github/workflows/chromium-parts.yml) warms shared dependencies, then eight disjoint sets. Objects with over 1,024 transitive object dependencies wait for the full build. On the [pinned graph](https://github.com/luolongfei/BoringBrowser/actions/runs/52707197562), replaying this split yields 1,475 shared, 45,474 parallel and 122 deferred objects. The final runner verifies all caches, builds the original `chrome` target and checks the Debian package.
 
-Cache workflows are manual and disable Clang modules. They reserve 1 GB of the [cache allowance](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#usage-limits-and-eviction-policy). Retry failed jobs while inputs are retained. After repartitioning, `seed_run` can reuse a completed main-branch run's common cache if its source, flags, compiler, object list and recorded digest match.
+Cache workflows are manual and disable Clang modules. They reserve 1 GB of the [cache allowance](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#usage-limits-and-eviction-policy). Each worker records selected objects, elapsed time and compiler cache statistics in `report/warm.json`. The link job rebuilds misses.
+
+Retry failed jobs while the inputs are retained. For a new dispatch, use at most one cache input from a completed main-branch run.
+
+| Input | Reuse |
+| --- | --- |
+| `seed_run` | Import the common cache after repartitioning. Rebuild the eight shards. |
+| `link_run` | Skip warm-up and link from all nine caches. Requires a matching graph and all nine reports. |
+
+Both modes verify the source pins, compiler, flags, object list and cache digests.
 
 The partitioned build can include `image_limit` at link time. To reproduce it locally, run `git -C "$BB_BUILD_ROOT/src" apply "$PWD/core/experiments/0002-image-response-limit.patch"` after preparation and set `BB_CACHE_BUILD=1` for every stage.
 

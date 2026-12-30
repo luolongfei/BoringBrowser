@@ -53,16 +53,9 @@ def seed_identity(run, source, repo):
     return revision, f"bb-linux-v1-{source}-{attempt}"
 
 
-def seed(source, keys):
-    if not re.fullmatch("[1-9][0-9]{0,19}", source):
-        raise ValueError("Expected a workflow run number")
-    repo = os.environ["GITHUB_REPOSITORY"]
-    run = json.loads(
-        subprocess.check_output(["gh", "api", f"repos/{repo}/actions/runs/{source}"])
-    )
-    revision, prefix = seed_identity(run, source, repo)
-    if f"{prefix}-common" not in keys:
-        raise ValueError("Prior common cache unavailable")
+def trusted_revision(revision):
+    if not re.fullmatch(r"[a-f0-9]{40}", revision):
+        raise ValueError("Invalid build revision")
     # Require the same Chromium, depot_tools, GN flags, patches and build steps.
     subprocess.run(["git", "merge-base", "--is-ancestor", revision, "HEAD"], check=True)
     subprocess.run(
@@ -82,6 +75,19 @@ def seed(source, keys):
         ],
         check=True,
     )
+
+
+def seed(source, keys):
+    if not re.fullmatch("[1-9][0-9]{0,19}", source):
+        raise ValueError("Expected a workflow run number")
+    repo = os.environ["GITHUB_REPOSITORY"]
+    run = json.loads(
+        subprocess.check_output(["gh", "api", f"repos/{repo}/actions/runs/{source}"])
+    )
+    revision, prefix = seed_identity(run, source, repo)
+    if f"{prefix}-common" not in keys:
+        raise ValueError("Prior common cache unavailable")
+    trusted_revision(revision)
     # Compare the restored cache against the original job's independent report.
     subprocess.run(
         [
@@ -276,7 +282,14 @@ def verify(base, graph, name, *, revision=None):
 
 def configure(base, graph, name):
     if name == "link":
-        return " ".join(verify(base, graph, x) for x in PARTS)
+        # A replay uses the revision in the independently validated reports.
+        # Keep the current GITHUB_SHA for the source archive and build records.
+        revision = os.environ.get("BB_CACHE_REVISION") or None
+        if bool(revision) != bool(os.environ.get("BB_LINK_RUN")) or (
+            revision and not re.fullmatch(r"[a-f0-9]{40}", revision)
+        ):
+            raise ValueError("Invalid replay metadata")
+        return " ".join(verify(base, graph, x, revision=revision) for x in PARTS)
     identity(graph, name)
     data = writable_part(base, name) / "data"
     paths = [] if name == "common" else [verify(base, graph, "common")]
