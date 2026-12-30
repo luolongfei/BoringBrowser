@@ -107,6 +107,7 @@ const newGroup = ref<{ name: string; error: string }>();
 const creatingGroup = ref(false);
 const proxyFields = ref<InstanceType<typeof ProxyFields>>();
 const cookieFields = ref<InstanceType<typeof CookieFields>>();
+const accountFields = ref<InstanceType<typeof AccountFields>>();
 const cookiePrefix = useId();
 const metaReady = ref(false);
 const saveBlocked = ref(false);
@@ -211,6 +212,7 @@ function makeDraft(e?: Env) {
     size: e ? [...e.size] : [1280, 720],
     platform: e?.platform ?? "",
     account: {} as Account,
+    checkUsername: false,
     accountMode: "keep" as "keep" | "replace" | "clear",
     startup: { ...(e?.startup ?? {}) } as Startup,
     browsing: { ...(e?.browsing ?? {}) } as Browsing,
@@ -906,7 +908,7 @@ async function checkProxy() {
     operation.value = undefined;
   }
 }
-async function save() {
+async function save(verification?: string) {
   if (saveDisabled.value || masked.value || urlPaste.value || newGroup.value)
     return;
   clearError();
@@ -930,6 +932,10 @@ async function save() {
   } = draft.value;
   const addresses = startUrls(urls);
   if (!name.trim()) return report(t("请填写环境名称。"), 0, "env-name");
+  const checked = draft.value.checkUsername;
+  if (verification !== undefined && !checked) return;
+  if (checked && !account.username?.trim())
+    return report(t("请填写平台用户名。"), 0, "platform-user");
   const hasAccountInput = Object.values(account).some(Boolean);
   if (accountMode === "replace" && !hasAccountInput)
     return report(t("请填写新账号，或选择保留原账号。"), 0, "platform-user");
@@ -1024,12 +1030,21 @@ async function save() {
   }
   if (!keep || !selected.value)
     Object.assign(fields, proxySelection(draft.value));
+  if (checked && !verification) {
+    accountFields.value?.verifySave();
+    return;
+  }
+  const action = selected.value ? "edit" : "create";
   operation.value = "save";
   try {
-    await editorRequest(
-      "v1/environments/" + (selected.value ? "edit" : "create"),
-      fields,
-    );
+    if (checked) {
+      await editorRequest(`v1/console/${action}-checked`, {
+        password: verification,
+        environment: fields,
+      });
+    } else {
+      await editorRequest("v1/environments/" + action, fields);
+    }
     emit("saved");
   } catch (err) {
     operation.value = undefined;
@@ -1066,6 +1081,11 @@ async function save() {
       if (err.code === "invalid_url") return report(err.message, 0, "urls");
       if (err.code === "invalid_platform")
         return report(err.message, 0, "env-platform");
+      if (
+        err.code === "account_name_taken" ||
+        (checked && err.code === "invalid_account")
+      )
+        return report(err.message, 0, "platform-user");
       if (err.code === "invalid_account") return report(err.message, 0);
       if (err.code === "invalid_cookies") return report(err.message, 1);
       if (
@@ -1111,7 +1131,7 @@ async function save() {
     <form
       id="bb-editor"
       class="editor-form"
-      @submit.prevent="save"
+      @submit.prevent="save()"
       @input="clearError"
       novalidate
       autocomplete="off"
@@ -1278,6 +1298,8 @@ async function save() {
                   </datalist>
                 </div>
                 <AccountFields
+                  ref="accountFields"
+                  @confirm-check="save"
                   :draft="draft"
                   :selected="selected"
                   :disabled="loading"
@@ -1438,6 +1460,7 @@ async function save() {
                 v-model:remembered-window="rememberedWindow"
                 :saved-window="selected?.startup?.windowSize"
                 :draft="draft"
+                :invalid="invalid"
                 :disabled="loading"
                 @clear-error="clearError"
               />

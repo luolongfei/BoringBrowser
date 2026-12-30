@@ -12,6 +12,7 @@ from playwright.sync_api import expect, sync_playwright
 
 ADMIN = "http://admin:8832"
 API = "http://api:8831"
+SAMPLE_USERNAME = "sample-only-user"
 
 
 @contextmanager
@@ -490,6 +491,59 @@ def exercise_organization(page, api, group_id, group_name, tag):
     page.get_by_role("button", name="刷新", exact=True).click()
 
 
+def reject_duplicate_username(page, password, action):
+    dialog = page.get_by_role("dialog")
+    username = dialog.locator("#platform-user")
+    check = dialog.locator("#check-username")
+    save = dialog.get_by_role("button", name="保存环境", exact=True)
+    prompt = page.locator("dialog:modal")
+    verify = prompt.locator("#verify-account")
+    confirm = prompt.get_by_role("button", name="检查并保存", exact=True)
+    checked = ADMIN + "/api/v1/console/" + action + "-checked"
+    ordinary = ADMIN + "/api/v1/environments/" + action
+    attempts = []
+
+    # Count only endpoint names. Checked saves carry the administrator password.
+    def observe(request):
+        if request.url in (ordinary, checked):
+            attempts.append(request.url)
+
+    expect(check).to_be_disabled()
+    expect(check).not_to_be_checked()
+    username.fill(SAMPLE_USERNAME)
+    check.check()
+    page.on("request", observe)
+    try:
+        save.click()
+        expect(confirm).to_be_disabled()
+        verify.fill("cancelled-fixture")
+        prompt.get_by_role("button", name="取消", exact=True).click()
+        prompt.wait_for(state="detached")
+        expect(username).to_have_value(SAMPLE_USERNAME)
+        expect(check).to_be_checked()
+        require(not attempts)
+
+        save.click()
+        expect(verify).to_have_value("")
+        expect(confirm).to_be_disabled()
+        verify.fill(password)
+        with page.expect_response(checked) as rejected:
+            confirm.click()
+        require(rejected.value.status == 409)
+        require(rejected.value.json()["code"] == "account_name_taken")
+        prompt.wait_for(state="detached")
+        expect(dialog.locator("#editor-error")).to_contain_text(
+            "已有相同的平台用户名，请核对。"
+        )
+        expect(username).to_be_focused()
+        expect(username).to_have_value(SAMPLE_USERNAME)
+        expect(username).to_have_attribute("aria-describedby", "editor-error")
+        expect(check).to_be_checked()
+        require(attempts == [checked])
+    finally:
+        page.remove_listener("request", observe)
+
+
 def exercise(page, api, password):
     name = "Smoke-" + secrets.token_hex(5)
     errors = []
@@ -728,7 +782,7 @@ def exercise(page, api, password):
         prompt.get_by_role("button", name="创建标签").click()
         prompt.wait_for(state="detached")
         expect(dialog.locator(".tag-bar")).to_contain_text("QA-")
-        dialog.locator("#platform-user").fill("sample-only-user")
+        dialog.locator("#platform-user").fill(SAMPLE_USERNAME)
         dialog.locator("#platform-password").fill("synthetic-sample")
         dialog.locator("#platform-totp").fill("dummy-fixture")
         dialog.locator(".tabs").get_by_role("button", name="Cookie", exact=True).click()
@@ -749,7 +803,7 @@ def exercise(page, api, password):
         expect(dialog.locator("#platform-user")).to_have_count(0)
         dialog.get_by_role("button", name="显示敏感信息").click()
         expect(draft).to_have_value(sample)
-        expect(dialog.locator("#platform-user")).to_have_value("sample-only-user")
+        expect(dialog.locator("#platform-user")).to_have_value(SAMPLE_USERNAME)
         dialog.get_by_role("button", name="常用设置").click()
         dialog.locator(".setting").filter(has_text="禁止加载图片").get_by_role(
             "switch"
@@ -767,11 +821,13 @@ def exercise(page, api, password):
         page.keyboard.press("Control+Shift+M")
         dialog.get_by_role("button", name="保存环境").click()
         expect(limit).to_be_focused()
+        expect(limit).to_have_attribute("aria-describedby", "editor-error image-help")
         expect(limit).to_have_value("2097152")
         expect(dialog.get_by_role("alert")).to_contain_text("拦截阈值")
         limit.fill("３２ KiB")
         limit.press("Tab")
         expect(limit).to_have_attribute("aria-invalid", "false")
+        expect(limit).to_have_attribute("aria-describedby", "image-help")
         expect(limit).to_have_value("32")
         more = dialog.locator(".common-fields details.more > summary")
         more.click()
@@ -803,7 +859,14 @@ def exercise(page, api, password):
         dialog.get_by_role("button", name="保存环境").click()
         expect(outer_width).to_be_focused()
         expect(outer_width).to_have_attribute("aria-invalid", "true")
+        expect(outer_width).to_have_attribute(
+            "aria-describedby", "editor-error desktop-window-help"
+        )
+        expect(outer_height).to_have_attribute(
+            "aria-describedby", "desktop-window-help"
+        )
         outer_width.fill("１０１０")
+        expect(outer_width).to_have_attribute("aria-describedby", "desktop-window-help")
         outer_height.fill("640")
         disk_cache = dialog.locator("#disk-cache-mib")
         performance = dialog.locator("details.settings-card").filter(
@@ -845,7 +908,7 @@ def exercise(page, api, password):
         prompt.locator("#verify-account").fill(password)
         prompt.get_by_role("button", name="查看账号").click()
         prompt.wait_for(state="detached")
-        expect(dialog.locator("#saved-username")).to_have_value("sample-only-user")
+        expect(dialog.locator("#saved-username")).to_have_value(SAMPLE_USERNAME)
         page.keyboard.press("Control+Shift+M")
         expect(page.locator("#saved-username")).to_have_count(0)
         page.keyboard.press("Control+Shift+M")
@@ -881,6 +944,15 @@ def exercise(page, api, password):
         ):
             expect(dialog.locator(field)).to_have_value("")
         dialog.locator("#env-name").fill(reused)
+
+    with stage("cancel verification and reject a duplicate on create"):
+        reject_duplicate_username(page, password, "create")
+        require(not post(api, "environments", name=reused))
+        dialog.locator("#platform-user").clear()
+        expect(dialog.locator("#check-username")).not_to_be_checked()
+        expect(dialog.locator("#check-username")).to_be_disabled()
+
+    with stage("save the reused draft once without account data"):
         with page.expect_response(ADMIN + "/api/v1/environments/create") as result:
             dialog.get_by_role("button", name="保存环境").click()
         submitted = result.value.request.post_data_json
@@ -894,6 +966,21 @@ def exercise(page, api, password):
         duplicate = page.locator("tbody tr").filter(
             has=page.get_by_text(reused, exact=True)
         )
+
+    with stage("cancel verification and reject a duplicate on edit"):
+        duplicate.get_by_title("编辑环境").click()
+        expect(dialog).to_have_accessible_name("编辑环境")
+        reject_duplicate_username(page, password, "edit")
+        (current,) = [
+            item
+            for item in console_sync(page)["environments"]
+            if item["id"] == saved["id"]
+        ]
+        require(current["revision"] == saved["revision"] and not current["hasAccount"])
+        dialog.get_by_role("button", name="取消", exact=True).click()
+        prompt.get_by_role("button", name="放弃更改").click()
+        prompt.wait_for(state="detached")
+        dialog.wait_for(state="hidden")
         duplicate.get_by_title("删除环境").click()
         dialog.get_by_role("button", name="确认删除").click()
         duplicate.wait_for(state="detached")

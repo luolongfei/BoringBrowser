@@ -24,6 +24,7 @@ const props = defineProps<{
     policy: string;
   };
   savedWindow?: Startup["windowSize"];
+  invalid: string;
   disabled: boolean;
 }>();
 const rememberedWindow = defineModel<[string, string]>("rememberedWindow");
@@ -237,7 +238,11 @@ function startup(
             id="image-limit"
             v-model:value="imageLimit"
             inputmode="numeric"
-            aria-describedby="image-help"
+            :aria-describedby="
+              invalid === 'image-limit'
+                ? 'editor-error image-help'
+                : 'image-help'
+            "
             :aria-invalid="draft.invalidImageLimit !== undefined"
             :status="
               draft.invalidImageLimit !== undefined ? 'error' : undefined
@@ -261,8 +266,7 @@ function startup(
       </template>
       <details class="more">
         <summary>
-          <span class="expand">{{ t("更多设置") }}</span>
-          <span class="collapse">{{ t("收起") }}</span>
+          <span>{{ t("媒体、提示与剪贴板") }}</span>
           <PhCaretDown aria-hidden="true" :size="14" />
         </summary>
         <label v-for="item in more" :key="item.key" class="setting">
@@ -322,7 +326,10 @@ function startup(
 
       <details class="settings-card">
         <summary>
-          <span>{{ t("启动与清理") }}</span>
+          <span>
+            {{ t("启动与清理") }}
+            <small class="overview">{{ t("缓存、历史与窗口尺寸") }}</small>
+          </span>
           <small v-if="deletesData" class="warning">{{
             t("将删除数据")
           }}</small>
@@ -428,7 +435,11 @@ function startup(
                   ? 'error'
                   : undefined
               "
-              aria-describedby="desktop-window-help"
+              :aria-describedby="
+                invalid === 'desktop-' + field
+                  ? 'editor-error desktop-window-help'
+                  : 'desktop-window-help'
+              "
               @update:value="editDimension(i, $event)"
             />
           </label>
@@ -437,7 +448,12 @@ function startup(
 
       <details class="settings-card">
         <summary>
-          <span>{{ t("性能与兼容") }}</span>
+          <span>
+            {{ t("性能与兼容") }}
+            <small class="overview">{{
+              t("硬件加速、省内存与磁盘缓存")
+            }}</small>
+          </span>
           <PhCaretDown aria-hidden="true" :size="15" />
         </summary>
         <label class="setting">
@@ -473,7 +489,9 @@ function startup(
             :placeholder="t('默认设置')"
             addon-after="MiB"
             allow-clear
-            aria-describedby="disk-cache-help"
+            :aria-describedby="
+              invalid === 'disk-cache-mib' ? 'editor-error' : 'disk-cache-help'
+            "
             :aria-invalid="invalidCache"
             :status="invalidCache ? 'error' : undefined"
           />
@@ -568,6 +586,7 @@ summary:focus-visible,
   outline-offset: 2px;
 }
 summary svg {
+  flex: none;
   color: var(--co-muted);
   transition: transform 0.16s;
 }
@@ -580,8 +599,7 @@ details[open] > summary svg {
   font-size: 13px;
   border-top: 1px solid var(--co-border-secondary);
 }
-.more:not([open]) .collapse,
-.more[open] .expand {
+details[open] > summary .overview {
   display: none;
 }
 .setting {
@@ -598,6 +616,7 @@ details[open] > summary svg {
   flex: none;
 }
 .setting small,
+.overview,
 .settings-card p,
 .warning {
   display: block;

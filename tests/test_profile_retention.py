@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Bound profile lookups and avoid holding stale settings during a handoff."""
+"""Bound profile lookups and avoid holding stale settings across long waits."""
 
 import asyncio
 import gc
@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from boringbrowser import Error, Session
+from boringbrowser import Driver, Error, Session
 from boringbrowser.api import API
 from boringbrowser.control import control
 from boringbrowser.settings import validate_profile
@@ -42,12 +42,28 @@ def api():
     return API(SimpleNamespace(store=store, running={}), None)
 
 
+def occupy(driver, ident, mode="resident"):
+    s = Session(driver, driver.store.data["profiles"][ident], mode, "auto", None)
+    s.phase = "running"
+    driver.running[ident] = s
+    return s
+
+
+async def replace_other_profile(api):
+    db = api.driver.store.data
+    old_map = weakref.ref(db["profiles"])
+    old_row = weakref.ref(db["profiles"]["a"])
+    await api.dispatch(
+        "/browser/remark/update", {"ids": ["a"], "remark": "after"}, ["other"]
+    )
+    assert db["profiles"]["a"]["remark"] == "after"
+    gc.collect()
+    assert old_map() is None and old_row() is None
+
+
 @pytest.fixture
 async def session(api):
-    driver = api.driver
-    s = Session(driver, driver.store.data["profiles"]["z"], "resident", "auto", None)
-    driver.running[s.env] = s
-    s.phase = "running"
+    s = occupy(api.driver, "z")
     try:
         yield s
     finally:
@@ -57,21 +73,13 @@ async def session(api):
 @pytest.mark.parametrize("path", CHECKPOINTS)
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_pause_drops_replaced_profiles_before_resume(api, session, path, cancel):
-    db = api.driver.store.data
-    old_map = weakref.ref(db["profiles"])
-    old_row = weakref.ref(db["profiles"]["a"])
     ref = {"id": session.env, "instanceId": session.id}
     ticket = await control(session, "request", {}, 60)
     pending = asyncio.create_task(api.dispatch(path, ref, ["default"]))
     try:
         await asyncio.sleep(0)
         assert session.phase == "paused" and not pending.done()
-        await api.dispatch(
-            "/browser/remark/update", {"ids": ["a"], "remark": "after"}, ["other"]
-        )
-        assert db["profiles"]["a"]["remark"] == "after"
-        gc.collect()
-        assert old_map() is None and old_row() is None
+        await replace_other_profile(api)
         if cancel:
             pending.cancel()
             with pytest.raises(asyncio.CancelledError):
@@ -95,6 +103,106 @@ async def test_checkpoint_still_checks_scope_and_instance(api, session, path):
         with pytest.raises(Error, match="instance_changed") as stale:
             await api.dispatch(path, body, ["default"])
         assert stale.value.status == 409
+
+
+@pytest.fixture
+async def start_api(api, monkeypatch):
+    """Exercise real capacity waits without opening a store or starting a browser."""
+    store = api.driver.store
+    store.ensure_owner = store.close = store.save
+    store.data["profiles"]["z"]["startup"] = {"waitMs": 30000}
+    monkeypatch.setattr("boringbrowser.driver.Store", lambda *a, **kw: store)
+
+    async def unexpected_runtime(self):
+        pytest.fail("blocked launch tried to start a browser")
+
+    monkeypatch.setattr(Driver, "_ensure_runtime", unexpected_runtime)
+    async with Driver(idle_seconds=60, max_instances=1, max_starting=1) as driver:
+        yield API(driver, None)
+
+
+@pytest.mark.parametrize("path", ["/v1/start", "/v1/console/start", "/browser/open"])
+async def test_busy_launch_releases_other_profiles_before_cancel(start_api, path):
+    driver = start_api.driver
+    owner = occupy(driver, "z")
+    admin = path == "/v1/console/start"
+    body = {"id": "z"}
+    if path == "/browser/open":
+        body["queue"] = True
+    pending = asyncio.create_task(
+        start_api.dispatch(path, body, "*" if admin else ["default"], admin)
+    )
+    try:
+        await asyncio.sleep(0)
+        assert driver._waiters == 1 and not pending.done()
+        await replace_other_profile(start_api)
+    finally:
+        pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
+    assert pending.cancelled() and not driver._waiters
+    assert not start_api.queued_starts.locked()
+    assert driver.running == {"z": owner} and owner.phase == "running"
+
+
+async def test_queued_open_drops_old_profiles_and_rechecks_scope(api):
+    async with api.queued_starts:
+        pending = asyncio.create_task(
+            api.dispatch("/browser/open", {"id": "z", "queue": True}, ["default"])
+        )
+        try:
+            await asyncio.sleep(0)
+            assert not pending.done()
+            await replace_other_profile(api)
+            await api.dispatch("/browser/modify", {"id": "z", "groupId": "other"}, "*")
+        except BaseException:
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+            raise
+    with pytest.raises(Error, match="not_found") as denied:
+        await pending
+    assert denied.value.status == 404 and not api.queued_starts.locked()
+
+
+async def test_capacity_wait_still_detects_target_edits(start_api):
+    owner = occupy(start_api.driver, "a")
+    pending = asyncio.create_task(start_api.dispatch("/v1/start", {"id": "z"}, "*"))
+    try:
+        await asyncio.sleep(0)
+        assert start_api.driver._waiters == 1
+        await start_api.dispatch(
+            "/browser/remark/update", {"ids": ["z"], "remark": ""}, "*"
+        )
+        await owner.stop()
+        with pytest.raises(Error, match="environment_changed") as changed:
+            await pending
+        assert changed.value.status == 409 and not start_api.driver._waiters
+    finally:
+        pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
+
+
+@pytest.mark.parametrize("path", ["/v1/stop", "/v1/finish", "/v1/stop-all"])
+async def test_shutdown_drops_replaced_profiles_before_cleanup_finishes(api, path):
+    s = occupy(api.driver, "z", "persistent")
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def cleanup():
+        entered.set()
+        await release.wait()
+
+    s.stack.push_async_callback(cleanup)
+    batch = path == "/v1/stop-all"
+    body = {} if batch else {"id": s.env, "instanceId": s.id}
+    pending = asyncio.create_task(api.dispatch(path, body, ["default"]))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        assert s.phase == "stopping" and not pending.done()
+        await replace_other_profile(api)
+    finally:
+        release.set()
+        result = await pending
+    assert result == ({"closed": 1} if batch else {})
+    assert s.closed.is_set() and not api.driver.running
 
 
 async def test_single_selection_uses_one_lookup_and_honors_filters(api):

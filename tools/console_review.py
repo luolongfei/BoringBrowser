@@ -9,6 +9,8 @@ _TAG = {"id": "release", "tagName": "发布验收", "tagColor": "#2563EB"}
 _ARCHIVE = {"id": "release-archive", "tagName": "发布验收归档", "tagColor": "#64748B"}
 _LINKED = ["会员中心", "结算流程", "订单回归", "表单校验", "搜索结果"]
 _DRAFT = "订单回归 · 快速检查"
+_USERNAME = "demo-reviewer"
+_MARKER = "preview-only"
 
 
 def _snapshot():
@@ -74,8 +76,8 @@ def _snapshot():
                 remark=_TAG["tagName"],
             )
         if name == "订单回归":
-            # A metadata flag keeps the credential form unmounted. No account
-            # data exists here and the account endpoint is never allowed.
+            # This flag lets the UI offer replacement. There is no stored
+            # account, and the reveal endpoint is never allowed.
             rows[-1].update(hasAccount=True, browsing={"diskCacheMiB": 64})
     rows[5]["instance"] = {
         "id": rows[5]["id"],
@@ -96,7 +98,7 @@ def _snapshot():
 
 
 def exercise_review(browser, admin, shots):
-    """Capture five views in a new context. No credentials or API client."""
+    """Capture seven views in a new context. No credentials or API client."""
     stage = "isolated context"
     problems = []
     frames = {}
@@ -126,11 +128,12 @@ def exercise_review(browser, admin, shots):
             "tags": [_TAG, _ARCHIVE],
         },
     }
-    conflicted = False
+    checked = admin + "/api/v1/console/edit-checked"
+    duplicated = conflicted = False
     static = re.compile(re.escape(admin) + r"/assets/[\w.-]+\.(?:js|css|svg|woff2|txt)")
 
     def intercept(route):
-        nonlocal conflicted
+        nonlocal duplicated, conflicted
         request = route.request
         url = request.url
         if request.method == "GET" and (url == admin + "/" or static.fullmatch(url)):
@@ -154,6 +157,24 @@ def exercise_review(browser, admin, shots):
                 same = fields.get("revision") == data["revision"]
                 body = {"revision": data["revision"]} if same else data
                 return route.fulfill(json={"success": True, "data": body})
+            if (
+                url == checked
+                and not duplicated
+                and not conflicted
+                and fields.keys() == {"password", "environment"}
+                and fields["password"] == _MARKER
+                and isinstance(draft := fields["environment"], dict)
+                and draft.get("id") == target["id"]
+                and draft.get("revision") == target["revision"]
+                and draft.get("name") == target["name"]
+                and draft.get("account") == {"username": _USERNAME}
+                and draft.get("urls") == []
+                and not {"startupCookies", "proxy", "proxyId"} & draft.keys()
+            ):
+                duplicated = True
+                return route.fulfill(
+                    status=409, json={"success": False, "code": "account_name_taken"}
+                )
             if (
                 url == admin + "/api/v1/environments/edit"
                 and not conflicted
@@ -187,7 +208,18 @@ def exercise_review(browser, admin, shots):
         page.evaluate("document.fonts.ready.then(() => true)")
         page.wait_for_function("""() => !document.getAnimations().some(a =>
             a.playState === 'running' && Number.isFinite(a.effect?.getComputedTiming().endTime))""")
-        expect(page.locator("input[type=password]")).to_have_count(0)
+        passwords = page.locator("input[type=password]")
+        if name == "duplicate.png":
+            # The prompt must be gone. Only the empty replacement inputs remain.
+            expect(
+                page.locator("dialog:modal, #verify-account, [data-account-reveal]")
+            ).to_have_count(0)
+            expect(passwords).to_have_count(2)
+            for field in ("platform-password", "platform-totp"):
+                expect(page.locator(f"#{field}[type=password]")).to_have_value("")
+            expect(page.locator("#platform-user")).to_have_value(_USERNAME)
+        else:
+            expect(passwords).to_have_count(0)
         if (
             problems
             or context.cookies()
@@ -319,14 +351,60 @@ def exercise_review(browser, admin, shots):
             expect(rows.last).to_be_in_viewport()
             capture("tag-filter.png")
 
-            stage = "reject a synthetic edit"
+            stage = "collapsed common settings"
             rows.filter(has=button(target["name"])).get_by_title("编辑环境").click()
             editor = page.get_by_role("dialog", name="编辑环境", exact=True)
             field = editor.locator("#env-name")
             expect(field).to_have_value(target["name"])
+            save = editor.get_by_role("button", name="保存环境", exact=True)
+            expect(save).to_be_enabled()
+            editor.get_by_role("button", name="常用设置", exact=True).click()
+            common = editor.locator(".common-fields")
+            expect(common.locator("details:not([open])")).to_have_count(3)
+            media = common.locator("details.more > summary")
+            expect(media).to_have_text("媒体、提示与剪贴板")
+            expect(media).to_be_in_viewport()
+            hints = common.locator("summary .overview")
+            expect(hints).to_have_text(
+                ["缓存、历史与窗口尺寸", "硬件加速、省内存与磁盘缓存"]
+            )
+            expect(hints.last).to_be_in_viewport()
+            capture("common.png")
+
+            stage = "reject a synthetic duplicate username"
+            editor.get_by_role("button", name="基础设置", exact=True).click()
+            editor.get_by_role("button", name="替换账号", exact=True).click()
+            username = editor.locator("#platform-user")
+            username.fill(_USERNAME)
+            check = editor.locator("#check-username")
+            check.check()
+            save.click()
+            prompt = page.locator("dialog:modal")
+            prompt.locator("#verify-account").fill(_MARKER)
+            with page.expect_response(checked) as rejected:
+                prompt.get_by_role("button", name="检查并保存", exact=True).click()
+            if rejected.value.status != 409 or not duplicated:
+                raise RuntimeError
+
+            stage = "duplicate warning without verification prompt"
+            prompt.wait_for(state="detached")
+            warning = editor.locator("#editor-error")
+            expect(warning).to_contain_text("已有相同的平台用户名，请核对。")
+            expect(warning).to_be_in_viewport()
+            expect(username).to_be_focused()
+            expect(username).to_have_attribute("aria-describedby", "editor-error")
+            expect(check).to_be_checked()
+            expect(check).to_be_in_viewport()
+            capture("duplicate.png")
+
+            stage = "discard the synthetic replacement"
+            editor.get_by_role("button", name="保留原账号", exact=True).click()
+            expect(username).to_have_count(0)
+            expect(warning).to_have_count(0)
+
+            stage = "reject a synthetic edit"
             field.fill(_DRAFT)
             editor.locator("#wait").fill("5")
-            save = editor.get_by_role("button", name="保存环境", exact=True)
             with page.expect_response(admin + "/api/v1/environments/edit") as response:
                 save.click()
             if response.value.status != 409 or not conflicted:

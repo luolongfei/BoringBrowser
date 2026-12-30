@@ -80,3 +80,22 @@ test("only an HTTP success can confirm the write, including a null reply", async
     /服务暂不可用/,
   );
 });
+
+test("a throttled username check is a rejected save and the draft can be retried", async () => {
+  for (const action of ["create", "edit"]) {
+    const { api, ApiError, events } = fixture(
+      Response.json(
+        { success: false, code: "too_many_requests" },
+        { status: 429 },
+      ),
+    );
+    await assert.rejects(
+      api(`v1/console/${action}-checked`),
+      (error) =>
+        error instanceof ApiError &&
+        error.code === "too_many_requests" &&
+        error.message === "尝试次数过多，请稍后再试。",
+    );
+    assert.deepEqual(events, []);
+  }
+});

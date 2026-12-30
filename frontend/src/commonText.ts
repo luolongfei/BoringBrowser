@@ -77,14 +77,13 @@ export const commonText: Record<string, string[]> = {
     "画像の読み込みをブロック",
     "이미지 로드 차단",
   ],
-  更多设置: [
-    "More settings",
-    "更多設定",
-    "更多設定",
-    "その他の設定",
-    "더 많은 설정",
+  "媒体、提示与剪贴板": [
+    "Media, prompts and clipboard",
+    "媒體、提示與剪貼簿",
+    "媒體、提示及剪貼板",
+    "メディア、通知、クリップボード",
+    "미디어, 알림 및 클립보드",
   ],
-  收起: ["Collapse", "收合", "收起", "閉じる", "접기"],
   禁止音视频请求: [
     "Block audio and video requests",
     "封鎖影音要求",
@@ -184,6 +183,13 @@ export const commonText: Record<string, string[]> = {
     "啟動及清理",
     "起動とデータ削除",
     "시작 및 정리",
+  ],
+  "缓存、历史与窗口尺寸": [
+    "Cache, history and window size",
+    "快取、歷史記錄與視窗大小",
+    "快取、瀏覽記錄及視窗大小",
+    "キャッシュ、履歴、ウィンドウサイズ",
+    "캐시, 방문 기록 및 창 크기",
   ],
   将删除数据: [
     "Data will be deleted",
@@ -296,6 +302,13 @@ export const commonText: Record<string, string[]> = {
     "效能及兼容性",
     "パフォーマンスと互換性",
     "성능 및 호환성",
+  ],
+  "硬件加速、省内存与磁盘缓存": [
+    "Hardware acceleration, memory saver and disk cache",
+    "硬體加速、記憶體節省模式與磁碟快取",
+    "硬件加速、節省記憶體模式及磁碟快取",
+    "ハードウェア アクセラレーション、メモリセーバー、ディスクキャッシュ",
+    "하드웨어 가속, 메모리 절약 모드 및 디스크 캐시",
   ],
   使用硬件加速: [
     "Use hardware acceleration",

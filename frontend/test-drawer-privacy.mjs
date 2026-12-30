@@ -47,7 +47,13 @@ const settle = async () => {
   await vue.nextTick();
 };
 
-async function mount(t) {
+class ApiError extends Error {
+  constructor(code) {
+    super(code);
+    this.code = code;
+  }
+}
+async function mount(t, { create = false, browsing, rejectChecked } = {}) {
   const doc = new EventTarget();
   const win = Object.assign(new EventTarget(), {
     innerWidth: 390,
@@ -187,6 +193,7 @@ async function mount(t) {
           slots.footer?.(),
         ]),
       Button: "button",
+      Checkbox: "checkbox",
       Flex: "div",
       Input: "input",
       InputPassword: "input",
@@ -208,12 +215,15 @@ async function mount(t) {
     "./keyboard": {},
     "./toasts": {},
     "./api": {
+      ApiError,
       modes: {},
       policies: {},
       async api(path, body, signal) {
-        if (path === "v1/editor") return { tags: [] };
+        if (path === "v1/editor") return { tags: [], createToken: "ticket" };
         calls.push({ path, body, signal });
         if (path === "v1/environments/account") return pending.promise;
+        if (path.endsWith("-checked") && rejectChecked)
+          throw new ApiError(rejectChecked);
         return {};
       },
     },
@@ -250,7 +260,7 @@ async function mount(t) {
       revision: "rev",
       name: "demo",
       hasAccount: true,
-      browsing: { diskCacheMiB: 64, muteAudio: true },
+      browsing: browsing ?? { diskCacheMiB: 64, muteAudio: true },
       urls: [],
       size: [1280, 720],
       groupId: "qa",
@@ -259,6 +269,7 @@ async function mount(t) {
     groups: [{ id: "qa", groupName: "QA" }],
     profiles: [],
   };
+  if (create) delete props.selected;
   const app = renderer.createApp({
     render: () =>
       vue.h(modules["./EnvironmentEditor.vue"].default, {
@@ -423,6 +434,71 @@ test("a Cookie backup is cancelled by Back and masking without losing the draft"
   assert.equal(v.calls.length, 0);
 });
 
+test("a new profile previews three independent folds without changing settings", async (t) => {
+  const v = await mount(t, { create: true });
+  const folds = () =>
+    v.root.querySelector(".common-fields").querySelectorAll("details");
+  const titles = folds().map(
+    (fold) =>
+      fold.children.find((child) => child.tag === "summary").textContent,
+  );
+  assert.equal(titles.length, 3);
+  assert.match(titles[0], /媒体、提示与剪贴板/);
+  assert.match(titles[1], /启动与清理.*窗口尺寸/);
+  assert.match(titles[2], /性能与兼容.*省内存与磁盘缓存/);
+  assert(folds().every((fold) => !("open" in fold.props) && !fold.open));
+  folds()[0].open = folds()[2].open = true;
+  await v.hide();
+  assert(!v.root.querySelector(".common-fields"));
+  await v.reveal();
+  assert.deepEqual(
+    folds().map((fold) => !!fold.open),
+    [true, false, true],
+  );
+  v.update("env-name", "fixture");
+  await v.submit();
+  assert.equal(v.calls.length, 1);
+  assert.equal(v.calls[0].path, "v1/environments/create");
+  assert.deepEqual(Object.keys(v.calls[0].body.browsing), []);
+  assert.deepEqual(Object.keys(v.calls[0].body.startup), []);
+});
+
+test("only the reported image or window input describes the current error", async (t) => {
+  const v = await mount(t, { browsing: { blockImages: true } });
+  const describe = (id) => v.id(id).props["aria-describedby"];
+  v.update("desktop-window-size", "custom");
+  await settle();
+  const image = v.id("image-limit");
+  image.props.onInput("1.5");
+  await v.submit();
+  assert.equal(v.doc.activeElement, image);
+  assert.equal(describe("image-limit"), "editor-error image-help");
+  assert.equal(describe("desktop-width"), "desktop-window-help");
+  image.props.onInput("32");
+  v.update("image-limit", 32);
+  v.id("bb-editor").props.onInput();
+  await settle();
+  assert.equal(describe("image-limit"), "image-help");
+  for (const field of ["desktop-width", "desktop-height"]) {
+    v.update(field, "1");
+    const fold = v.id(field).closest("details");
+    fold.open = false;
+    await v.submit();
+    assert.equal(fold.open, true);
+    assert.equal(v.doc.activeElement, v.id(field));
+    assert.equal(describe(field), "editor-error desktop-window-help");
+    const other =
+      field === "desktop-width" ? "desktop-height" : "desktop-width";
+    assert.equal(describe(other), "desktop-window-help");
+    assert.equal(describe("desktop-window-size"), "desktop-window-help");
+    v.update(field, "800");
+    await settle();
+    assert(!v.id("editor-error"));
+    assert.equal(describe(field), "desktop-window-help");
+  }
+  assert.equal(v.calls.length, 0);
+});
+
 test("an unrelated edit preserves the saved disk cache target", async (t) => {
   const v = await mount(t);
   assert.equal(v.id("disk-cache-mib").props.value, "64");
@@ -465,8 +541,100 @@ test("a masked invalid cache draft cannot silently submit the previous value", a
   assert.equal(v.calls.length, 0);
   assert.equal(input.closest("details").open, true);
   assert.equal(v.doc.activeElement, input);
+  assert.equal(input.props["aria-describedby"], "editor-error");
   v.update("disk-cache-mib", " １２８ ");
+  await settle();
+  assert.equal(input.props["aria-describedby"], "disk-cache-help");
   await v.submit();
   assert.equal(v.calls.length, 1);
   assert.equal(v.calls[0].body.browsing.diskCacheMiB, 128);
+});
+
+for (const create of [true, false]) {
+  test(`checked ${create ? "create" : "edit"} verifies just before saving and keeps a duplicate draft`, async (t) => {
+    const v = await mount(t, { create, rejectChecked: "account_name_taken" });
+    if (create) v.update("env-name", "fixture");
+    else await v.click(v.button("替换账号"));
+    const toggle = () => v.id("check-username").props;
+    assert.equal(toggle().disabled, true);
+    v.update("platform-user", "Example User");
+    v.update("platform-password", "sample-platform");
+    await settle();
+    assert.equal(toggle().disabled, false);
+    toggle()["onUpdate:checked"](true);
+    await v.submit();
+    assert.equal(v.calls.length, 0);
+    v.update("verify-account", "cancelled");
+    await v.click(v.button("取消"));
+    assert.equal(v.calls.length, 0);
+    await v.submit();
+    assert.equal(v.id("verify-account").props.value, "");
+    v.update("verify-account", "sample-verification");
+    await v.click(v.button("检查并保存"));
+    assert.equal(v.calls.length, 1);
+    assert(!v.id("verify-account"));
+    const { path, body } = v.calls[0];
+    assert.equal(
+      path,
+      create ? "v1/console/create-checked" : "v1/console/edit-checked",
+    );
+    assert.deepEqual(Object.keys(body).sort(), ["environment", "password"]);
+    assert.equal(body.password, "sample-verification");
+    assert.equal(body.environment.account.password, "sample-platform");
+    assert.equal(body.environment.account.username, "Example User");
+    assert.equal(body.environment.revision, create ? undefined : "rev");
+    assert.equal(body.environment.createToken, create ? "ticket" : undefined);
+    assert(!JSON.stringify(body.environment).includes("sample-verification"));
+    assert(!Object.hasOwn(body.environment, "checkUsername"));
+    assert.equal(v.doc.activeElement, v.id("platform-user"));
+    assert.equal(
+      v.id("platform-user").props["aria-describedby"],
+      "editor-error",
+    );
+    assert.equal(v.id("platform-user").props.value, "Example User");
+    assert.equal(toggle().checked, true);
+    await v.submit();
+    assert.equal(v.calls.length, 1);
+    assert.equal(v.id("verify-account").props.value, "");
+    await v.click(v.button("取消"));
+    toggle()["onUpdate:checked"](false);
+    await v.submit();
+    assert.equal(v.calls.length, 2);
+    assert.equal(
+      v.calls[1].path,
+      create ? "v1/environments/create" : "v1/environments/edit",
+    );
+    assert.deepEqual(v.calls[1].body, body.environment);
+  });
+}
+
+test("leaving the page cancels verification without discarding a typed username", async (t) => {
+  const v = await mount(t);
+  await v.click(v.button("替换账号"));
+  v.update("platform-user", "draft");
+  await settle();
+  v.id("check-username").props["onUpdate:checked"](true);
+  await v.submit();
+  v.update("verify-account", "discard");
+  v.doc.hidden = true;
+  v.doc.dispatchEvent(new Event("visibilitychange"));
+  await settle();
+  assert(!v.id("verify-account"));
+  v.doc.hidden = false;
+  await v.submit();
+  assert.equal(v.id("verify-account").props.value, "");
+  await v.click(v.button("取消"));
+  assert.equal(v.id("platform-user").props.value, "draft");
+  assert.equal(v.id("check-username").props.checked, true);
+  v.update("platform-user", " ");
+  await settle();
+  assert.equal(v.id("check-username").props.disabled, true);
+  assert.equal(v.id("check-username").props.checked, false);
+  v.update("platform-user", "other");
+  await settle();
+  v.id("check-username").props["onUpdate:checked"](true);
+  await v.click(v.button("保留原账号"));
+  await v.click(v.button("替换账号"));
+  assert.equal(v.id("check-username").props.checked, false);
+  assert.equal(v.calls.length, 0);
 });

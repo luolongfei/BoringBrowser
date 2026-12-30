@@ -130,6 +130,13 @@ def frontend(sock, static=None, password=None, *, desktop=False):
         headers = {"Content-Type": "application/json"}
         path = req.path
         payload = None
+        checked_save = path.removeprefix("/api") in (
+            "/v1/console/create-checked",
+            "/v1/console/edit-checked",
+        )
+        if checked_save and not admin:
+            # A console envelope may contain an administrator password.
+            raise web.HTTPForbidden()
         if desktop:
             # Only this process can grant the local desktop capability. Ignore
             # all client-supplied internal and forwarding headers.
@@ -147,15 +154,15 @@ def frontend(sock, static=None, password=None, *, desktop=False):
                 raise web.HTTPForbidden()
             token = req.cookies.get("bb_session", "")
             now = time.monotonic()
-            reveal = path == "/api/v1/environments/account"
-            if reveal and sessions.get(token, 0) <= now:
+            reverify = checked_save or path == "/api/v1/environments/account"
+            if reverify and sessions.get(token, 0) <= now:
                 raise web.HTTPUnauthorized()
-            if path == "/api/login" or reveal:
+            if path == "/api/login" or reverify:
                 # Complete the read before counting failures or checking a session.
                 # A client can disconnect or sign out while uploading the body.
                 raw = await req.read()
                 now = time.monotonic()
-                if reveal and sessions.get(token, 0) <= now:
+                if reverify and sessions.get(token, 0) <= now:
                     raise web.HTTPUnauthorized()
                 recent = [t for t in failures.get(req.remote, []) if now - t < 60]
                 if len(recent) >= 8:
@@ -170,14 +177,28 @@ def frontend(sock, static=None, password=None, *, desktop=False):
                     valid = False
                 if not valid:
                     failures[req.remote] = recent + [now]
-                    if reveal:
+                    if reverify:
                         return api_error(403, "verification_failed")
                     raise web.HTTPUnauthorized()
-                if reveal:
-                    if not isinstance(body.get("id"), str):
-                        raise web.HTTPBadRequest()
+                if reverify:
                     # Never forward the administrator password to the driver.
-                    payload = json.dumps({"id": body.get("id")}).encode()
+                    if checked_save:
+                        data = body.get("environment")
+                        if (
+                            body.keys() != {"password", "environment"}
+                            or not isinstance(data, dict)
+                            or "password" in data
+                        ):
+                            raise web.HTTPBadRequest()
+                    else:
+                        if not isinstance(body.get("id"), str):
+                            raise web.HTTPBadRequest()
+                        data = {"id": body["id"]}
+                    # Avoid expanding a valid multi-byte form past the driver's
+                    # body limit. Preserve escaped surrogates for field validation.
+                    payload = json.dumps(
+                        data, ensure_ascii=False, separators=(",", ":")
+                    ).encode(errors="backslashreplace")
                     headers["X-Internal-Verified"] = "1"
             if path == "/api/login":
                 sessions.clear()

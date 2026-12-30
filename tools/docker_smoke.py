@@ -177,6 +177,8 @@ def main():
                 "once.png",
                 "tag-filter.png",
                 "conflict.png",
+                "common.png",
+                "duplicate.png",
             ):
                 path = output / name
                 compose("cp", f"driver:/tmp/console-review/{name}", str(path))
@@ -184,7 +186,7 @@ def main():
                 require(8 < path.stat().st_size < 4 * 1024 * 1024)
                 with path.open("rb") as png:
                     require(png.read(8) == b"\x89PNG\r\n\x1a\n")
-            print("Cross-page review and one-off launch preview passed", flush=True)
+            print("Verified seven console previews with synthetic data", flush=True)
     finally:
         compose("down", "--volumes", "--rmi", "local", "--timeout", "15")
     print("Compose smoke test passed")

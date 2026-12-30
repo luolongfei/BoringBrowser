@@ -21,7 +21,7 @@ from aiohttp import (
 
 from . import context_proxy
 from ._lifecycle import protected
-from .api import API
+from .api import API, CHECKED_SAVES
 from .driver import Driver, StartOwner
 from .gateway import api_error, desktop_mode, envelope, json_errors
 from .gateway import frontend as frontend
@@ -322,9 +322,9 @@ def unix_app(api, keys):
             req.headers.get("X-Internal-Desktop") == "1"
         ):
             raise web.HTTPForbidden()
-        if req.path == "/v1/environments/account" and not (
-            admin and req.headers.get("X-Internal-Verified") == "1"
-        ):
+        if (
+            req.path == "/v1/environments/account" or req.path in CHECKED_SAVES
+        ) and not (admin and req.headers.get("X-Internal-Verified") == "1"):
             raise web.HTTPForbidden()
         try:
             scope = "*" if admin else scope_for(keys, req.headers.get("X-Api-Key", ""))

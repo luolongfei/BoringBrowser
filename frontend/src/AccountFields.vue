@@ -4,6 +4,7 @@ import { submitOnEnter } from "./keyboard";
 import { ref, nextTick, onBeforeUnmount, onMounted } from "vue";
 import {
   Button as AButton,
+  Checkbox as ACheckbox,
   Input as AInput,
   InputPassword as AInputPassword,
 } from "ant-design-vue";
@@ -14,13 +15,17 @@ import Modal from "./Modal.vue";
 
 const props = defineProps<{
   selected?: Env;
-  draft: { account: Account; accountMode: "keep" | "replace" | "clear" };
+  draft: {
+    account: Account;
+    accountMode: "keep" | "replace" | "clear";
+    checkUsername: boolean;
+  };
   disabled: boolean;
   invalid: boolean;
 }>();
-const emit = defineEmits<{ keep: [] }>();
+const emit = defineEmits<{ keep: []; confirmCheck: [password: string] }>();
 const accountState = ref<HTMLElement>();
-const challenge = ref(false);
+const challenge = ref<"reveal" | "save">();
 const password = ref("");
 const waiting = ref(false);
 const error = ref("");
@@ -45,7 +50,7 @@ onBeforeUnmount(() => {
   lock();
 });
 function cancel() {
-  challenge.value = false;
+  challenge.value = undefined;
   error.value = password.value = "";
   controller?.abort();
 }
@@ -54,6 +59,7 @@ function edit(mode: "replace" | "keep" | "clear") {
   if (props.disabled) return;
   const restoring = mode === "keep" && props.draft.accountMode === "replace";
   lock();
+  props.draft.checkUsername = false;
   props.draft.account = {};
   props.draft.accountMode = mode;
   if (restoring) {
@@ -65,6 +71,28 @@ function edit(mode: "replace" | "keep" | "clear") {
           ?.focus();
     });
   }
+}
+function verifySave() {
+  if (props.disabled || waiting.value || challenge.value || document.hidden)
+    return;
+  lock();
+  cancel();
+  challenge.value = "save";
+}
+defineExpose({ verifySave });
+function confirm() {
+  if (
+    !challenge.value ||
+    waiting.value ||
+    !password.value ||
+    document.hidden ||
+    props.disabled
+  )
+    return;
+  if (challenge.value === "reveal") return unlock();
+  const entered = password.value;
+  cancel();
+  emit("confirmCheck", entered);
 }
 async function unlock() {
   if (waiting.value || !password.value || !props.selected) return;
@@ -81,7 +109,7 @@ async function unlock() {
     if (!signal.aborted) {
       revealed.value = info;
       lockTimer = window.setTimeout(lock, 60000);
-      challenge.value = false;
+      challenge.value = undefined;
     }
   } catch (e) {
     if (!signal.aborted) error.value = (e as Error).message;
@@ -112,9 +140,11 @@ async function unlock() {
         >{{ t("撤销移除") }}</AButton
       >
       <template v-else>
-        <AButton size="small" @click="revealed ? lock() : (challenge = true)">{{
-          revealed ? t("隐藏敏感信息") : t("查看账号")
-        }}</AButton>
+        <AButton
+          size="small"
+          @click="revealed ? lock() : (challenge = 'reveal')"
+          >{{ revealed ? t("隐藏敏感信息") : t("查看账号") }}</AButton
+        >
         <AButton
           class="replace-account"
           size="small"
@@ -162,8 +192,20 @@ async function unlock() {
         :aria-describedby="invalid ? 'editor-error' : undefined"
         autocomplete="off"
         :maxlength="1024"
-        v-model:value="draft.account.username"
+        :value="draft.account.username"
+        @update:value="
+          (value: string) => {
+            draft.account.username = value;
+            if (!value?.trim()) draft.checkUsername = false;
+          }
+        "
       />
+      <ACheckbox
+        id="check-username"
+        v-model:checked="draft.checkUsername"
+        :disabled="disabled || !draft.account.username?.trim()"
+        >{{ t("保存时检查用户名是否重复") }}</ACheckbox
+      >
     </div>
     <div class="preference">
       <label for="platform-password">{{ t("平台密码") }}</label>
@@ -194,6 +236,9 @@ async function unlock() {
   </template>
   <Modal v-if="challenge" :title="t('验证管理员身份')" @dismiss="cancel">
     <section class="dialog-body">
+      <p v-if="challenge === 'save'">
+        {{ t("检查所有分组和平台，区分大小写。发现同名时不会保存。") }}
+      </p>
       <label for="verify-account">{{ t("管理员密码") }}</label>
       <AInputPassword
         id="verify-account"
@@ -201,7 +246,7 @@ async function unlock() {
         autofocus
         autocomplete="off"
         :disabled="waiting"
-        @keydown.enter.stop="submitOnEnter($event, unlock)"
+        @keydown.enter.stop="submitOnEnter($event, confirm)"
       />
       <p class="alert" role="alert" v-if="error">{{ error }}</p>
     </section>
@@ -211,8 +256,8 @@ async function unlock() {
         type="primary"
         :loading="waiting"
         :disabled="!password"
-        @click="unlock"
-        >{{ t("查看账号") }}</AButton
+        @click="confirm"
+        >{{ challenge === "save" ? t("检查并保存") : t("查看账号") }}</AButton
       >
     </div>
   </Modal>

@@ -51,6 +51,22 @@ from .settings import (
     validate_start_url,
 )
 
+CHECKED_SAVES = {
+    "/v1/console/create-checked": "/v1/environments/create",
+    "/v1/console/edit-checked": "/v1/environments/edit",
+}
+
+
+def check_account_name(profiles, candidate, exclude=None):
+    """Compare a validated username without retaining an index or revealing a match."""
+    username = candidate.get("account", {}).get("username")
+    check(username and not username.isspace(), "invalid_account")
+    taken = False
+    for ident, profile in profiles.items():
+        if ident != exclude and profile.get("account", {}).get("username") == username:
+            taken = True
+    check(not taken, "account_name_taken", 409)
+
 
 def save_maps(store, **changes):
     """Publish complete, validated maps or restore the previous in-memory state."""
@@ -281,6 +297,10 @@ class API:
 
     async def dispatch(self, path, d, scope, admin=False):
         check(isinstance(d, dict))
+        checked_save = path in CHECKED_SAVES
+        if checked_save:
+            check(admin and scope == "*", "forbidden", 403)
+            path = CHECKED_SAVES[path]
         drv = self.driver
         db = drv.store.data
         running = drv.running
@@ -369,6 +389,10 @@ class API:
                 ]
             else:
                 updated = [validate_profile({**p, **params}) for p in rows]
+            if checked_save:
+                # Never use a saved username for an edit that omitted the account.
+                check("account" in params, "invalid_account")
+                check_account_name(profiles, updated[0], updated[0]["id"])
             save_maps(drv.store, profiles={**profiles, **{p["id"]: p for p in updated}})
             return [view(p) for p in updated]
 
@@ -618,7 +642,8 @@ class API:
                     check(admin and scope == "*", "forbidden", 403)
                     d = d.copy()
                     token = d.pop("createToken")
-                    fingerprint = self._revision(d)
+                    # A receipt cannot switch between checked and ordinary saves.
+                    fingerprint = self._revision(("checked", d) if checked_save else d)
                     if previous := self._create_receipt(profiles, token, fingerprint):
                         return view(previous)
                 d = reviewed_fields(d, db, admin and scope == "*")
@@ -629,6 +654,13 @@ class API:
             )
             group_check(params.get("groupId", "default"))
             check("account" not in params or admin, "forbidden", 403)
+            if checked_save:
+                # Validate the full form first. An invalid request must never
+                # double as a username lookup. Store.put owns the actual ID.
+                check(not {"id", "seq", "lastTabs"} & params.keys(), "immutable_id")
+                check_account_name(
+                    profiles, validate_profile({"id": "pending", "seq": 1, **params})
+                )
             # No await between checking the receipt and publishing the durable write.
             profile = drv.store.put(params)
             if token is not None:
@@ -639,7 +671,11 @@ class API:
                 )
             return view(profile)
         if path in ("/v1/environments/edit", "/browser/update", "/browser/modify"):
-            if admin and path == "/v1/environments/edit" and "revision" in d:
+            if (
+                admin
+                and path == "/v1/environments/edit"
+                and (checked_save or "revision" in d)
+            ):
                 p = snapshot(d.get("id"))
                 d = {k: v for k, v in d.items() if k != "revision"}
             else:
@@ -702,6 +738,10 @@ class API:
                 if directory.exists():
                     shutil.rmtree(directory)
             return {}
+
+        # Keep only the targets of later waits so edits can free replaced maps.
+        profiles = groups = proxies = None
+
         if path in (
             "/cache/clear",
             "/cache/clear/exceptExtensions",
