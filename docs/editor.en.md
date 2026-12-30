@@ -2,7 +2,7 @@
 
 **English** · [简体中文](editor.md)
 
-Create and edit use the same right drawer. Select a section or scroll. Back, swipe right or Esc asks before discarding changes. Privacy mode preserves drafts until reload or sign-out. After a conflict, reopen the profile to see the latest settings.
+Create and edit use the same right drawer. Select a section or scroll. Back, swipe right or Esc asks before discarding changes. Privacy mode preserves drafts until reload or sign-out.
 
 | Section | Controls | Limits |
 | --- | --- | --- |
@@ -24,11 +24,13 @@ Cancel an edit or a copy opened from profile details to return to that profile. 
 
 Choose **Reuse settings** in the profile details to copy the group, tags, browser preferences and window settings. The draft excludes names, notes, accounts, cookies, URLs, startup cleanup settings and browsing data. It also excludes the original proxy address and credentials. If the source uses a proxy, select a route or explicitly switch to **Direct**.
 
+If another edit changes a profile, select **Review changes** to compare the original, draft and latest settings. Accounts, proxy credentials, cookies, notes and URLs stay out of the comparison. **Keep draft** preserves your edits. **Reload latest settings** discards all unsaved edits after confirmation and a second version check.
+
 After a create timeout, retry the original draft in the same drawer. A matching receipt returns the original profile. Check the list after a driver restart or an expired receipt.
 
 Tab enters the selected section. Paste one URL per line, or preview comma splitting. In the list, remove duplicates or reorder with Alt + ↑ / ↓.
 
-In **Groups**, lower sort values appear first. Blank counts as zero. Open **Tag management** to search, rename, recolor and check usage. Remove all references before deleting a tag. If a selected group or tag was renamed elsewhere, saving keeps your draft open.
+In **Groups**, lower sort values appear first. Blank counts as zero. In **Tag management**, click a usage count to see linked profiles. Filter further by group or keyword. **Clear tag filter** keeps the keyword and clears the selection. Remove all references before deleting a tag.
 
 Open a stopped profile and expand **This launch only**. Start with a blank page or one HTTP(S) URL. Saved URLs and restored tabs stay unchanged. Cleanup and pending cookies still apply. Collapsing the section or hiding private data clears the input.
 

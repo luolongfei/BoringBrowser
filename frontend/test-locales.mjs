@@ -12,6 +12,8 @@ import { cookieText } from "./src/cookieText.ts";
 import { proxyText } from "./src/proxyText.ts";
 import { commonText } from "./src/commonText.ts";
 import { resourceText } from "./src/resourceText.ts";
+import { conflictText } from "./src/conflictText.ts";
+import { tagFilterText } from "./src/tagFilterText.ts";
 import { tagManagerText } from "./src/tagManagerText.ts";
 import { organizeText } from "./src/organizeText.ts";
 import { profileText } from "./src/profileText.ts";
@@ -22,6 +24,8 @@ for (const [name, entries] of Object.entries({
   profileText,
   organizeText,
   tagManagerText,
+  tagFilterText,
+  conflictText,
   resourceText,
   commonText,
   proxyText,

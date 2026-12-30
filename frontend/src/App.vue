@@ -31,7 +31,7 @@ import {
   PhWarningCircle,
   PhEyeSlash,
 } from "@phosphor-icons/vue";
-import { api, ApiError, type Env, type Group } from "./api";
+import { api, ApiError, type Env, type Group, type Tag } from "./api";
 import { effectiveTheme } from "./appearance";
 import { t, locale, antLocale } from "./i18n";
 import { buildConsoleTheme } from "./theme";
@@ -101,6 +101,7 @@ watch(
     // Drawers and keyboard shortcuts share the same privacy boundary.
     confirmClear.value = false;
     nextContext.value = query.value = "";
+    tagFilter.value = undefined;
     try {
       if (value) sessionStorage.setItem(maskKey, "yes");
       else sessionStorage.removeItem(maskKey);
@@ -118,13 +119,19 @@ const groups = ref<Group[]>([]),
   query = ref("");
 
 const search = ref<HTMLInputElement>();
+const tagFilter = ref<Pick<Tag, "id" | "tagName">>();
+const clearTagButton = ref<HTMLButtonElement>();
+// Page, sort and selection belong to one exact filter scope.
+const listKey = computed(() =>
+  JSON.stringify([section.value, group.value, tagFilter.value?.id]),
+);
 const preset = shallowRef<ReusableSettings>();
 type DetailsOrigin = { id: string; action: "edit" | "reuse"; top: number };
 let editorOrigin: DetailsOrigin | undefined;
 let returning: DetailsOrigin | undefined;
 const detailsActions = ref<HTMLElement>();
 watch(
-  [query, masked, section, group],
+  [query, masked, section, group, tagFilter],
   () => {
     returning = undefined;
   },
@@ -248,12 +255,27 @@ function present(e: Env): Env {
   };
 }
 const presented = computed(() => envs.value.map(present));
+// Imported tags can share a name. Losing the last reference must leave an
+// empty result, never silently expand the scope of a batch operation.
+const tagged = computed(() => {
+  const tag = tagFilter.value;
+  return tag
+    ? presented.value.filter((e) => e.tags?.includes(tag.id))
+    : presented.value;
+});
+function updateTagLabel() {
+  const tag = tagFilter.value;
+  if (!tag) return;
+  const first = tagged.value[0];
+  const name = first?.tagNames?.[first.tags?.indexOf(tag.id) ?? -1];
+  if (name) tag.tagName = name;
+}
 const rows = computed(() => {
   const q = query.value.trim().toLowerCase();
   const active = section.value === "running";
   const groupId = group.value;
-  if (!q && !active && !groupId) return presented.value;
-  return presented.value.filter(
+  if (!q && !active && !groupId) return tagged.value;
+  return tagged.value.filter(
     (e) =>
       (!active || e.instance) &&
       (!groupId || groupId === e.groupId) &&
@@ -311,9 +333,10 @@ const heading = computed(() =>
         }[modal.value],
       ),
 );
-function navigate(k: string, g = "") {
+function navigate(k: string, g?: string) {
+  if (k !== section.value || g === undefined) tagFilter.value = undefined;
   section.value = k;
-  group.value = g;
+  group.value = g ?? "";
   query.value = error.value = "";
 }
 function feedback(key: string) {
@@ -404,6 +427,20 @@ function openTags() {
   close();
   modal.value = "tags";
 }
+function viewTag(tag: Tag) {
+  if (!auth.value || modal.value !== "tags" || masked.value || loading.value)
+    return;
+  close();
+  navigate("all");
+  tagFilter.value = { id: tag.id, tagName: tag.tagName };
+  // Profiles may have changed while only the drawer's session was polled.
+  void run(() => refresh(false, true), false);
+  nextTick(() => clearTagButton.value?.focus({ preventScroll: true }));
+}
+function clearTagFilter() {
+  tagFilter.value = undefined;
+  nextTick(() => search.value?.focus({ preventScroll: true }));
+}
 function groupForm(g?: Group, remove = false) {
   if (!allowDetails()) return;
   close();
@@ -472,8 +509,9 @@ async function refresh(probe = false, incremental = false) {
       catalogRevision = next.catalogRevision;
       groups.value = next.groups;
       envs.value = next.environments;
+      updateTagLabel();
       if (group.value && !next.groups.some((g) => g.id === group.value))
-        navigate("all");
+        navigate("all", "");
     } else if (previous?.profilesRevision && next.instances) {
       envs.value = mergeInstances(envs.value, next.instances);
       cursor = { ...previous, revision: next.revision };
@@ -818,7 +856,7 @@ async function logout() {
 }
 const blankTitle = computed(() =>
   t(
-    query.value
+    query.value || tagFilter.value
       ? "没有匹配的环境"
       : section.value === "running"
         ? "暂无运行实例"
@@ -965,6 +1003,21 @@ const blankTitle = computed(() =>
             {{ t("显示敏感信息") }}
           </button>
         </p>
+        <div v-if="tagFilter && !masked" class="note tag-filter">
+          <PhTag :size="16" aria-hidden="true" />
+          <span role="status"
+            >{{ t("标签") }} <bdi>{{ tagFilter.tagName }}</bdi> ·
+            {{ t("{n} 个环境", { n: rows.length }) }}</span
+          >
+          <button
+            ref="clearTagButton"
+            type="button"
+            class="link"
+            @click="clearTagFilter"
+          >
+            <PhX :size="14" aria-hidden="true" />{{ t("清除标签筛选") }}
+          </button>
+        </div>
         <div v-if="section === 'groups'" class="table groups">
           <table :aria-label="t('分组管理')">
             <thead>
@@ -1021,7 +1074,7 @@ const blankTitle = computed(() =>
         </div>
         <EnvironmentList
           v-else-if="rows.length"
-          :key="JSON.stringify([section, group])"
+          :key="listKey"
           ref="envList"
           :filter-text="query"
           :rows="rows"
@@ -1044,7 +1097,10 @@ const blankTitle = computed(() =>
           <AButton v-else-if="section === 'running'" @click="navigate('all')">{{
             t("查看全部环境")
           }}</AButton>
-          <AButton v-else :disabled="loading" @click="show(undefined, 'edit')"
+          <AButton
+            v-else-if="!tagFilter"
+            :disabled="loading"
+            @click="show(undefined, 'edit')"
             ><PhPlus :size="16" />{{ t("创建第一个环境") }}</AButton
           >
         </section>
@@ -1073,6 +1129,7 @@ const blankTitle = computed(() =>
         v-else-if="modal === 'tags'"
         v-model:masked="masked"
         @changed="catalogChanged"
+        @filter="viewTag"
         @dismiss="dismissEditor"
       />
       <OrganizeDrawer
@@ -1361,3 +1418,16 @@ const blankTitle = computed(() =>
     </template>
   </AConfigProvider>
 </template>
+<style scoped>
+.tag-filter {
+  flex-wrap: wrap;
+  padding-block: 4px;
+}
+.tag-filter span {
+  flex: 1 1 8rem;
+  min-width: 0;
+}
+.tag-filter button {
+  min-height: 36px;
+}
+</style>

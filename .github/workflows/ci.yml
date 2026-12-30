@@ -101,10 +101,39 @@ jobs:
           set -euo pipefail
           bundle="$RUNNER_TEMP/boringbrowser-preview"
           mkdir -p "$bundle"
-          python -m pip wheel --no-deps --wheel-dir "$bundle" .
+          # Use the exact exported source. The editable install can leave a
+          # runner-specific native extension in the checkout.
+          git archive --format=zip --prefix=BoringBrowser/ -o "$bundle/BoringBrowser-source.zip" HEAD
+          python -m zipfile -e "$bundle/BoringBrowser-source.zip" "$RUNNER_TEMP/sdk-source"
+          (
+            unset LD_RUN_PATH
+            export LDSHARED='gcc -shared' LDCXXSHARED='g++ -shared'
+            export LDFLAGS='-Wl,--strip-debug,-z,relro,-z,now'
+            python -m pip wheel --no-deps --wheel-dir "$bundle" "$RUNNER_TEMP/sdk-source/BoringBrowser"
+          )
           python -m venv --system-site-packages "$RUNNER_TEMP/check"
           "$RUNNER_TEMP/check/bin/python" -m pip install --ignore-installed --no-deps "$bundle"/*.whl
-          (cd "$RUNNER_TEMP" && check/bin/python -I -c 'import sys, boringbrowser._socks5 as native; from boringbrowser import Client; assert native.__file__.startswith(sys.prefix + "/") and all(callable(getattr(Client, name, None)) for name in ("cdp_task", "attach_cdp", "finish"))')
+          (
+            cd "$RUNNER_TEMP"
+            native="$(check/bin/python -I - <<'PY'
+          import sys
+          from pathlib import Path
+          from boringbrowser import Client, _socks5
+          module = Path(_socks5.__file__).resolve(strict=True)
+          assert module.is_relative_to(Path(sys.prefix).resolve())
+          assert all(callable(getattr(Client, name, None)) for name in ("cdp_task", "attach_cdp", "finish"))
+          print(module)
+          PY
+            )"
+            prefix="$(python -I -c 'import sys; print(sys.base_prefix)')"
+            readelf --dynamic "$native" > extension.dynamic
+            if grep -Eq '\((RPATH|RUNPATH)\)' extension.dynamic ||
+               grep -aFq -e "$RUNNER_TEMP" -e "$GITHUB_WORKSPACE" -e "$prefix" "$native"; then
+              echo "Native extension retained a build path" >&2
+              exit 1
+            fi
+            echo "Native extension has no embedded build paths"
+          )
           cp LICENSE sdk/node/LICENSE
           (cd sdk/node && npm pack --ignore-scripts --pack-destination "$bundle")
           mkdir "$RUNNER_TEMP/node-check"
@@ -119,7 +148,6 @@ jobs:
             node --input-type=module -e 'import { Client } from "@boringbrowser/sdk"; for (const name of ["withConnection", "finish"]) if (typeof Client.prototype[name] !== "function") process.exit(1)'
           )
           cp LICENSE deploy/constraints.txt "$bundle/"
-          git archive --format=zip --prefix=BoringBrowser/ -o "$bundle/BoringBrowser-source.zip" HEAD
           (cd "$bundle" && sha256sum *.whl *.tgz *.zip LICENSE constraints.txt > SHA256SUMS)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name != 'pull_request'

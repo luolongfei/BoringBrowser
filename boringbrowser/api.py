@@ -283,10 +283,7 @@ class API:
         check(isinstance(d, dict))
         drv = self.driver
         db = drv.store.data
-        profiles = db["profiles"]
         running = drv.running
-        groups = db["groups"]
-        proxies = db.get("proxyLibrary", {})
 
         def allowed(g):
             return scope == "*" or g in scope
@@ -315,6 +312,18 @@ class API:
             if "instanceId" in identity:
                 check(s.id == identity["instanceId"], "instance_changed", 409)
             return s
+
+        # A handoff can outlive many edits. Wait before retaining any of the
+        # replaceable maps, including records outside the caller's group.
+        if path in ("/v1/checkpoint", "/v1/ack-pause"):
+            s = target(get(d.get("id")))
+            check(d.get("instanceId") == s.id, "instance_changed", 409)
+            await s.checkpoint()
+            return s.info()
+
+        profiles = db["profiles"]
+        groups = db["groups"]
+        proxies = db.get("proxyLibrary", {})
 
         def writable(p):
             check(p["id"] not in running, "environment_busy", 409)
@@ -571,13 +580,9 @@ class API:
                 save_maps(drv.store, groups=next_groups, groupSort=next_order)
             return {"id": g}
         if path == "/browser/list":
-            return window_page(
-                profiles.values(),
-                {s.env for s in visible()},
-                d,
-                view,
-                authorized,
-            )
+            # Without an explicit filter, view() reads only the page's sessions.
+            opened = {s.env for s in visible()} if type(d.get("opened")) is bool else ()
+            return window_page(profiles.values(), opened, d, view, authorized)
         if path == "/v1/environments":
             wanted = None
             if "ids" in d:
@@ -585,9 +590,16 @@ class API:
                 wanted = {key_id(value) for value in d["ids"]}
                 if not wanted:
                     return []
+            # A single match has no ordering ambiguity. Larger selections
+            # retain store order, regardless of the caller's ID order.
+            if wanted and len(wanted) == 1:
+                (ident,) = wanted
+                candidates = (profiles.get(ident),)
+            else:
+                candidates = profiles.values()
             return [
                 view(p)
-                for p in profiles.values()
+                for p in candidates
                 if authorized(p)
                 and (wanted is None or p["id"] in wanted)
                 and (not d.get("groupId") or p["groupId"] == d["groupId"])
@@ -910,11 +922,6 @@ class API:
             check(admin, "forbidden", 403)
             s = target(get(d.get("id")))
             return await control(s, path.split("/")[-1], d, self.grace)
-        if path in ("/v1/checkpoint", "/v1/ack-pause"):
-            s = target(get(d.get("id")))
-            check(d.get("instanceId") == s.id, "instance_changed", 409)
-            await s.checkpoint()
-            return s.info()
         if path == "/browser/cookies/format":
             from .cookies import format_cookies
 

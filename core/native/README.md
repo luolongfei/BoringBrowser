@@ -6,6 +6,8 @@ Python 驱动的进程内适配器通过可选 CPython 扩展调用此 C++17 组
 
 [RFC 1928 第 3 节](https://www.rfc-editor.org/rfc/rfc1928.html#section-3)规定认证方式协商。[RFC 1929 第 2、3 节](https://www.rfc-editor.org/rfc/rfc1929.html#section-2)规定子协商格式并指出密码以明文传输，部署时需保护到代理的链路。不要记录请求内容。
 
+GitHub Actions 从随包源码构建 Linux x64 扩展。打包前安装并导入 wheel，检查扩展不含构建目录或 RPATH、RUNPATH。
+
 ## 安装与回退
 
 安装 Python 开发头文件和支持 C++17 的编译器，执行 `python -m pip install .`。在仓库外通过 `python -c 'from boringbrowser import proxy; print(proxy._native is not None)'` 查看已安装的驱动是否加载扩展。直接从未编译的源码运行时使用 Python 认证实现。

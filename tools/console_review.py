@@ -5,6 +5,11 @@ import re
 
 from playwright.sync_api import expect
 
+_TAG = {"id": "release", "tagName": "发布验收", "tagColor": "#2563EB"}
+_ARCHIVE = {"id": "release-archive", "tagName": "发布验收归档", "tagColor": "#64748B"}
+_LINKED = ["会员中心", "结算流程", "订单回归", "表单校验", "搜索结果"]
+_DRAFT = "订单回归 · 快速检查"
+
 
 def _snapshot():
     groups = [
@@ -59,6 +64,19 @@ def _snapshot():
                 "instance": None,
             }
         )
+        if name in _LINKED:
+            rows[-1].update(tags=[_TAG["id"]], tagNames=[_TAG["tagName"]])
+        if name == "打印预览":
+            # Text search would include this row. An exact tag filter must not.
+            rows[-1].update(
+                tags=[_ARCHIVE["id"]],
+                tagNames=[_ARCHIVE["tagName"]],
+                remark=_TAG["tagName"],
+            )
+        if name == "订单回归":
+            # A metadata flag keeps the credential form unmounted. No account
+            # data exists here and the account endpoint is never allowed.
+            rows[-1].update(hasAccount=True, browsing={"diskCacheMiB": 64})
     rows[5]["instance"] = {
         "id": rows[5]["id"],
         "instanceId": "demo-resident",
@@ -78,16 +96,41 @@ def _snapshot():
 
 
 def exercise_review(browser, admin, shots):
-    """Capture three views in a new context. No credentials or API client."""
+    """Capture five views in a new context. No credentials or API client."""
     stage = "isolated context"
     problems = []
     frames = {}
     desktop = {"width": 1280, "height": 900}
     data = _snapshot()
     titles = [row["name"] for row in data["environments"]]
+    target = next(row for row in data["environments"] if row["name"] == "订单回归")
+    latest = {
+        **target,
+        "name": "订单回归 · 全量检查",
+        "revision": "row-51-updated",
+        "size": [1440, 900],
+        "startup": {"waitMs": 15000},
+        "browsing": {"memorySaver": True, "diskCacheMiB": 128},
+    }
+    read_only = {
+        admin + "/api/v1/health": {"ok": True},
+        admin + "/api/v1/console/tags": {
+            "catalogRevision": data["catalogRevision"],
+            "tags": [{**_TAG, "used": len(_LINKED)}, {**_ARCHIVE, "used": 1}],
+        },
+        admin + "/api/v1/editor": {
+            "system": "Linux",
+            "arch": "x86_64",
+            "canCheckProxy": False,
+            "proxies": [],
+            "tags": [_TAG, _ARCHIVE],
+        },
+    }
+    conflicted = False
     static = re.compile(re.escape(admin) + r"/assets/[\w.-]+\.(?:js|css|svg|woff2|txt)")
 
     def intercept(route):
+        nonlocal conflicted
         request = route.request
         url = request.url
         if request.method == "GET" and (url == admin + "/" or static.fullmatch(url)):
@@ -97,13 +140,45 @@ def exercise_review(browser, admin, shots):
             )
             if response.status == 200 and "set-cookie" not in response.headers:
                 return route.fulfill(response=response)
-        elif request.method == "POST":
-            if url == admin + "/api/v1/console/sync":
-                same = request.post_data_json.get("revision") == data["revision"]
+        elif request.method == "POST" and url.startswith(admin + "/api/v1/"):
+            fields = request.post_data_json
+            if not isinstance(fields, dict):
+                problems.append("blocked request")
+                return route.abort()
+            if url in read_only and fields == {}:
+                return route.fulfill(json={"success": True, "data": read_only[url]})
+            if url == admin + "/api/v1/console/sync" and fields.keys() <= {
+                "revision",
+                "profilesRevision",
+            }:
+                same = fields.get("revision") == data["revision"]
                 body = {"revision": data["revision"]} if same else data
                 return route.fulfill(json={"success": True, "data": body})
-            if url == admin + "/api/v1/health":
-                return route.fulfill(json={"success": True, "data": {"ok": True}})
+            if (
+                url == admin + "/api/v1/environments/edit"
+                and not conflicted
+                and fields.get("id") == target["id"]
+                and fields.get("revision") == target["revision"]
+                and fields.get("name") == _DRAFT
+                and fields.get("startup") == {"waitMs": 5000}
+                and fields.get("urls") == []
+                and not {"account", "startupCookies", "proxy"} & fields.keys()
+            ):
+                # Publish the competing snapshot for the automatic refresh.
+                # The submitted draft is rejected and never becomes saved data.
+                conflicted = True
+                data["revision"] = "demo-view-updated"
+                data["profilesRevision"] = "demo-profiles-updated"
+                data["environments"][data["environments"].index(target)] = latest
+                return route.fulfill(
+                    status=409, json={"success": False, "code": "profile_changed"}
+                )
+            if (
+                url == admin + "/api/v1/environments/detail"
+                and conflicted
+                and fields == {"id": target["id"]}
+            ):
+                return route.fulfill(json={"success": True, "data": latest})
         problems.append("blocked request")
         route.abort()
 
@@ -113,7 +188,12 @@ def exercise_review(browser, admin, shots):
         page.wait_for_function("""() => !document.getAnimations().some(a =>
             a.playState === 'running' && Number.isFinite(a.effect?.getComputedTiming().endTime))""")
         expect(page.locator("input[type=password]")).to_have_count(0)
-        if problems or context.cookies() or len(context.pages) != 1:
+        if (
+            problems
+            or context.cookies()
+            or len(context.pages) != 1
+            or page.url != admin + "/"
+        ):
             raise RuntimeError
         frames[name] = page.screenshot(animations="disabled", caret="hide")
 
@@ -212,6 +292,73 @@ def exercise_review(browser, admin, shots):
             expect(address).to_be_in_viewport()
             expect(launch).to_be_in_viewport()
             capture("once.png")
+
+            stage = "exact tag references"
+            once.locator("summary").click()
+            expect(address).to_have_count(0)
+            page.keyboard.press("Escape")
+            dialog.wait_for(state="hidden")
+            navigation = page.get_by_role("navigation", name="主导航", exact=True)
+            navigation.get_by_role("button", name="分组管理", exact=True).click()
+            button("标签管理").click()
+            tags = page.get_by_role("dialog", name="标签管理", exact=True)
+            entry = tags.locator(".tag-list li").filter(
+                has=page.get_by_text(_TAG["tagName"], exact=True)
+            )
+            entry.get_by_role("button", name="查看关联的 5 个环境", exact=True).click()
+            tags.wait_for(state="hidden")
+            banner = page.locator(".tag-filter")
+            expect(banner.locator("bdi")).to_have_text(_TAG["tagName"])
+            expect(
+                banner.get_by_role("button", name="清除标签筛选")
+            ).to_be_in_viewport()
+            expect(names).to_have_text(_LINKED)
+            expect(box("结算流程")).to_be_disabled()
+            expect(box(target["name"])).to_be_enabled()
+            expect(rows.locator("input:checked")).to_have_count(0)
+            expect(rows.last).to_be_in_viewport()
+            capture("tag-filter.png")
+
+            stage = "reject a synthetic edit"
+            rows.filter(has=button(target["name"])).get_by_title("编辑环境").click()
+            editor = page.get_by_role("dialog", name="编辑环境", exact=True)
+            field = editor.locator("#env-name")
+            expect(field).to_have_value(target["name"])
+            field.fill(_DRAFT)
+            editor.locator("#wait").fill("5")
+            save = editor.get_by_role("button", name="保存环境", exact=True)
+            with page.expect_response(admin + "/api/v1/environments/edit") as response:
+                save.click()
+            if response.value.status != 409 or not conflicted:
+                raise RuntimeError
+            expect(save).to_be_disabled()
+            expect(field).to_have_value(_DRAFT)
+            expect(names).to_have_text(
+                [latest["name"] if name == target["name"] else name for name in _LINKED]
+            )
+
+            stage = "three-way change review"
+            editor.get_by_role("button", name="核对更改", exact=True).click()
+            review = page.get_by_role("dialog", name="核对更改", exact=True)
+            table = review.get_by_role("table", name="核对更改", exact=True)
+            expect(table.locator("thead th")).to_have_text(
+                ["设置项", "原值", "草稿", "最新值"]
+            )
+            differences = [
+                ["环境名称", target["name"], _DRAFT, latest["name"]],
+                ["窗口尺寸", "1280 × 720", "1280 × 720", "1440 × 900"],
+                ["占用时等待（秒）", "0", "5", "15"],
+                ["省内存模式", "已关闭", "已关闭", "已开启"],
+                ["磁盘缓存建议值", "64 MiB", "64 MiB", "128 MiB"],
+            ]
+            expect(table.locator("tbody tr")).to_have_count(len(differences))
+            for index, values in enumerate(differences):
+                row = table.locator("tbody tr").nth(index)
+                expect(row.locator("th, td")).to_have_text(values)
+            expect(table).to_be_in_viewport(ratio=0.99)
+            expect(review.get_by_role("button", name="保留草稿")).to_be_visible()
+            expect(review.get_by_role("button", name="重载最新设置")).to_be_enabled()
+            capture("conflict.png")
 
         stage = "save verified screenshots"
         if problems:

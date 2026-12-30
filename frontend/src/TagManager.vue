@@ -30,7 +30,11 @@ import { notify } from "./toasts";
 type Entry = Tag & { used: number };
 type Catalog = { catalogRevision: string; tags: Entry[] };
 const masked = defineModel<boolean>("masked", { required: true });
-const emit = defineEmits<{ dismiss: []; changed: [] }>();
+const emit = defineEmits<{
+  dismiss: [];
+  changed: [];
+  filter: [tag: Tag];
+}>();
 const catalog = shallowRef<Catalog>();
 const tags = computed(() => catalog.value?.tags ?? []);
 const query = ref("");
@@ -283,7 +287,18 @@ async function request(op: Action) {
           <bdi :id="'tag-label-' + tag.id">{{ tag.tagName }}</bdi>
           <code>{{ tag.tagColor.toUpperCase() }}</code>
         </div>
-        <span class="usage">{{ t("{n} 个环境", { n: tag.used }) }}</span>
+        <button
+          v-if="tag.used"
+          type="button"
+          class="usage"
+          :aria-label="t('查看关联的 {n} 个环境', { n: tag.used })"
+          :aria-describedby="'tag-label-' + tag.id"
+          :disabled="locked || masked"
+          @click="emit('filter', tag)"
+        >
+          {{ t("{n} 个环境", { n: tag.used }) }}
+        </button>
+        <span v-else class="usage">{{ t("{n} 个环境", { n: 0 }) }}</span>
         <div class="buttons">
           <button
             :aria-label="t('编辑标签')"
@@ -473,6 +488,16 @@ code {
 }
 .tag-count {
   white-space: nowrap;
+}
+button.usage {
+  padding: 0;
+  min-height: 32px;
+  justify-self: start;
+  color: var(--co-accent-strong);
+  font-weight: 500;
+}
+button.usage:hover:not(:disabled) {
+  text-decoration: underline;
 }
 .reload {
   margin-left: auto;

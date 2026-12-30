@@ -10,6 +10,8 @@ import { appText } from "./appText";
 import { editorText } from "./editorText";
 import { viewText } from "./viewText";
 import { resourceText } from "./resourceText";
+import { conflictText } from "./conflictText";
+import { tagFilterText } from "./tagFilterText";
 import { tagManagerText } from "./tagManagerText";
 import { organizeText } from "./organizeText";
 import { profileText } from "./profileText";
@@ -33,6 +35,8 @@ const text: Record<string, string[]> = {
   ...profileText,
   ...organizeText,
   ...tagManagerText,
+  ...tagFilterText,
+  ...conflictText,
   ...resourceText,
   ...commonText,
   ...proxyText,

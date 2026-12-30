@@ -171,7 +171,13 @@ def main():
         if review:
             output = Path(review).resolve()
             output.mkdir(mode=0o700)
-            for name in ("selection.png", "selection-mobile.png", "once.png"):
+            for name in (
+                "selection.png",
+                "selection-mobile.png",
+                "once.png",
+                "tag-filter.png",
+                "conflict.png",
+            ):
                 path = output / name
                 compose("cp", f"driver:/tmp/console-review/{name}", str(path))
                 require(path.is_file() and not path.is_symlink())

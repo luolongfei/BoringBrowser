@@ -35,7 +35,6 @@ import {
   type Browsing,
   type Env,
   type Group,
-  type NamedProxy,
   type Mode,
   type Policy,
   type Tag,
@@ -49,6 +48,7 @@ import { submitOnEnter } from "./keyboard";
 import { notify } from "./toasts";
 import PanelDrawer from "./PanelDrawer.vue";
 import Modal from "./Modal.vue";
+import EditorConflict, { type EditorCatalog } from "./EditorConflict.vue";
 import AccountFields from "./AccountFields.vue";
 import ProfileTags from "./ProfileTags.vue";
 import ProxyFields from "./ProxyFields.vue";
@@ -84,6 +84,11 @@ const props = defineProps<{
   profiles: Env[];
 }>();
 const masked = defineModel<boolean>("masked", { required: true });
+// Keep the opening snapshot independent from list refreshes and later reloads.
+const selected = ref(props.selected);
+const canReview = ref(false);
+const reviewing = ref(false);
+const fieldsRevision = ref(0);
 const emit = defineEmits<{
   dismiss: [];
   saved: [];
@@ -106,14 +111,13 @@ const cookiePrefix = useId();
 const metaReady = ref(false);
 const saveBlocked = ref(false);
 let createToken: string | undefined;
-const meta = ref<{
-  tags: Tag[];
-  proxies: NamedProxy[];
-  system: string;
-  arch: string;
-  canCheckProxy: boolean;
-  createToken?: string;
-}>({ tags: [], proxies: [], system: "", arch: "", canCheckProxy: false });
+const meta = ref<EditorCatalog>({
+  tags: [],
+  proxies: [],
+  system: "",
+  arch: "",
+  canCheckProxy: false,
+});
 function tagCreated(tag: Tag) {
   meta.value.tags.push(tag);
   emit("tagCreated");
@@ -121,26 +125,33 @@ function tagCreated(tag: Tag) {
 const controller = new AbortController();
 
 // A stalled request must not lock the drawer or outlive it.
-async function editorRequest<T>(path: string, body: unknown) {
+async function editorRequest<T>(
+  path: string,
+  body: unknown,
+  owner = controller.signal,
+) {
   const request = new AbortController();
   const abort = () => request.abort();
   const timeout = window.setTimeout(abort, 15000);
-  controller.signal.addEventListener("abort", abort);
+  owner.addEventListener("abort", abort);
   try {
     return await api<T>(path, body, request.signal);
   } finally {
     clearTimeout(timeout);
-    controller.signal.removeEventListener("abort", abort);
+    owner.removeEventListener("abort", abort);
   }
 }
 const metaError = ref("");
+let catalogRequest = 0;
 async function loadMeta() {
+  const ticket = ++catalogRequest;
   metaError.value = "";
   try {
     const data = await editorRequest<typeof meta.value>(
       "v1/editor",
-      props.selected || createToken ? {} : { newProfile: true },
+      selected.value || createToken ? {} : { newProfile: true },
     );
+    if (ticket !== catalogRequest || controller.signal.aborted) return;
     // Missing metadata cannot tell us which saved tag IDs are unregistered.
     if (
       !Array.isArray(data?.tags) ||
@@ -150,7 +161,7 @@ async function loadMeta() {
     )
       throw new Error(t("请求失败"));
     if (
-      !props.selected &&
+      !selected.value &&
       !createToken &&
       typeof data.createToken === "string" &&
       data.createToken
@@ -159,7 +170,7 @@ async function loadMeta() {
     meta.value = { ...data, proxies: data.proxies ?? [] };
     metaReady.value = true;
   } catch (e) {
-    if (!controller.signal.aborted)
+    if (ticket === catalogRequest && !controller.signal.aborted)
       metaError.value =
         (e as Error).name === "AbortError"
           ? t("连接超时，请重试。")
@@ -212,8 +223,8 @@ function makeDraft(e?: Env) {
     replaceCookies: false,
   };
 }
-const draft = ref(makeDraft(props.selected));
-if (props.preset && !props.selected) {
+const draft = ref(makeDraft(selected.value));
+if (props.preset && !selected.value) {
   const { protocol, fields } = props.preset;
   // Start in create mode. Keep the original profile and draft independent.
   Object.assign(draft.value, structuredClone(fields));
@@ -248,8 +259,9 @@ const unlisted = computed(() =>
 const saveDisabled = computed(
   () =>
     saveBlocked.value ||
+    reviewing.value ||
     loading.value ||
-    ((!props.selected || draft.value.tags.length > 0) && !metaReady.value),
+    ((!selected.value || draft.value.tags.length > 0) && !metaReady.value),
 );
 const groupOptions = computed(() =>
   editorGroups.value.map((g) => ({ value: g.id, label: groupLabel(g) })),
@@ -269,8 +281,8 @@ const duplicateGroup = computed(() => {
 const groupError = computed(() =>
   duplicateGroup.value ? t("分组名称已存在。") : newGroup.value?.error,
 );
-const original = JSON.stringify(draft.value);
-const dirty = computed(() => JSON.stringify(draft.value) !== original);
+const original = ref(JSON.stringify(draft.value));
+const dirty = computed(() => JSON.stringify(draft.value) !== original.value);
 const tabs = [
   "基础设置",
   "Cookie",
@@ -434,6 +446,7 @@ let position:
 watch(masked, async (hidden) => {
   fallbackId.value = false;
   if (hidden) {
+    reviewing.value = false;
     const focused = newGroup.value
       ? document.getElementById("new-group")
       : urlPaste.value
@@ -632,6 +645,89 @@ function clearError() {
   if (!saveBlocked.value) error.value = "";
   invalid.value = proxyResult.value = "";
 }
+// Project only the fields shown in the review. Unsubmitted credentials, URLs,
+// free-text notes and Cookie payloads stay in the editor.
+const reviewDraft = computed(() => {
+  const d = draft.value;
+  const group = editorGroups.value.find((g) => g.id === d.groupId);
+  return {
+    name: d.name.trim(),
+    groupId: d.groupId,
+    groupName: group?.groupName ?? "",
+    tagNames: selectedTags.value.map((tag) => tag.tagName ?? tag.id),
+    mode: d.mode,
+    policy: d.policy,
+    size: [
+      d.invalidNumbers.width === undefined ? d.size[0] : NaN,
+      d.invalidNumbers.height === undefined ? d.size[1] : NaN,
+    ],
+    startup: {
+      waitMs: d.invalidNumbers.wait === undefined ? d.startup.waitMs : NaN,
+      windowSize: d.desktopDraft
+        ? (d.desktopDraft.map(parseWindowDimension) as [number, number])
+        : d.startup.windowSize,
+      requireNetwork: d.startup.requireNetwork,
+      showHome: d.startup.showHome,
+      restoreTabs: d.startup.restoreTabs,
+    },
+    browsing: {
+      memorySaver: d.browsing.memorySaver,
+      disableGpu: d.browsing.disableGpu,
+      blockImages: d.browsing.blockImages,
+      imageLimitKiB:
+        d.invalidImageLimit === undefined ? d.browsing.imageLimitKiB : NaN,
+      diskCacheMiB:
+        d.diskCacheDraft === undefined
+          ? d.browsing.diskCacheMiB
+          : d.diskCacheDraft === ""
+            ? undefined
+            : (parseDiskCacheMiB(d.diskCacheDraft) ?? NaN),
+    },
+  };
+});
+function reviewIssue(err: ApiError) {
+  if (
+    !selected.value ||
+    !["profile_changed", "not_found", "environment_busy"].includes(err.code)
+  )
+    return false;
+  canReview.value = true;
+  if (err.code !== "environment_busy") saveBlocked.value = true;
+  return true;
+}
+function reloadReviewed(item: Env, groups: Group[], catalog: EditorCatalog) {
+  if (
+    !reviewing.value ||
+    masked.value ||
+    controller.signal.aborted ||
+    item.id !== selected.value?.id ||
+    item.seq !== selected.value?.seq ||
+    !item.revision ||
+    item.instance !== null
+  )
+    return;
+  const next = makeDraft(item);
+  cookieFields.value?.cancelBackup();
+  catalogRequest++;
+  meta.value = catalog;
+  metaReady.value = true;
+  metaError.value = "";
+  editorGroups.value = groups.map(({ id, groupName }) => ({ id, groupName }));
+  selected.value = item;
+  draft.value = next;
+  original.value = JSON.stringify(next);
+  // Recreate child controls to close account reveals and discard local inputs.
+  fieldsRevision.value++;
+  rememberedWindow.value = undefined;
+  fallbackId.value = urlListOpen.value = false;
+  canReview.value = reviewing.value = saveBlocked.value = false;
+  clearError();
+  nextTick(() => {
+    if (masked.value || controller.signal.aborted) return;
+    jump(0);
+    document.getElementById("env-name")?.focus({ preventScroll: true });
+  });
+}
 function resetPreferences() {
   Object.assign(draft.value, preferences());
   clearError();
@@ -735,9 +831,9 @@ async function addLine() {
   field.scrollTop = field.scrollHeight;
 }
 async function copyId() {
-  if (!props.selected) return;
+  if (!selected.value) return;
   try {
-    await navigator.clipboard.writeText(props.selected.id);
+    await navigator.clipboard.writeText(selected.value.id);
     notify(t("已复制环境 ID"));
   } catch {
     fallbackId.value = true;
@@ -782,8 +878,8 @@ async function checkProxy() {
   operation.value = "check";
   try {
     const opts =
-      props.selected && draft.value.keep
-        ? { id: props.selected.id, revision: props.selected.revision }
+      selected.value && draft.value.keep
+        ? { id: selected.value.id, revision: selected.value.revision }
         : proxySelection(draft.value);
     const { elapsedMs } = await api<{ elapsedMs: number }>(
       "v1/proxy/check",
@@ -794,6 +890,12 @@ async function checkProxy() {
       n: Math.round(elapsedMs),
     });
   } catch (e) {
+    if (e instanceof ApiError && draft.value.keep && reviewIssue(e))
+      return report(
+        e.code === "profile_changed"
+          ? t("环境已变更，草稿已保留。")
+          : e.message,
+      );
     if (e instanceof ApiError && e.code === "proxy_missing") {
       dropDeletedRoute();
       operation.value = undefined;
@@ -908,24 +1010,24 @@ async function save() {
   if (accountMode === "clear") fields.account = {};
   else if (
     accountMode === "replace" ||
-    (!props.selected?.hasAccount && hasAccountInput)
+    (!selected.value?.hasAccount && hasAccountInput)
   )
     fields.account = account;
-  if (props.selected) {
-    fields.id = props.selected.id;
-    fields.revision = props.selected.revision;
+  if (selected.value) {
+    fields.id = selected.value.id;
+    fields.revision = selected.value.revision;
   } else if (createToken) fields.createToken = createToken;
-  const saved = preferences(props.selected);
+  const saved = preferences(selected.value);
   for (const key of Object.keys(saved) as (keyof WebPreferences)[]) {
     const value = draft.value[key].trim();
-    if (!props.selected || value !== saved[key]) fields[key] = value;
+    if (!selected.value || value !== saved[key]) fields[key] = value;
   }
-  if (!keep || !props.selected)
+  if (!keep || !selected.value)
     Object.assign(fields, proxySelection(draft.value));
   operation.value = "save";
   try {
     await editorRequest(
-      "v1/environments/" + (props.selected ? "edit" : "create"),
+      "v1/environments/" + (selected.value ? "edit" : "create"),
       fields,
     );
     emit("saved");
@@ -934,6 +1036,7 @@ async function save() {
     if (controller.signal.aborted) return;
     if (!(err instanceof ApiError)) {
       saveBlocked.value = !createToken;
+      canReview.value = !!selected.value;
       window.dispatchEvent(new Event("profile-changed"));
       return report(
         (err as Error).name === "AbortError"
@@ -942,6 +1045,12 @@ async function save() {
       );
     }
     if (err instanceof ApiError) {
+      if (reviewIssue(err))
+        return report(
+          err.code === "profile_changed"
+            ? t("环境已变更，草稿已保留。")
+            : err.message,
+        );
       if (err.code === "create_conflict" || err.code === "profile_changed") {
         saveBlocked.value = true;
         if (err.code === "create_conflict")
@@ -1040,12 +1149,22 @@ async function save() {
         />
         <p
           id="editor-error"
-          v-if="error"
+          v-if="error || canReview"
           role="alert"
           tabindex="-1"
           class="alert"
         >
-          <PhWarningCircle />{{ error }}
+          <PhWarningCircle />{{ error || t("草稿已保留。") }}
+          <AButton
+            v-if="canReview"
+            id="review-conflict"
+            type="link"
+            html-type="button"
+            size="small"
+            :disabled="loading || creatingGroup"
+            @click="reviewing = true"
+            >{{ t("核对更改") }}</AButton
+          >
         </p>
         <div
           ref="scroller"
@@ -1053,7 +1172,7 @@ async function save() {
           @keydown.shift.tab="tabKey"
           @scroll.passive="navigateOnScroll"
         >
-          <fieldset :disabled="loading">
+          <fieldset :key="fieldsRevision" :disabled="loading">
             <section id="section-0" data-section="0" aria-labelledby="basic-h">
               <h3 id="basic-h">{{ t("基础设置") }}</h3>
               <div v-if="preset" class="reuse-note" role="status">
@@ -1526,6 +1645,14 @@ async function save() {
         </div>
       </div>
     </form>
+    <EditorConflict
+      v-if="reviewing && selected && !masked"
+      :original="selected"
+      :draft="reviewDraft"
+      :request="editorRequest"
+      @dismiss="reviewing = false"
+      @reload="reloadReviewed"
+    />
     <Modal
       v-if="newGroup"
       :title="t('新建分组')"

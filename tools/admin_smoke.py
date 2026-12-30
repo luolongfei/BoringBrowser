@@ -238,10 +238,39 @@ def exercise_proxy_library(page, api, row, ident):
         expect(dialog).to_contain_text("环境已变更")
         expect(dialog.get_by_role("button", name="保存环境")).to_be_disabled()
         expect(field).to_have_value(profile_name + "-unsaved")
-        page.keyboard.press("Escape")
-        prompt.get_by_role("button", name="放弃更改").click()
-        dialog.wait_for(state="hidden")
-        copy.get_by_title("编辑环境").click()
+
+    with stage("keep the draft or explicitly reload a concurrent update"):
+        review = dialog.get_by_role("button", name="核对更改", exact=True)
+        with page.expect_response(ADMIN + "/api/v1/environments/detail") as detail:
+            review.click()
+        require(
+            detail.value.ok
+            and detail.value.request.post_data_json == {"id": saved["id"]}
+        )
+        values = prompt.locator("table tbody tr").filter(has_text="环境名称")
+        expect(values.locator("td")).to_have_text(
+            [profile_name, profile_name + "-unsaved", profile_name]
+        )
+        for private in (
+            host,
+            updated,
+            "synthetic-only-password",
+            "synthetic-only-user",
+        ):
+            expect(prompt).not_to_contain_text(private)
+        prompt.get_by_role("button", name="重载最新设置", exact=True).click()
+        prompt.get_by_role("button", name="保留草稿", exact=True).click()
+        prompt.wait_for(state="detached")
+        expect(field).to_have_value(profile_name + "-unsaved")
+        expect(dialog.get_by_role("button", name="保存环境")).to_be_disabled()
+        review.click()
+        prompt.get_by_role("button", name="重载最新设置", exact=True).click()
+        with page.expect_response(ADMIN + "/api/v1/environments/detail") as second:
+            prompt.get_by_role("button", name="确认放弃并重载", exact=True).click()
+        require(second.value.ok)
+        prompt.wait_for(state="detached")
+        expect(field).to_have_value(profile_name)
+        expect(dialog.locator("#review-conflict")).to_have_count(0)
         dialog.get_by_role("button", name="代理设置").click()
         expect(dialog.locator("#server")).to_have_value(updated)
         page.keyboard.press("Escape")
@@ -264,18 +293,36 @@ def exercise_tag_manager(page, api):
     prefix = secrets.token_hex(5)
     old, name, renamed = (label + prefix for label in ("Keep-", "Tag-", "Edit-"))
     existing = tags("create", tagName=old, tagColor="#1578FB")
-    profile = None
+    profile = decoy = None
     drawer = page.locator(".bb-drawer-tags .ant-drawer-content")
     prompt = page.locator("dialog:modal")
     rows = drawer.locator(".tag-list li")
     try:
         profile = post(api, "environments/create", name=old, tags=[existing["id"]])
+        decoy = post(api, "environments/create", name=old + "-other", remark=old)
         page.keyboard.press("Alt+3")
         page.get_by_role("button", name="标签管理").click()
         linked = rows.filter(has_text=old)
         expect(linked).to_contain_text("1 个环境")
         expect(linked.get_by_title("标签已被使用，无法删除。")).to_be_disabled()
-
+        with page.expect_response(ADMIN + "/api/v1/console/sync"):
+            linked.locator("button.usage").click()
+        drawer.wait_for(state="hidden")
+        expect(page.locator(".tag-filter bdi")).to_have_text(old)
+        items = page.locator(".profiles tbody .profile-link")
+        expect(items).to_have_text([old])
+        search = page.get_by_label("搜索环境")
+        search.fill(old)
+        expect(items).to_have_text([old])
+        page.get_by_role("button", name="清除标签筛选", exact=True).click()
+        expect(search).to_have_value(old)
+        expect(search).to_be_focused()
+        expect(items).to_have_text([old, old + "-other"])
+        page.get_by_role("navigation", name="主导航").get_by_role(
+            "button", name="分组管理"
+        ).click()
+        page.get_by_role("button", name="标签管理").click()
+        expect(linked.locator("button.usage")).to_be_enabled()
         drawer.get_by_role("button", name="新建标签").click()
         prompt.get_by_label("标签名称").fill(" " + name + " ")
         prompt.get_by_role("button", name="创建标签").click()
@@ -296,8 +343,9 @@ def exercise_tag_manager(page, api):
             == [existing["id"]]
         )
     finally:
-        if profile:
-            post(api, "environments/delete", id=profile["id"])
+        for created in (profile, decoy):
+            if created:
+                post(api, "environments/delete", id=created["id"])
         tags("delete", id=existing["id"])
     require(tags("list") == original)
     page.keyboard.press("Escape")
@@ -1042,6 +1090,7 @@ def exercise(page, api, password):
         address = single.locator("#start-once-url")
         once = single.get_by_role("button", name="用此网址启动")
         address.fill("https://example.test/a\nhttps://example.test/b")
+        expect(single.locator("#start-once-error")).to_be_visible()
         expect(once).to_be_disabled()
         address.fill("https://example.test/once?part=1,2#section")
         expect(once).to_be_enabled()
