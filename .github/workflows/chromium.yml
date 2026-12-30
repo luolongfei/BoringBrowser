@@ -1,0 +1,35 @@
+name: Chromium Linux
+on:
+  workflow_dispatch:
+    inputs:
+      compile:
+        description: "Attempt a clean Chromium build when at least 100 GB is free"
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Measure Linux x64 runner
+        run: |
+          bash core/build.sh --check | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build from pinned source
+        if: inputs.compile
+        env:
+          BB_BUILD_ROOT: ${{ runner.temp }}/chromium
+        run: |
+          set -o pipefail
+          bash core/build.sh 2>&1 | tee "$RUNNER_TEMP/chromium.log"
+      - uses: actions/upload-artifact@v4
+        if: always() && inputs.compile
+        with:
+          name: chromium-build-report
+          path: ${{ runner.temp }}/chromium.log
+          retention-days: 7
