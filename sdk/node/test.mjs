@@ -69,11 +69,16 @@ async function checkBrowsing(session) {
       await page.goto("http://127.0.0.1:" + site.address().port + "/");
       await page.waitForFunction(() => !!document.querySelector("audio").error);
       assert.deepEqual(received, [["/", "1"]]);
-      const permission = await page.evaluate(
-        async () =>
-          (await navigator.permissions.query({ name: "geolocation" })).state,
+      const [location, read, write] = await page.evaluate(() =>
+        Promise.all(
+          ["geolocation", "clipboard-read", "clipboard-write"].map(
+            async (name) => (await navigator.permissions.query({ name })).state,
+          ),
+        ),
       );
-      assert.equal(permission, "denied");
+      assert.equal(location, "denied");
+      assert.equal(read, "denied");
+      assert.notEqual(write, "denied");
     } finally {
       await ctx.close();
     }
@@ -91,7 +96,13 @@ const client = Client.local({
   maxInstances: 1,
 });
 try {
-  const browsing = { blockLocation: true, blockMedia: true, doNotTrack: true };
+  const browsing = {
+    blockLocation: true,
+    blockMedia: true,
+    blockClipboardRead: true,
+    limitAutoplay: true,
+    doNotTrack: true,
+  };
   const startup = { waitMs: 35, showHome: true };
   const { id } = await client.create({
     name: "Local test",

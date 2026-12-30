@@ -5,6 +5,9 @@ import {
   direct,
   editProxyDraft,
   formatProxyServer,
+  librarySource,
+  selectedProxyId,
+  proxySelection,
   newProxyDraft,
   parseProxyPaste,
   parseProxyServer,
@@ -203,4 +206,25 @@ test("validation targets the first error and enforces UTF-8 byte limits", () => 
   assert.equal(issue("a".repeat(255), "字".repeat(85)), undefined);
   assert.equal(issue("a".repeat(256), "sample"), "user");
   assert.equal(issue("fixture", "字".repeat(86)), "pass");
+});
+
+test("named proxies reference the library without sending credentials", () => {
+  const id = "a".repeat(32);
+  const draft = editProxyDraft(address, librarySource(id));
+  assert.equal(selectedProxyId(draft), id);
+  assert.equal(validateProxyDraft(draft), null);
+  assert.deepEqual(proxySelection(draft), { proxyId: id });
+  assert.ok(validateProxyDraft({ ...draft, user: "test", pass: "test" }));
+  assert.ok(
+    validateProxyDraft(editProxyDraft(address, librarySource("invalid"))),
+  );
+  const copy = editProxyDraft(address, "profile");
+  assert.deepEqual(proxySelection(copy), {
+    proxy: {
+      server: "http://proxy.example.test:80",
+      username: "",
+      password: "",
+    },
+  });
+  assert.deepEqual(proxySelection(newProxyDraft()), { proxy: null });
 });

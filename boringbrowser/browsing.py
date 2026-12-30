@@ -12,11 +12,13 @@ from playwright.async_api import Error as PlaywrightError
 _FLAGS = {
     "blockImages": "--blink-settings=imagesEnabled=false",
     "muteAudio": "--mute-audio",
+    "limitAutoplay": "--autoplay-policy=user-gesture-required",
     "disableGpu": "--disable-gpu",
 }
 _DENY = {
     "blockNotifications": ("notifications",),
     "blockClipboard": ("clipboard-read", "clipboard-write"),
+    "blockClipboardRead": ("clipboard-read",),
     "blockLocation": ("geolocation",),
     "blockCamera": ("camera",),
     "blockMicrophone": ("microphone",),
@@ -184,7 +186,7 @@ async def configure_context(context, options: dict) -> None:
     from .settings import Error
 
     enabled = normalize_browsing(options)
-    names = [name for key in enabled for name in _DENY.get(key, ())]
+    names = sorted({name for key in enabled for name in _DENY.get(key, ())})
     try:
         if names:
             await _deny_permissions(context, names)

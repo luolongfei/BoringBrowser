@@ -23,6 +23,8 @@ ALL = dict.fromkeys(
         "muteAudio",
         "blockNotifications",
         "blockClipboard",
+        "blockClipboardRead",
+        "limitAutoplay",
         "blockTranslation",
         "blockPasswordPrompt",
         "disableGpu",
@@ -64,6 +66,7 @@ async def test_sparse_defaults_and_closed_flag_list(tmp_path):
         "args": [
             "--blink-settings=imagesEnabled=false",
             "--mute-audio",
+            "--autoplay-policy=user-gesture-required",
             "--disable-gpu",
         ]
     }
@@ -246,3 +249,17 @@ async def test_controls_across_real_restarts(tmp_path, full):
                     )
                     await check_native_settings(page, enabled)
         assert driver.store.data["profiles"][env]["browsing"] == ALL
+
+
+async def test_clipboard_read_can_be_denied_without_denying_writes(tmp_path):
+    async with Driver(tmp_path) as driver, local_site({}) as site:
+        url = str(site.make_url("/page"))
+        async with await driver.launch(
+            browsing={"blockClipboardRead": True}
+        ) as session:
+            other = await session.new_context()
+            for page in (session.page, await other.new_page()):
+                await page.goto(url)
+                grants = await permissions(page)
+                assert grants["clipboard-read"] == "denied"
+                assert grants["clipboard-write"] != "denied"

@@ -9,6 +9,8 @@ from .settings import Error, check, key_id, validate_profile
 
 _BROWSING_FIELDS = {
     "abortImage": "blockImages",
+    "abortMedia": "limitAutoplay",
+    "disableClipboard": "blockClipboardRead",
     "muteAudio": "muteAudio",
     "credentialsEnableService": "blockPasswordPrompt",
     "disableGpu": "disableGpu",
@@ -151,6 +153,10 @@ def window_fields(item):
         "workbench": "localserver" if startup.get("showHome") else "disable",
         "abortImageMaxSize": 0,
         **{key: browsing.get(name, False) for key, name in _BROWSING_FIELDS.items()},
+        # A native read/write ban also prevents reads. Patching this adapter's
+        # narrower switch must never lift a separately configured write ban.
+        "disableClipboard": browsing.get("blockClipboard", False)
+        or browsing.get("blockClipboardRead", False),
         **{key: startup.get(name, False) for key, name in _STARTUP_FIELDS.items()},
         **{key: startup.get("cache") == mode for mode, key in _CACHE_FIELDS.items()},
         "opened": bool(

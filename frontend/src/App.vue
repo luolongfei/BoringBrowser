@@ -356,6 +356,13 @@ function sync() {
       /* The connection indicator offers a retry. */
     });
 }
+function refreshAfterConflict() {
+  // The open drawer owns its snapshot. Only update the list behind it.
+  if (auth.value)
+    void refresh().catch(() => {
+      /* refresh marks the list stale and exposes the retry control. */
+    });
+}
 function shortcut(event: KeyboardEvent) {
   if (
     event.key !== "/" ||
@@ -378,6 +385,7 @@ function shortcut(event: KeyboardEvent) {
 let timer = 0;
 onMounted(async () => {
   window.addEventListener("signed-out", expired);
+  window.addEventListener("profile-changed", refreshAfterConflict);
   window.addEventListener("keydown", shortcut);
   document.addEventListener("visibilitychange", sync);
   timer = window.setInterval(sync, 8000);
@@ -394,6 +402,7 @@ onBeforeUnmount(() => {
   clearToasts();
   clearInterval(timer);
   window.removeEventListener("signed-out", expired);
+  window.removeEventListener("profile-changed", refreshAfterConflict);
   window.removeEventListener("keydown", shortcut);
   document.removeEventListener("visibilitychange", sync);
 });
@@ -441,7 +450,10 @@ async function confirmAction() {
       instanceId: selected.value!.instance!.instanceId,
     });
   else if (modal.value === "delete")
-    await api("v1/environments/delete", { id: selected.value!.id });
+    await api("v1/environments/delete", {
+      id: selected.value!.id,
+      revision: selected.value!.revision,
+    });
   close();
 }
 async function clearCache() {

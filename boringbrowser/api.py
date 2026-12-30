@@ -1,13 +1,17 @@
 """One set of instance and authorization rules for both wire formats."""
 
 import asyncio
+import hmac
+import json
 import os
 import platform
 import re
+import secrets
 import shutil
 from contextlib import nullcontext
 from datetime import datetime, timezone
 
+from . import proxy_library
 from .compat import (
     LOG_FIELDS,
     bit_options,
@@ -55,6 +59,13 @@ class API:
         self.queued_starts = asyncio.Lock()
         self._checking_proxy = False
         self._next_check = 0.0
+        self._revision_key = secrets.token_bytes(32)
+
+    def _revision(self, profile):
+        # Detect edits to hidden fields without publishing a guessable digest
+        # of credentials. Tokens expire when the owning driver restarts.
+        body = json.dumps(profile, sort_keys=True, separators=(",", ":")).encode()
+        return hmac.digest(self._revision_key, body, "sha256").hex()
 
     async def dispatch(self, path, d, scope, admin=False):
         check(isinstance(d, dict))
@@ -63,6 +74,7 @@ class API:
         profiles = db["profiles"]
         running = drv.running
         groups = db["groups"]
+        proxies = db.get("proxyLibrary", {})
 
         def allowed(g):
             return scope == "*" or g in scope
@@ -73,6 +85,11 @@ class API:
         def get(id):
             p = db["profiles"].get(key_id(id))
             check(authorized(p), "not_found", 404)
+            return p
+
+        def snapshot(ident):
+            p = get(ident)
+            check(d.get("revision") == self._revision(p), "profile_changed", 409)
             return p
 
         def target(p):
@@ -88,6 +105,7 @@ class API:
         def view(p):
             item = public(p)
             if admin:
+                item["revision"] = self._revision(p)
                 item["hasAccount"] = bool(p.get("account"))
                 item["tagNames"] = [
                     db["tags"].get(k, {}).get("tagName", k) for k in p["tags"]
@@ -132,15 +150,33 @@ class API:
                 "system": platform.system(),
                 "arch": platform.machine(),
                 "tags": list(db["tags"].values()),
+                "proxies": [
+                    proxy_library.record_view(record) for record in proxies.values()
+                ],
                 "canCheckProxy": bool(os.getenv("BB_PROXY_CHECK_URL")),
             }
+        if path in ("/v1/proxies/create", "/v1/proxies/delete"):
+            check(admin, "forbidden", 403)
+            updated = proxies.copy()
+            if path == "/v1/proxies/create":
+                record = proxy_library.create_record(proxies, d, snapshot)
+                updated[record["id"]] = record
+            else:
+                check(d.keys() == {"id"})
+                record = proxy_library.lookup(proxies, d["id"])
+                del updated[record["id"]]
+            save_maps(drv.store, proxyLibrary=updated)
+            return proxy_library.record_view(record)
         if path == "/v1/proxy/check":
             from .proxy_check import check_proxy
             from .settings import proxy_config
 
             check(admin, "forbidden", 403)
-            check(d.keys() == {"id"} or d.keys() == {"proxy"}, "invalid_proxy")
-            saved = get(d["id"]) if "id" in d else None
+            d = proxy_library.resolve(d, proxies, admin)
+            check(d.keys() in ({"id"}, {"id", "revision"}, {"proxy"}), "invalid_proxy")
+            saved = None
+            if "id" in d:
+                saved = snapshot(d["id"]) if "revision" in d else get(d["id"])
             proxy = proxy_config(saved["proxy"] if saved else d["proxy"])
             check(proxy, "invalid_proxy")
             now = asyncio.get_running_loop().time()
@@ -219,14 +255,24 @@ class API:
         if path in ("/v1/environments/create", "/browser/add") or (
             path == "/browser/update" and not d.get("id")
         ):
-            params = d if path.startswith("/v1") else bit_options(d)
+            params = (
+                proxy_library.resolve(d, proxies, admin)
+                if path.startswith("/v1")
+                else bit_options(d)
+            )
             group_check(params.get("groupId", "default"))
             check("account" not in params or admin, "forbidden", 403)
             return view(drv.store.put(params))
         if path in ("/v1/environments/edit", "/browser/update", "/browser/modify"):
-            p = get(d.get("id"))
+            if admin and path == "/v1/environments/edit" and "revision" in d:
+                p = snapshot(d.get("id"))
+                d = {k: v for k, v in d.items() if k != "revision"}
+            else:
+                p = get(d.get("id"))
             params = (
-                {k: v for k, v in d.items() if k != "id"}
+                proxy_library.resolve(
+                    {k: v for k, v in d.items() if k != "id"}, proxies, admin
+                )
                 if path.startswith("/v1")
                 else bit_options(d)
             )
@@ -261,7 +307,10 @@ class API:
             "/browser/delete/ids",
             "/v1/environments/delete",
         ):
-            rows = ids("ids", 100) if path.endswith("/ids") else [get(d.get("id"))]
+            if admin and path == "/v1/environments/delete" and "revision" in d:
+                rows = [snapshot(d.get("id"))]
+            else:
+                rows = ids("ids", 100) if path.endswith("/ids") else [get(d.get("id"))]
             for p in rows:
                 writable(p)
             remaining = profiles.copy()

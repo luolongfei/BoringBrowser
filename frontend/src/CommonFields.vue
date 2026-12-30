@@ -1,7 +1,11 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 <script setup lang="ts">
 import { computed } from "vue";
-import { Switch as ASwitch, Select as ASelect } from "ant-design-vue";
+import {
+  Flex as AFlex,
+  Switch as ASwitch,
+  Select as ASelect,
+} from "ant-design-vue";
 import { PhCaretDown } from "@phosphor-icons/vue";
 import { policies } from "./api";
 import { t } from "./i18n";
@@ -45,12 +49,28 @@ const more = computed(() => [
     label: t("禁止音视频请求"),
     hint: t("同时停用 HTTP 缓存。"),
   },
+  {
+    key: "limitAutoplay",
+    label: t("限制有声自动播放"),
+    hint: t("静音视频仍可自动播放，预加载不受影响。"),
+  },
   { key: "muteAudio", label: t("静音") },
   { key: "blockTranslation", label: t("禁止翻译提示"), full: true },
   { key: "blockPasswordPrompt", label: t("禁止保存密码弹窗"), full: true },
   { key: "blockNotifications", label: t("禁止消息通知") },
-  { key: "blockClipboard", label: t("禁止读写剪贴板") },
 ]);
+const clipboard = computed({
+  get: () =>
+    props.draft.browsing.blockClipboard
+      ? "all"
+      : props.draft.browsing.blockClipboardRead
+        ? "read"
+        : "default",
+  set(value: string) {
+    browsing("blockClipboard", value === "all");
+    browsing("blockClipboardRead", value === "read");
+  },
+});
 
 function browsing(key: string, on: boolean) {
   if (props.disabled) return;
@@ -118,132 +138,149 @@ function startup(key: Exclude<keyof Startup, "cache">, on: boolean) {
             @change="browsing(item.key, $event === true)"
           />
         </label>
+        <label class="setting choice">
+          <span>{{ t("剪贴板权限") }}</span>
+          <ASelect
+            v-model:value="clipboard"
+            :disabled="disabled"
+            :aria-label="t('剪贴板权限')"
+            :options="[
+              { value: 'default', label: t('跟随浏览器') },
+              { value: 'read', label: t('禁止读取剪贴板') },
+              { value: 'all', label: t('禁止读写剪贴板') },
+            ]"
+          />
+        </label>
       </details>
     </section>
 
-    <section class="settings-card">
-      <h4>{{ t("本地数据") }}</h4>
-      <p>{{ t("各环境独立存储，不进行云同步。") }}</p>
-      <label class="setting">
-        <span>
-          {{ t("恢复上次标签页") }}
-          <small v-if="temporary">{{ t("临时环境不恢复标签页。") }}</small>
-          <small v-else>{{
-            t(
-              "本机仅保存 HTTP(S) 来源和路径，去掉查询参数和片段。启动网址优先，共限 12 页。",
-            )
-          }}</small>
-        </span>
-        <ASwitch
-          :checked="!temporary && !!draft.startup.restoreTabs"
-          :disabled="disabled || temporary"
-          @change="startup('restoreTabs', $event === true)"
-        />
-      </label>
-      <p v-if="draft.startup.clearHistory && !temporary">
-        {{ t("恢复标签页会关闭历史清理。") }}
-      </p>
-    </section>
+    <AFlex vertical :gap="12" class="settings-stack">
+      <section class="settings-card">
+        <h4>{{ t("本地数据") }}</h4>
+        <p>{{ t("各环境独立存储，不进行云同步。") }}</p>
+        <label class="setting">
+          <span>
+            {{ t("恢复上次标签页") }}
+            <small v-if="temporary">{{ t("临时环境不恢复标签页。") }}</small>
+            <small v-else>{{
+              t(
+                "本机仅保存 HTTP(S) 来源和路径，去掉查询参数和片段。启动网址优先，共限 12 页。",
+              )
+            }}</small>
+          </span>
+          <ASwitch
+            :checked="!temporary && !!draft.startup.restoreTabs"
+            :disabled="disabled || temporary"
+            @change="startup('restoreTabs', $event === true)"
+          />
+        </label>
+        <p v-if="draft.startup.clearHistory && !temporary">
+          {{ t("恢复标签页会关闭历史清理。") }}
+        </p>
+      </section>
 
-    <details class="settings-card">
-      <summary>
-        <span>{{ t("启动与清理") }}</span>
-        <small v-if="deletesData" class="warning">{{ t("将删除数据") }}</small>
-        <PhCaretDown aria-hidden="true" :size="15" />
-      </summary>
-      <p v-if="temporary">
-        {{ t("临时环境使用全新目录，无需清理缓存或历史。") }}
-      </p>
-      <label class="setting choice">
-        <span>{{ t("启动时清理缓存") }}</span>
-        <ASelect
-          v-model:value="cache"
-          :aria-label="t('启动时清理缓存')"
-          :disabled="disabled || temporary"
-          :options="[
-            { value: 'keep', label: t('保留缓存') },
-            { value: 'resources', label: t('仅资源缓存') },
-            { value: 'all', label: t('资源及扩展包缓存') },
-          ]"
-        />
-      </label>
-      <label class="setting">
-        <span
-          >{{ t("清除 Cookie")
-          }}<small>{{
-            t("启动时删除已有 Cookie，可能需要重新登录。")
-          }}</small></span
-        >
-        <ASwitch
-          :checked="!!draft.startup.clearCookies"
-          :disabled="disabled"
-          @change="startup('clearCookies', $event === true)"
-        />
-      </label>
-      <label class="setting">
-        <span>
-          {{ t("清除浏览历史") }}
-          <small>{{
-            t("关闭标签恢复，保存时移除已存标签地址，启动时删除浏览历史。")
+      <details class="settings-card">
+        <summary>
+          <span>{{ t("启动与清理") }}</span>
+          <small v-if="deletesData" class="warning">{{
+            t("将删除数据")
           }}</small>
-        </span>
-        <ASwitch
-          :checked="!temporary && !!draft.startup.clearHistory"
-          :disabled="disabled || temporary"
-          @change="startup('clearHistory', $event === true)"
-        />
-      </label>
-      <label class="setting choice">
-        <span>
-          {{ t("测试视口") }}
-          <small v-if="draft.policy === 'auto'">{{
-            t("仅临时环境在每次启动时随机选择尺寸。")
-          }}</small>
-        </span>
-        <ASelect
-          v-model:value="draft.policy"
-          :disabled="disabled"
-          :aria-label="t('测试视口')"
-          :options="
-            Object.entries(policies).map(([value, key]) => ({
-              value,
-              label: t(key),
-            }))
-          "
-          @change="emit('clearError')"
-        />
-      </label>
-    </details>
+          <PhCaretDown aria-hidden="true" :size="15" />
+        </summary>
+        <p v-if="temporary">
+          {{ t("临时环境使用全新目录，无需清理缓存或历史。") }}
+        </p>
+        <label class="setting choice">
+          <span>{{ t("启动时清理缓存") }}</span>
+          <ASelect
+            v-model:value="cache"
+            :aria-label="t('启动时清理缓存')"
+            :disabled="disabled || temporary"
+            :options="[
+              { value: 'keep', label: t('保留缓存') },
+              { value: 'resources', label: t('仅资源缓存') },
+              { value: 'all', label: t('资源及扩展包缓存') },
+            ]"
+          />
+        </label>
+        <label class="setting">
+          <span
+            >{{ t("清除 Cookie")
+            }}<small>{{
+              t("启动时删除已有 Cookie，可能需要重新登录。")
+            }}</small></span
+          >
+          <ASwitch
+            :checked="!!draft.startup.clearCookies"
+            :disabled="disabled"
+            @change="startup('clearCookies', $event === true)"
+          />
+        </label>
+        <label class="setting">
+          <span>
+            {{ t("清除浏览历史") }}
+            <small>{{
+              t("关闭标签恢复，保存时移除已存标签地址，启动时删除浏览历史。")
+            }}</small>
+          </span>
+          <ASwitch
+            :checked="!temporary && !!draft.startup.clearHistory"
+            :disabled="disabled || temporary"
+            @change="startup('clearHistory', $event === true)"
+          />
+        </label>
+        <label class="setting choice">
+          <span>
+            {{ t("测试视口") }}
+            <small v-if="draft.policy === 'auto'">{{
+              t("仅临时环境在每次启动时随机选择尺寸。")
+            }}</small>
+          </span>
+          <ASelect
+            v-model:value="draft.policy"
+            :disabled="disabled"
+            :aria-label="t('测试视口')"
+            :options="
+              Object.entries(policies).map(([value, key]) => ({
+                value,
+                label: t(key),
+              }))
+            "
+            @change="emit('clearError')"
+          />
+        </label>
+      </details>
 
-    <details class="settings-card">
-      <summary>
-        <span>{{ t("性能与兼容") }}</span>
-        <PhCaretDown aria-hidden="true" :size="15" />
-      </summary>
-      <label class="setting">
-        <span
-          >{{ t("使用硬件加速")
-          }}<small>{{ t("允许浏览器使用可用的 GPU。") }}</small></span
-        >
-        <ASwitch
-          :checked="!draft.browsing.disableGpu"
-          :disabled="disabled"
-          @change="browsing('disableGpu', $event !== true)"
-        />
-      </label>
-      <label class="setting">
-        <span>
-          {{ t("省内存模式") }}
-          <small class="scope">{{ t("完整 Chromium") }}</small>
-          <small>{{ t("释放闲置标签页占用的内存。") }}</small>
-        </span>
-        <ASwitch
-          :checked="!!draft.browsing.memorySaver"
-          :disabled="disabled"
-          @change="browsing('memorySaver', $event === true)"
-        />
-      </label>
-    </details>
+      <details class="settings-card">
+        <summary>
+          <span>{{ t("性能与兼容") }}</span>
+          <PhCaretDown aria-hidden="true" :size="15" />
+        </summary>
+        <label class="setting">
+          <span
+            >{{ t("使用硬件加速")
+            }}<small>{{ t("允许浏览器使用可用的 GPU。") }}</small></span
+          >
+          <ASwitch
+            :checked="!draft.browsing.disableGpu"
+            :disabled="disabled"
+            @change="browsing('disableGpu', $event !== true)"
+          />
+        </label>
+        <label class="setting">
+          <span>
+            {{ t("省内存模式") }}
+            <small class="scope">{{ t("完整 Chromium") }}</small>
+            <small>{{ t("释放闲置标签页占用的内存。") }}</small>
+          </span>
+          <ASwitch
+            :checked="!!draft.browsing.memorySaver"
+            :disabled="disabled"
+            @change="browsing('memorySaver', $event === true)"
+          />
+        </label>
+      </details>
+    </AFlex>
   </div>
 </template>
 
@@ -256,6 +293,9 @@ function startup(key: Exclude<keyof Startup, "cache">, on: boolean) {
   );
   align-items: start;
   gap: 12px;
+}
+.settings-stack {
+  min-width: 0;
 }
 .settings-card {
   container-type: inline-size;

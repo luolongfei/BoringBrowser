@@ -1,7 +1,7 @@
 {
   "name": "boringbrowser-admin",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "scripts": {
     "test": "node test-locales.mjs && node --test test-drawer-swipe.mjs test-overlay-history.mjs test-viewer-poll.mjs test-cookie-fields.mjs test-proxy-fields.mjs",

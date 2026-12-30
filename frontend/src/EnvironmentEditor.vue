@@ -33,6 +33,7 @@ import {
   type Account,
   type Env,
   type Group,
+  type NamedProxy,
   type Mode,
   type Policy,
   type Tag,
@@ -48,7 +49,12 @@ import ProfileTags from "./ProfileTags.vue";
 import ProxyFields from "./ProxyFields.vue";
 import CookieFields from "./CookieFields.vue";
 import CommonFields from "./CommonFields.vue";
-import { newProxyDraft, validateProxyDraft } from "./proxyFields";
+import {
+  newProxyDraft,
+  proxySelection,
+  selectedProxyId,
+  validateProxyDraft,
+} from "./proxyFields";
 import { cookiePayload } from "./cookieFields";
 
 const props = defineProps<{
@@ -67,20 +73,24 @@ const proxyResult = ref("");
 const fallbackId = ref(false);
 const proxyFields = ref<InstanceType<typeof ProxyFields>>();
 const cookieFields = ref<InstanceType<typeof CookieFields>>();
+const metaReady = ref(false);
 const meta = ref<{
   tags: Tag[];
+  proxies: NamedProxy[];
   system: string;
   arch: string;
   canCheckProxy: boolean;
-}>({ tags: [], system: "", arch: "", canCheckProxy: false });
+}>({ tags: [], proxies: [], system: "", arch: "", canCheckProxy: false });
 const controller = new AbortController();
 onMounted(async () => {
   try {
-    meta.value = await api<typeof meta.value>(
+    const data = await api<typeof meta.value>(
       "v1/editor",
       {},
       controller.signal,
     );
+    meta.value = { ...data, proxies: data.proxies ?? [] };
+    metaReady.value = true;
   } catch (e) {
     if (!controller.signal.aborted) error.value = (e as Error).message;
   }
@@ -327,11 +337,9 @@ async function randomize() {
     operation.value = undefined;
   }
 }
-function proxyInput() {
-  const { server, user, pass } = draft.value;
-  return server.trim()
-    ? { server: server.trim(), username: user, password: pass }
-    : null;
+function dropDeletedRoute() {
+  const id = selectedProxyId(draft.value);
+  meta.value.proxies = meta.value.proxies.filter((item) => item.id !== id);
 }
 async function checkProxy() {
   if (loading.value || masked.value) return;
@@ -345,8 +353,8 @@ async function checkProxy() {
   try {
     const opts =
       props.selected && draft.value.keep
-        ? { id: props.selected.id }
-        : { proxy: proxyInput() };
+        ? { id: props.selected.id, revision: props.selected.revision }
+        : proxySelection(draft.value);
     const { elapsedMs } = await api<{ elapsedMs: number }>(
       "v1/proxy/check",
       opts,
@@ -356,6 +364,7 @@ async function checkProxy() {
       n: Math.round(elapsedMs),
     });
   } catch (e) {
+    if (e instanceof ApiError && e.code === "proxy_missing") dropDeletedRoute();
     await report((e as Error).message, 2);
   } finally {
     operation.value = undefined;
@@ -428,13 +437,17 @@ async function save() {
     (!props.selected?.hasAccount && Object.values(account).some(Boolean))
   )
     fields.account = account;
-  if (props.selected) fields.id = props.selected.id;
+  if (props.selected) {
+    fields.id = props.selected.id;
+    fields.revision = props.selected.revision;
+  }
   const saved = preferences(props.selected);
   for (const key of Object.keys(saved) as (keyof WebPreferences)[]) {
     const value = draft.value[key].trim();
     if (!props.selected || value !== saved[key]) fields[key] = value;
   }
-  if (!keep || !props.selected?.proxy) fields.proxy = proxyInput();
+  if (!keep || !props.selected)
+    Object.assign(fields, proxySelection(draft.value));
   operation.value = "save";
   try {
     await api(
@@ -448,6 +461,10 @@ async function save() {
     if (err instanceof ApiError) {
       if (preferenceErrors[err.code])
         return report(err.message, 4, preferenceErrors[err.code]);
+      if (err.code === "proxy_missing") {
+        dropDeletedRoute();
+        return report(err.message, 2, "proxy-source");
+      }
       if (err.code === "invalid_url") return report(err.message, 0, "urls");
       if (err.code === "invalid_cookies") return report(err.message, 1);
       if (
@@ -565,7 +582,7 @@ async function save() {
                 <ProfileTags
                   v-model="draft.tags"
                   :choices="meta.tags"
-                  :disabled="loading"
+                  :disabled="loading || !metaReady"
                   @created="(item) => meta.tags.push(item)"
                 />
                 <div class="preference">
@@ -693,6 +710,8 @@ async function save() {
               <div class="editor-card">
                 <ProxyFields
                   ref="proxyFields"
+                  v-model:library="meta.proxies"
+                  :library-ready="metaReady"
                   :draft="draft"
                   :selected="selected"
                   :profiles="profiles"

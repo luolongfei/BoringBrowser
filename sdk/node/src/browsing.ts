@@ -4,6 +4,7 @@ import type { Browser, BrowserContext } from "playwright-core";
 const permissions = {
   blockNotifications: ["notifications"],
   blockClipboard: ["clipboard-read", "clipboard-write"],
+  blockClipboardRead: ["clipboard-read"],
   blockLocation: ["geolocation"],
   blockCamera: ["camera"],
   blockMicrophone: ["microphone"],
@@ -14,6 +15,7 @@ export type Browsing = Partial<
     | Permission
     | "blockImages"
     | "muteAudio"
+    | "limitAutoplay"
     | "disableGpu"
     | "blockTranslation"
     | "blockPasswordPrompt"
@@ -50,7 +52,7 @@ export async function configureBrowsing(
     const session = await browser.newBrowserCDPSession();
     const detach = () => session.detach().catch(() => {});
     try {
-      for (const name of names)
+      for (const name of new Set(names))
         await session.send("Browser.setPermission", {
           permission: { name },
           setting: "denied",

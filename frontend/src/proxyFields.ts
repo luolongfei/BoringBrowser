@@ -116,6 +116,24 @@ export function validateProxy(
   return null;
 }
 
+// Profile IDs cannot contain a colon. Library entries are administrator-only.
+export function librarySource(id: string) {
+  return "library:" + id;
+}
+export function selectedProxyId(draft: ProxyDraft) {
+  const source = draft.proxyFields.source;
+  return source.startsWith("library:") ? source.slice(8) : "";
+}
+export function proxySelection(draft: ProxyDraft) {
+  const proxyId = selectedProxyId(draft);
+  if (proxyId) return { proxyId };
+  const { server, user, pass } = draft;
+  return {
+    proxy: server.trim()
+      ? { server: server.trim(), username: user, password: pass }
+      : null,
+  };
+}
 export function validateProxyDraft(draft: ProxyDraft): ProxyIssue | null {
   const { address, source, badPaste } = draft.proxyFields;
   if (draft.keep && !draft.server && address.protocol !== "direct")
@@ -128,6 +146,10 @@ export function validateProxyDraft(draft: ProxyDraft): ProxyIssue | null {
   const parsed = draft.server ? parseProxyServer(draft.server) : direct();
   if (
     badPaste ||
+    (source.startsWith("library:") &&
+      (!/^[a-f0-9]{32}$/.test(selectedProxyId(draft)) ||
+        draft.user ||
+        draft.pass)) ||
     !parsed ||
     parsed.protocol !== address.protocol ||
     formatProxyServer(parsed) !== formatProxyServer(address) ||

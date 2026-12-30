@@ -58,12 +58,14 @@
 | `name`、`groupId`、`remark`、`platform` | 名称、分组、备注、公开平台名称或网址。平台值最多 128 字符，不能包含账号、查询或片段。 |
 | `url`、`workbench` | 最多 12 个 HTTP(S) 地址，用逗号分隔。`localserver` 在无待打开网址时显示本地首页，默认 `disable`。 |
 | `abortImage`、`abortImageMaxSize` | 禁止加载所有图片。大小阈值仅接受 `0`。 |
+| `abortMedia` | 限制有声自动播放。静音视频仍可自动播放，预加载不受影响。 |
+| `disableClipboard` | 禁止网站读取剪贴板。关闭此项不解除原生读写禁令。 |
 | `muteAudio`、`disableGpu`、`disableNotifications` | 静音、关闭硬件加速、拒绝网站通知。无头模式默认静音。 |
 | `credentialsEnableService`、`disableTranslatePopup`、`memorySaver` | 仅完整 Chromium 生效。设为 `true` 分别禁止保存密码提示、关闭翻译、开启内存节省。 |
 | `clearCookiesBeforeLaunch`、`clearHistoriesBeforeLaunch` | 启动时清理 Cookie、访问历史。清历史与恢复上次标签页互斥。 |
 | `clearCacheFilesBeforeLaunch`、`clearCacheWithoutExtensions` | 清理本地可重建缓存。前者包含扩展安装包，后者保留安装包。两项不能同时开启，均保留扩展设置。 |
 
-未知字段、非空平台凭据、Cookie 和非空 `browserFingerPrint` 会被拒绝。`randomFingerprint` 仅控制测试视口随机尺寸。暂不支持多开、云同步、`abortMedia`（仅禁自动播放）和 `disableClipboard`（仅禁读取）。
+未知字段、非空平台凭据、Cookie 和非空 `browserFingerPrint` 会被拒绝。`randomFingerprint` 仅控制测试视口随机尺寸。暂不支持同一目录多开和云同步。
 
 ### 打开与连接
 

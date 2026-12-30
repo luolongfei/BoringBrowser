@@ -4,16 +4,24 @@
 import asyncio
 import base64
 import secrets
-from contextlib import asynccontextmanager
+import ssl
+from contextlib import asynccontextmanager, suppress
+from datetime import UTC, datetime, timedelta
+from tempfile import NamedTemporaryFile
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 
 from boringbrowser import Driver, Error, proxy_check
+from boringbrowser.api import API
 from boringbrowser.proxy_check import check_proxy
+from boringbrowser.server import handle
 
 URL = "http://health.test/check"
 PROXY = {"server": "http://127.0.0.1:1234"}
@@ -149,16 +157,128 @@ async def test_cancellation_releases_browser_and_profile(tmp_path, monkeypatch):
         Driver(tmp_path) as driver,
         synthetic_proxy(200, [], (started, release)) as config,
     ):
-        task = asyncio.create_task(check_proxy(driver, config))
+        api = API(driver, None)
+        route = "/v1/proxy/check"
+        saved = {"id": driver.configure(proxy=config)}
+        task = asyncio.create_task(handle(api, route, saved, "*", True))
         try:
             await asyncio.wait_for(started.wait(), 10)
+            result, status = await handle(api, route, {"proxy": config}, "*", True)
+            assert status == 429 and result["code"] == "proxy_check_busy"
+            (session,) = driver.running.values()
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
             assert not driver.running and not list(tmp_path.glob("bb-*"))
+            assert session.closed.is_set() and not session.browser.is_connected()
+            assert not api._checking_proxy
         finally:
             release.set()
             await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_admin_requires_exactly_one_authorized_proxy(tmp_path, monkeypatch):
+    monkeypatch.setenv("BB_PROXY_CHECK_URL", URL)
+    async with Driver(tmp_path) as driver:
+        api = API(driver, None)
+        launch = AsyncMock()
+        monkeypatch.setattr(driver, "launch", launch)
+        saved = {"id": driver.configure(proxy=PROXY)}
+        for body, scope, admin, status, code in (
+            (saved, "*", False, 403, "forbidden"),
+            (saved, ["other"], True, 404, "not_found"),
+            ({"id": driver.configure()}, "*", True, 400, "invalid_proxy"),
+            ({**saved, "proxy": PROXY}, "*", True, 400, "invalid_proxy"),
+            ({**saved, "url": "https://other.test/"}, "*", True, 400, "invalid_proxy"),
+        ):
+            response, actual = await handle(api, "/v1/proxy/check", body, scope, admin)
+            assert actual == status
+            assert response == {"success": False, "code": code, "msg": code}
+        launch.assert_not_awaited()
+
+
+def untrusted_tls(tmp_path):
+    """A fresh name-matching certificate, used only by this test server."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "health.test")])
+    now = datetime.now(UTC)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(minutes=5))
+        .not_valid_after(now + timedelta(hours=1))
+        .add_extension(
+            x509.SubjectAlternativeName([x509.DNSName("health.test")]), critical=False
+        )
+        .sign(key, hashes.SHA256())
+    )
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    with NamedTemporaryFile(dir=tmp_path) as pem:
+        pem.write(cert.public_bytes(serialization.Encoding.PEM))
+        pem.write(
+            key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            )
+        )
+        pem.flush()
+        tls.load_cert_chain(pem.name)
+    return tls
+
+
+async def test_https_probe_rejects_untrusted_certificate(tmp_path, monkeypatch):
+    target = "https://health.test/check"
+    monkeypatch.setenv("BB_PROXY_CHECK_URL", target)
+    names, failures = [], []
+    tls = untrusted_tls(tmp_path)
+    tls.set_servername_callback(lambda sock, name, context: names.append(name))
+
+    async def tunnel(reader, writer):
+        try:
+            async with asyncio.timeout(6):
+                request = await reader.readuntil(b"\r\n\r\n")
+                if not request.startswith(b"CONNECT health.test:443 HTTP/1.1\r\n"):
+                    return
+                writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                await writer.drain()
+                # Terminate TLS locally. No DNS lookup or forwarding.
+                await writer.start_tls(tls)
+        except (OSError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            writer.close()
+            with suppress(OSError):
+                await writer.wait_closed()
+
+    async with (
+        asyncio.TaskGroup() as peers,
+        await asyncio.start_server(
+            lambda r, w: peers.create_task(tunnel(r, w)), "127.0.0.1", 0
+        ) as server,
+        Driver(tmp_path) as driver,
+    ):
+        launch = driver.launch
+
+        def failed(request):
+            if request.method == "HEAD" and request.url == target:
+                failures.append(request.failure)
+
+        async def observe(**kwargs):
+            session = await launch(**kwargs)
+            session.context.on("requestfailed", failed)
+            return session
+
+        monkeypatch.setattr(driver, "launch", observe)
+        port = server.sockets[0].getsockname()[1]
+        with pytest.raises(Error, match="^proxy_check_failed$"):
+            await check_proxy(driver, {"server": f"http://127.0.0.1:{port}"})
+        assert set(names) == {"health.test"}
+        assert "net::ERR_CERT_AUTHORITY_INVALID" in failures
+        assert not driver.running and not list(tmp_path.glob("bb-*"))
 
 
 async def test_single_deadline_and_capacity_errors(monkeypatch):

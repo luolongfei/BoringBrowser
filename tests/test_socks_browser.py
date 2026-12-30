@@ -12,11 +12,15 @@ from aiohttp.test_utils import TestServer
 from playwright.async_api import Error as PlaywrightError
 
 from boringbrowser import Client, Driver
-from boringbrowser.server import frontend, supervise
+from boringbrowser.api import API
+from boringbrowser.proxy import AuthSocks
+from boringbrowser.server import frontend, handle, supervise
+
+PRIVATE_HEADERS = (b"authorization:", b"proxy-authorization:", b"cookie:", b"referer:")
 
 
 @asynccontextmanager
-async def socks_peer(label):
+async def socks_peer(label, *, check_only=False):
     user = label.encode()
     password = secrets.token_hex(12).encode()
     hits = []
@@ -49,6 +53,21 @@ async def socks_peer(label):
                 writer.write(b"\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x50")
                 request = await reader.readuntil(b"\r\n\r\n")
                 method, path, _ = request.split(b" ", 2)
+                if check_only:
+                    headers = request.lower().split(b"\r\n")[1:]
+                    if (
+                        (method, path) != (b"HEAD", b"/check")
+                        or b"host: probe.test" not in headers
+                        or any(h.startswith(PRIVATE_HEADERS) for h in headers)
+                    ):
+                        hits.append("unexpected")
+                        return
+                    hits.append("HEAD /check")
+                    writer.write(
+                        b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+                    )
+                    await writer.drain()
+                    return
                 if method != b"GET":
                     return
                 hits.append(path.decode("ascii"))
@@ -65,17 +84,76 @@ async def socks_peer(label):
                 await writer.wait_closed()
             clients.discard(asyncio.current_task())
 
-    async with await asyncio.start_server(handler, "127.0.0.1", 0) as srv:
-        port = srv.sockets[0].getsockname()[1]
-        yield (
-            dict(
-                server=f"socks5://127.0.0.1:{port}",
-                username=label,
-                password=password.decode(),
-            ),
-            hits,
+    try:
+        async with await asyncio.start_server(handler, "127.0.0.1", 0) as srv:
+            port = srv.sockets[0].getsockname()[1]
+            yield (
+                {
+                    "server": f"socks5://127.0.0.1:{port}",
+                    "username": label,
+                    "password": password.decode(),
+                },
+                hits,
+            )
+    finally:
+        await asyncio.gather(*clients)
+
+
+@pytest.mark.parametrize("saved", [False, True], ids=["new", "stored"])
+@pytest.mark.parametrize("valid", [False, True], ids=["rejected", "accepted"])
+async def test_socks_proxy_check(tmp_path, monkeypatch, saved, valid):
+    monkeypatch.setenv("BB_PROXY_CHECK_URL", "http://probe.test/check")
+    adapters = []
+    start = AuthSocks.start
+
+    async def observe(adapter):
+        adapters.append(adapter)
+        return await start(adapter)
+
+    monkeypatch.setattr(AuthSocks, "start", observe)
+    async with (
+        socks_peer("check-fixture", check_only=True) as (config, hits),
+        Driver(tmp_path) as driver,
+    ):
+        if not valid:
+            config["password"] = "synthetic-invalid"
+        if saved:
+            ident = driver.configure(proxy=config, urls=["http://probe.test/never"])
+            payload = {"id": ident}
+            before = driver.store.file.read_bytes()
+        else:
+            payload = {"proxy": config}
+        result, status = await handle(
+            API(driver, None), "/v1/proxy/check", payload, "*", True
         )
-    await asyncio.gather(*clients)
+        if valid:
+            assert hits == ["HEAD /check"]
+            assert status == 200
+            elapsed = result["data"]["elapsedMs"]
+            assert type(elapsed) is int and elapsed >= 0
+            assert result == {
+                "success": True,
+                "data": {"ok": True, "elapsedMs": elapsed},
+            }
+        else:
+            assert set(hits) == {"denied"}
+            assert status == 502
+            assert result == {
+                "success": False,
+                "code": "proxy_check_failed",
+                "msg": "proxy_check_failed",
+            }
+
+        (adapter,) = adapters
+        assert adapter.closing and not adapter.server.is_serving()
+        assert not adapter.clients and not adapter.finishing
+        assert not adapter.user and not adapter.password
+        assert not driver.running and not list(tmp_path.glob("bb-*"))
+        if saved:
+            assert driver.store.file.read_bytes() == before
+            assert not (tmp_path / "profiles" / ident).exists()
+        else:
+            assert not driver.store.data["profiles"]
 
 
 @asynccontextmanager

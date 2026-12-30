@@ -63,9 +63,11 @@ Cookie 接口仅接受 `/v1/instances` 列出的 `context`。CDP 创建的上下
 
 | 浏览设置 | 键 |
 | --- | --- |
-| 加载与声音 | `blockImages`、`blockMedia`、`muteAudio` |
-| 权限与隐私 | `blockNotifications`、`blockClipboard`、`blockCamera`、`blockLocation`、`blockMicrophone`、`doNotTrack` |
+| 加载与声音 | `blockImages`、`blockMedia`、`limitAutoplay`、`muteAudio` |
+| 权限与隐私 | `blockNotifications`、`blockClipboard`、`blockClipboardRead`、`blockCamera`、`blockLocation`、`blockMicrophone`、`doNotTrack` |
 | 浏览器 | `disableGpu`、`memorySaver`、`blockTranslation`、`blockPasswordPrompt` |
+
+`limitAutoplay` 限制有声自动播放。`blockMedia` 拦截音视频请求。`blockClipboardRead` 禁止读取，`blockClipboard` 禁止读写。
 
 ```python
 prefs = {"locale": "zh-CN", "timezoneId": "Asia/Shanghai", "colorScheme": "dark"}

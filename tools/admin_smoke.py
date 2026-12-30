@@ -39,11 +39,147 @@ def fit(locator):
     require(locator.evaluate("el => el.scrollWidth <= el.clientWidth + 1"))
 
 
-def select_field(page, ident, text):
-    field = page.locator(".ant-select").filter(has=page.locator("#" + ident))
+def select_option(page, field, text):
     field.locator(".ant-select-selector").click()
     page.locator(".ant-select-dropdown:visible").get_by_text(text, exact=True).click()
     expect(field.locator(".ant-select-selection-item")).to_have_text(text)
+
+
+def select_field(page, ident, text):
+    field = page.locator(".ant-select").filter(has=page.locator("#" + ident))
+    select_option(page, field, text)
+
+
+def exercise_proxy_library(page, api, row, ident):
+    # Never launch the profile with this deliberately unreachable test route.
+    name = "Library-" + secrets.token_hex(5)
+    profile_name = "Copy-" + secrets.token_hex(5)
+    host = "proxy-fixture.test"
+    proxy = {"server": f"socks5://{host}:1080", "authenticated": True}
+    dialog = page.get_by_role("dialog")
+    prompt = page.locator("dialog:modal")
+    manage = dialog.get_by_role("button", name="管理代理库")
+    entry = prompt.locator(".library-list li").filter(has_text=name)
+    remove = entry.get_by_role("button", name="删除代理")
+
+    with stage("save proxy independently of the profile draft"):
+        row.get_by_title("编辑环境").click()
+        dialog.get_by_role("button", name="代理设置").click()
+        select_field(page, "proxy-protocol", "SOCKS5")
+        dialog.locator("#server").fill(host)
+        dialog.locator("#proxy-port").fill("1080")
+        dialog.locator("#user").fill("synthetic-only-user")
+        save = dialog.get_by_role("button", name="存入代理库")
+        expect(save).to_be_disabled()
+        dialog.locator("#pass").fill("synthetic-only-password")
+        # Intercept clipboard writes in this synthetic page only.
+        page.evaluate("""() => Object.defineProperty(navigator, 'clipboard', {
+            configurable: true, value: {writeText: async v => { window.copied = v }}
+        }) && true""")
+        dialog.get_by_role("button", name="复制代理地址").click()
+        require(page.evaluate("() => window.copied") == proxy["server"])
+        page.evaluate("() => { delete navigator.clipboard; delete window.copied; }")
+        save.click()
+        field = prompt.get_by_label("代理名称")
+        field.fill("候选词")
+        for event in ({"isComposing": True}, {"keyCode": 229}):
+            field.dispatch_event("keydown", {"key": "Enter", "bubbles": True, **event})
+            expect(
+                prompt.get_by_role("button", name="保存", exact=True)
+            ).to_be_enabled()
+        field.fill(name)
+        with page.expect_response(ADMIN + "/api/v1/proxies/create") as created:
+            field.press("Enter")
+        prompt.wait_for(state="detached")
+        record = created.value.json()["data"]
+        require(record == {"id": record["id"], "name": name, **proxy})
+        page.keyboard.press("Escape")
+        prompt.get_by_role("button", name="放弃更改").click()
+        dialog.wait_for(state="hidden")
+        require(post(api, "environments/detail", id=ident)["proxy"] is None)
+
+    with stage("search and reuse stored proxy without revealing credentials"):
+        with page.expect_response(ADMIN + "/api/v1/editor") as editor:
+            page.get_by_role("button", name="新建环境").click()
+        library = editor.value.json()["data"]["proxies"]
+        require(record in library)
+        dialog.get_by_label("环境名称").fill(profile_name)
+        dialog.get_by_role("button", name="代理设置").click()
+        manage.click()
+        search = prompt.get_by_label("搜索名称或地址")
+        search.fill("missing-" + name)
+        expect(prompt).to_contain_text("没有匹配的代理")
+        search.fill(name)
+        expect(entry).to_contain_text(proxy["server"])
+        entry.get_by_role("button", name="选用").click()
+        prompt.wait_for(state="detached")
+        expect(dialog.locator("#server")).to_have_value(host)
+        expect(dialog.locator("#proxy-port")).to_have_value("1080")
+        for field in ("#user", "#pass"):
+            expect(dialog.locator(field)).to_have_value("")
+            expect(dialog.locator(field)).to_have_attribute("placeholder", "已保存")
+        manage.click()
+        expect(remove).to_be_disabled()
+        page.keyboard.press("Escape")
+        prompt.wait_for(state="detached")
+        with page.expect_request(ADMIN + "/api/v1/environments/create") as creating:
+            dialog.get_by_role("button", name="保存环境").click()
+        payload = creating.value.post_data_json
+        require(payload.get("proxyId") == record["id"] and "proxy" not in payload)
+        copy = page.locator("tbody tr").filter(
+            has=page.get_by_text(profile_name, exact=True)
+        )
+        copy.wait_for()
+        (saved,) = post(api, "environments", name=profile_name)
+        require(saved["proxy"] == proxy)
+
+    with stage("remove library entry without changing its saved copy"):
+        copy.get_by_title("编辑环境").click()
+        dialog.get_by_role("button", name="代理设置").click()
+        manage.click()
+        remove.click()
+        expect(prompt).to_contain_text(name)
+        prompt.get_by_role("button", name="取消", exact=True).click()
+        remove.click()
+        with page.expect_response(ADMIN + "/api/v1/proxies/delete") as deleted:
+            prompt.get_by_role("button", name="确认删除").click()
+        if len(library) > 1:
+            search.wait_for()
+            expect(entry).to_have_count(0)
+            page.keyboard.press("Escape")
+        prompt.wait_for(state="detached")
+        require(deleted.value.json()["data"] == record)
+        expect(manage).to_have_count(1 if len(library) > 1 else 0)
+        page.keyboard.press("Escape")
+        dialog.wait_for(state="hidden")
+        require(post(api, "environments/detail", id=saved["id"])["proxy"] == proxy)
+    with stage("refresh the profile list after a concurrent edit"):
+        copy.get_by_title("编辑环境").click()
+        field = dialog.get_by_label("环境名称")
+        field.fill(profile_name + "-unsaved")
+        updated = "revised.test"
+        post(
+            api,
+            "environments/edit",
+            id=saved["id"],
+            proxy={"server": "http://" + updated + ":8080"},
+        )
+        with page.expect_response(ADMIN + "/api/v1/environments"):
+            dialog.get_by_role("button", name="保存环境").click()
+        expect(dialog).to_contain_text("环境已变更")
+        expect(field).to_have_value(profile_name + "-unsaved")
+        page.keyboard.press("Escape")
+        prompt.get_by_role("button", name="放弃更改").click()
+        dialog.wait_for(state="hidden")
+        copy.get_by_title("编辑环境").click()
+        dialog.get_by_role("button", name="代理设置").click()
+        expect(dialog.locator("#server")).to_have_value(updated)
+        page.keyboard.press("Escape")
+        dialog.wait_for(state="hidden")
+        copy.get_by_title("删除环境").click()
+        dialog.get_by_role("button", name="确认删除").click()
+        copy.wait_for(state="detached")
+        require(not post(api, "environments", ids=[saved["id"]]))
 
 
 def exercise(page, api, password):
@@ -70,6 +206,12 @@ def exercise(page, api, password):
         "timezoneId": "Asia/Shanghai",
         "colorScheme": "dark",
         "reducedMotion": "reduce",
+    }
+    browsing = {
+        "blockImages": True,
+        "blockCamera": True,
+        "blockClipboardRead": True,
+        "limitAutoplay": True,
     }
 
     nav = page.get_by_role("navigation", name="主导航")
@@ -154,6 +296,8 @@ def exercise(page, api, password):
         require(prefs.items() <= profile.items())
         ident = profile["id"]
 
+    exercise_proxy_library(page, api, row, ident)
+
     with stage("tags, account protection and startup settings"):
         row.get_by_title("编辑环境").click()
         dialog.locator("#env-platform").fill("example.test")
@@ -176,6 +320,17 @@ def exercise(page, api, password):
         dialog.locator(".setting").filter(has_text="禁止加载图片").get_by_role(
             "switch"
         ).click()
+        more = dialog.locator(".common-fields details.more > summary")
+        more.click()
+        autoplay = (
+            dialog.locator(".setting")
+            .filter(has_text="限制有声自动播放")
+            .get_by_role("switch")
+        )
+        autoplay.click()
+        expect(autoplay).to_have_attribute("aria-checked", "true")
+        clipboard = dialog.locator(".setting").filter(has_text="剪贴板权限")
+        select_option(page, clipboard, "禁止读取剪贴板")
         dialog.get_by_role("button", name="指纹设置").click()
         dialog.locator(".permission-list label").filter(
             has_text="禁止使用摄像头"
@@ -186,7 +341,7 @@ def exercise(page, api, password):
         require(len(profile["tags"]) == 1 and profile["platform"] == "example.test")
         require("account" not in profile and "startupCookies" not in profile)
         require(profile["pendingCookieCount"] == 1)
-        require(profile["browsing"] == {"blockImages": True, "blockCamera": True})
+        require(profile["browsing"] == browsing)
         row.get_by_title("编辑环境").click()
         expect(dialog).to_contain_text("已加密保存平台账号")
         expect(dialog).to_contain_text("待导入 1 条 Cookie")
@@ -323,6 +478,12 @@ def exercise(page, api, password):
             ).click()
             fit(dialog)
             fit(dialog.locator(".tabs"))
+            if setting == "常用设置":
+                more.click()
+                expect(autoplay).to_have_attribute("aria-checked", "true")
+                expect(clipboard.locator(".ant-select-selection-item")).to_have_text(
+                    "禁止读取剪贴板"
+                )
         for field in ("locale", "timezoneId"):
             expect(dialog.locator("#" + field)).to_have_value(prefs[field])
         for field, label in (
@@ -340,6 +501,7 @@ def exercise(page, api, password):
         expect(row.get_by_title("编辑环境")).to_be_focused()
         saved = post(api, "environments/detail", id=ident)
         require(prefs.items() <= saved.items())
+        require(saved["browsing"] == browsing)
 
     with stage("launch and read-only preview"):
         row.get_by_role("button", name="启动").click()
@@ -347,6 +509,7 @@ def exercise(page, api, password):
         view.wait_for(timeout=45000)
         current = post(api, "environments/detail", id=ident)["instance"]
         require(current["state"] == "running" and current["preferences"] == prefs)
+        require(current["browsing"] == browsing)
         target = {"id": ident, "instanceId": current["instanceId"]}
         fit(root)
         page.set_viewport_size({"width": 1280, "height": 850})

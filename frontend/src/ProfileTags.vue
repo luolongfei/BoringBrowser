@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 <script setup lang="ts">
+import { submitOnEnter } from "./keyboard";
 import { ref, computed } from "vue";
 import {
   Button as AButton,
@@ -97,7 +98,7 @@ async function create() {
           :aria-label="t('标签名称')"
           :placeholder="t('标签名称')"
           :maxlength="50"
-          @keydown.enter.stop.prevent="create"
+          @keydown.enter.stop="submitOnEnter($event, create)"
         />
       </div>
       <p class="hint">{{ t("标签将立即保存到标签库。") }}</p>

@@ -161,6 +161,8 @@ async def test_profile_wire_fields_and_dedicated_batch_updates(api):
 async def test_window_settings_round_trip_and_explicit_reset(api):
     fields = {
         "abortImage": True,
+        "abortMedia": True,
+        "disableClipboard": True,
         "muteAudio": True,
         "credentialsEnableService": True,
         "disableGpu": True,
@@ -190,6 +192,8 @@ async def test_window_settings_round_trip_and_explicit_reset(api):
     native = await api.dispatch("/v1/environments/detail", ref, SCOPE)
     assert native["browsing"] == {
         "blockImages": True,
+        "limitAutoplay": True,
+        "blockClipboardRead": True,
         "muteAudio": True,
         "blockPasswordPrompt": True,
         "disableGpu": True,
@@ -211,6 +215,15 @@ async def test_window_settings_round_trip_and_explicit_reset(api):
     assert updated["platform"] == "" and updated["workbench"] == "disable"
     assert all(updated[k] is False for k in fields)
     assert updated["startup"] == updated["browsing"] == {}
+
+
+async def test_disable_clipboard_preserves_separate_native_write_ban(api):
+    key = api.driver.configure(browsing={"blockClipboard": True})
+    item = await api.dispatch(
+        "/browser/modify", {"id": key, "disableClipboard": False}, SCOPE
+    )
+    assert item["disableClipboard"] is True
+    assert item["browsing"] == {"blockClipboard": True}
 
 
 async def test_sparse_batch_preserves_each_profiles_unrelated_settings(api):
@@ -262,8 +275,8 @@ async def test_sparse_batch_preserves_each_profiles_unrelated_settings(api):
         {"proxyType": "noproxy", "proxyPassword": "private"},
         {"proxyType": "http", "host": "proxy.test", "port": 8888, "isIpv6": True},
         {"proxyUserName": "private"},
-        {"disableClipboard": True},
-        {"abortMedia": True},
+        {"disableClipboard": 0},
+        {"abortMedia": "true"},
         {"syncTabs": True},
         {"browserFingerPrint": {"custom": True}},
         {"browserFingerPrint": []},

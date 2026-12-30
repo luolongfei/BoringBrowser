@@ -40,6 +40,8 @@ function browsing(options: Env["browsing"]) {
     blockTranslation: t("禁止翻译提示"),
     blockPasswordPrompt: t("禁止保存密码弹窗"),
     blockNotifications: t("禁止消息通知"),
+    blockClipboardRead: t("禁止读取剪贴板"),
+    limitAutoplay: t("限制有声自动播放"),
     blockClipboard: t("禁止读写剪贴板"),
     blockLocation: t("禁止获取位置"),
     blockCamera: t("禁止使用摄像头"),

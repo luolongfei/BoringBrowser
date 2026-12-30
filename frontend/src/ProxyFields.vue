@@ -6,12 +6,17 @@ import {
   Input as AInput,
   Select as ASelect,
 } from "ant-design-vue";
-import { PhArrowCounterClockwise, PhInfo } from "@phosphor-icons/vue";
-import type { Env } from "./api";
+import { PhArrowCounterClockwise, PhCopy, PhInfo } from "@phosphor-icons/vue";
+import ProxyLibrary from "./ProxyLibrary.vue";
+import type { Env, NamedProxy } from "./api";
 import { t } from "./i18n";
+import { notify } from "./toasts";
 import {
   direct,
   editProxyDraft,
+  librarySource,
+  selectedProxyId,
+  formatProxyServer,
   fourPartProxy,
   hostLiteral,
   newProxyDraft,
@@ -29,17 +34,39 @@ const props = defineProps<{
   disabled: boolean;
   invalid: string;
   profiles: Env[];
+  libraryReady: boolean;
 }>();
+const library = defineModel<NamedProxy[]>("library", { required: true });
+const chosen = computed(() =>
+  library.value.find((r) => r.id === selectedProxyId(props.draft)),
+);
 const emit = defineEmits<{ clearError: [] }>();
 const root = ref<HTMLElement>();
 const address = computed(() => props.draft.proxyFields.address);
+const safeAddress = computed(() => formatProxyServer(address.value));
+const copyFallback = ref("");
+async function copyAddress() {
+  const server = safeAddress.value;
+  if (props.disabled || !server || badPaste.value) return;
+  try {
+    await navigator.clipboard.writeText(server);
+    notify(t("已复制代理地址，不含认证信息。"));
+  } catch {
+    if (server !== safeAddress.value) return;
+    copyFallback.value = server;
+    await nextTick();
+    root.value?.querySelector<HTMLInputElement>("#proxy-copy")?.select();
+  }
+}
 const source = computed(() => props.draft.proxyFields.source);
+const missing = computed(() => !!selectedProxyId(props.draft) && !chosen.value);
 const isDirect = computed(() => address.value.protocol === "direct");
 const savedAuth = computed(
   () =>
-    props.draft.keep &&
-    !!props.draft.server &&
-    props.selected?.proxy?.authenticated,
+    chosen.value?.authenticated ||
+    (props.draft.keep &&
+      !!props.draft.server &&
+      props.selected?.proxy?.authenticated),
 );
 const errorField = ref("");
 const badPaste = computed(() => props.draft.proxyFields.badPaste);
@@ -59,18 +86,34 @@ const sources = computed(() => {
         parseProxyServer(p.proxy.server),
     )
     .map((p) => ({ label: "#" + p.seq + " · " + p.name, value: p.id }));
-  return options.length
-    ? [custom, { label: t("复用现有环境的地址"), options }]
-    : [custom];
+  const entries = library.value.map((r) => ({
+    label: r.name + " · " + r.server,
+    value: librarySource(r.id),
+  }));
+  return [
+    custom,
+    ...(missing.value
+      ? [
+          {
+            value: source.value,
+            label: t("代理已删除，请重新选择。"),
+            disabled: true,
+          },
+        ]
+      : []),
+    ...(entries.length ? [{ label: t("代理库"), options: entries }] : []),
+    ...(options.length ? [{ label: t("复用现有环境的地址"), options }] : []),
+  ];
 });
 
 function clearError() {
+  copyFallback.value = "";
   errorField.value = "";
   emit("clearError");
 }
 function openWithEnter(event: KeyboardEvent) {
   if (event.key !== "Enter") return;
-  if (event.isComposing) {
+  if (event.isComposing || event.keyCode === 229) {
     event.stopPropagation();
     return;
   }
@@ -92,7 +135,13 @@ function apply(next: ProxyAddress) {
       : editProxyDraft(next),
   );
 }
+function chooseLibrary(route: NamedProxy) {
+  const address = parseProxyServer(route.server);
+  if (address) update(editProxyDraft(address, librarySource(route.id)));
+}
 function reuse(id: unknown) {
+  const entry = library.value.find((r) => librarySource(r.id) === id);
+  if (entry) return chooseLibrary(entry);
   if (id === "") {
     if (source.value) apply({ ...direct(), protocol: address.value.protocol });
     return;
@@ -128,6 +177,7 @@ function host(event: Event) {
 function credential(field: "user" | "pass", value: string) {
   if (props.disabled || isDirect.value) return;
   props.draft.keep = false;
+  if (selectedProxyId(props.draft)) props.draft.proxyFields.source = "";
   props.draft[field] = value;
   clearError();
 }
@@ -163,6 +213,12 @@ function state(id: ProxyIssue["field"]) {
   };
 }
 function validate(): string {
+  if (missing.value) {
+    nextTick(() =>
+      root.value?.querySelector<HTMLElement>("#proxy-source")?.focus(),
+    );
+    return "代理已删除，请重新选择。";
+  }
   const issue = validateProxyDraft(props.draft);
   errorField.value = issue?.field ?? "";
   if (issue) {
@@ -276,7 +332,11 @@ defineExpose({ validate });
     </p>
     <p id="proxy-help" class="full proxy-help">
       <PhInfo aria-hidden="true" :size="15" />
-      <span v-if="savedAuth">{{
+      <span v-if="missing">{{ t("代理已删除，请重新选择。") }}</span>
+      <span v-else-if="chosen">{{
+        t("保存环境时会复制代理配置，后续互不影响。")
+      }}</span>
+      <span v-else-if="savedAuth">{{
         t("已保存认证信息。更换代理时请重新输入用户名和密码。")
       }}</span>
       <span v-else-if="source">{{
@@ -291,6 +351,24 @@ defineExpose({ validate });
     </p>
     <div class="full proxy-actions">
       <slot name="check" />
+      <AButton
+        v-if="!isDirect"
+        :disabled="disabled || !safeAddress || badPaste"
+        html-type="button"
+        :aria-label="t('复制代理地址')"
+        :title="t('复制代理地址')"
+        @click="copyAddress"
+      >
+        <template #icon><PhCopy aria-hidden="true" :size="16" /></template>
+      </AButton>
+      <ProxyLibrary
+        v-model="library"
+        :profile-id="selected?.id"
+        :revision="selected?.revision"
+        :draft="draft"
+        :disabled="disabled || !libraryReady"
+        @choose="chooseLibrary"
+      />
       <AButton
         v-if="selected?.proxy && !draft.keep"
         type="link"
@@ -324,6 +402,14 @@ defineExpose({ validate });
         >{{ t("清空代理") }}</AButton
       >
     </div>
+    <label
+      v-if="copyFallback && copyFallback === safeAddress"
+      class="full preference"
+      for="proxy-copy"
+    >
+      {{ t("请手动复制代理地址。") }}
+      <AInput id="proxy-copy" :value="copyFallback" readonly />
+    </label>
   </div>
 </template>
 

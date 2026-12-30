@@ -20,6 +20,12 @@ export interface Startup {
   cache?: "keep" | "resources" | "all";
   waitMs?: number;
 }
+export interface NamedProxy {
+  id: string;
+  name: string;
+  server: string;
+  authenticated: boolean;
+}
 export interface Tag {
   id: string;
   tagName: string;
@@ -43,6 +49,7 @@ export interface Env extends Partial<WebPreferences> {
   tagNames?: string[];
   platform?: string;
   hasAccount?: boolean;
+  revision?: string;
   pendingCookieCount?: number;
   browsing?: Record<string, boolean>;
   startup?: Startup;
@@ -91,6 +98,11 @@ export const messages: Record<string, string> = {
   invalid_platform: "平台名称格式无效。",
   invalid_wait: "等待时间应为 0 至 3600 秒。",
   history_unavailable: "浏览历史无法安全清理。",
+  profile_changed: "环境已变更。请重新打开后再操作。",
+  proxy_missing: "代理已删除，请重新选择。",
+  invalid_proxy_name: "请输入有效的代理名称。",
+  proxy_name_taken: "代理名称已存在。",
+  proxy_library_full: "代理库已满。",
   invalid_proxy: "代理地址格式无效，请检查协议、主机和端口。",
   invalid_proxy_credentials: "请完整填写代理用户名和密码。",
   invalid_url: "启动网址需以 http:// 或 https:// 开头，且不能包含登录凭据。",
@@ -152,6 +164,8 @@ export async function api<T = unknown>(
   const body = await response.json().catch(() => null);
   if (signal?.aborted) throw cancelled();
   if (!response.ok || body?.success !== true) {
+    if (response.status === 409 && body?.code === "profile_changed")
+      window.dispatchEvent(new Event("profile-changed"));
     throw new ApiError(
       typeof body?.code === "string" ? body.code : "request_failed",
     );

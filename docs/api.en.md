@@ -63,9 +63,11 @@ Pass `id` and `instanceId` for running tasks. The latter protects against stale 
 
 | Scope | Keys |
 | --- | --- |
-| Loading and audio | `blockImages`, `blockMedia`, `muteAudio` |
-| Permissions and privacy | `blockNotifications`, `blockClipboard`, `blockCamera`, `blockLocation`, `blockMicrophone`, `doNotTrack` |
+| Loading and audio | `blockImages`, `blockMedia`, `limitAutoplay`, `muteAudio` |
+| Permissions and privacy | `blockNotifications`, `blockClipboard`, `blockClipboardRead`, `blockCamera`, `blockLocation`, `blockMicrophone`, `doNotTrack` |
 | Browser | `disableGpu`, `memorySaver`, `blockTranslation`, `blockPasswordPrompt` |
+
+`limitAutoplay` restricts autoplay with sound. `blockMedia` blocks media requests. `blockClipboardRead` denies reads. `blockClipboard` denies reads and writes.
 
 ```python
 prefs = {"locale": "en-GB", "timezoneId": "Europe/London", "colorScheme": "dark"}

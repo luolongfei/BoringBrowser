@@ -1,5 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 <script setup lang="ts">
+import { submitOnEnter } from "./keyboard";
 import { ref, onBeforeUnmount, onMounted } from "vue";
 import {
   Button as AButton,
@@ -177,7 +178,7 @@ async function unlock() {
       autofocus
       autocomplete="off"
       :disabled="waiting"
-      @keydown.enter.stop.prevent="unlock"
+      @keydown.enter.stop="submitOnEnter($event, unlock)"
     />
     <p class="alert" role="alert" v-if="error">{{ error }}</p>
     <div class="actions">
