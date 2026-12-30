@@ -1,6 +1,6 @@
 import { Client } from "./dist/index.js";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -128,11 +128,32 @@ try {
   await temp.finish();
   const fixed = await client.launch(id, { mode: "temporary", policy: "fixed" });
   assert.equal(fixed.info.policy, "fixed");
-  await fixed.stop();
+  await assert.rejects(
+    client.launch(id, { waitMs: 30 }),
+    /wait_timeout/,
+  );
+  const [next] = await Promise.all([
+    client.launch(id, { mode: "temporary", waitMs: 3000 }),
+    (async () => {
+      const [active] = await client.call("/v1/instances");
+      assert.equal(active.instanceId, fixed.info.instanceId);
+      await fixed.finish();
+    })(),
+  ]);
+  assert.notEqual(next.info.instanceId, fixed.info.instanceId);
+  await next.stop();
   assert.deepEqual(await client.call("/v1/instances"), []);
   assert.deepEqual(await client.detail(id), saved);
+  await client.launch(id, { mode: "temporary" });
+  const interrupted = assert.rejects(
+    client.launch(id, { waitMs: 60_000 }),
+    /driver_disconnected/,
+  );
+  assert.deepEqual(await client.call("/v1/health"), { ok: true });
+  await Promise.all([client.close(), client.close(), interrupted]);
+  assert(!(await readdir(data)).some((name) => name.startsWith("bb-")));
   console.log(
-    "TypeScript preferences, context isolation, resident reconnect and lifecycle policies passed",
+    "TypeScript preferences, context isolation, resident reconnect, concurrent waits and shutdown passed",
   );
 } finally {
   await Promise.all([client.close(), client.close()]);

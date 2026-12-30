@@ -1,6 +1,6 @@
 # TypeScript SDK
 
-For local use, [install the Python driver and Chromium](../../README.md). Build and test from the repository root.
+For local use, [install the matching Python driver and Chromium](../../README.md). Build and test from the repository root.
 
 ```sh
 npm --prefix sdk/node ci
@@ -38,6 +38,7 @@ try {
 }
 ```
 
+- Local launches accept `waitMs` up to 3,600,000. Call `finish()` or `stop()` while another task waits. The local driver accepts 32 concurrent calls and reserves capacity for releases.
 - Remote access uses `Client.remote(process.env.BB_API_URL, process.env.BB_API_KEY)`.
 - `create` and `edit` save `locale`, `timezoneId`, `colorScheme` and `reducedMotion`. Launch and context overrides apply only to that session or context.
 - `newContext(proxy)` and `newContext({ proxy, preferences })` both accept HTTP or SOCKS5 proxies.

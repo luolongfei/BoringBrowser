@@ -292,3 +292,10 @@ onBeforeUnmount(() => {
     </button>
   </form>
 </template>
+<style scoped>
+@media (max-width: 780px) {
+  form.bar input {
+    flex-basis: calc(100% - 72px);
+  }
+}
+</style>

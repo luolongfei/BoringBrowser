@@ -42,6 +42,8 @@ Send JSON POST requests with `Content-Type: application/json` and `X-Api-Key`. S
 | `/v1/cookies/get`, `/v1/cookies/set`, `/v1/cookies/clear` | Read, set or clear cookies. Use `cookies` for the array and `context` for the target. |
 | `/v1/preview` | Sample a viewport without changing the profile |
 
+For Cookie operations use a `context` from `/v1/instances`. For CDP-created contexts, call the SDK’s `context.cookies()` directly.
+
 Pass `id` and `instanceId` for running tasks. The latter protects against stale handles. Use `data.ws` once within 60 seconds. Disconnect before reconnecting. Never log the URL or credentials.
 
 ## Profiles
@@ -62,3 +64,5 @@ async with api.task(env_id, preferences=prefs) as task:
 ## Handoff
 
 Call `checkpoint()` before each operation that can safely pause. After control returns, read the page again. A confirmed handoff expires after 300 seconds without a heartbeat. Expiry stops the task. Resident pages remain available through `connect`.
+
+After a script pauses, the operator can scroll with the mouse, trackpad, Page Up/Down or arrow keys.

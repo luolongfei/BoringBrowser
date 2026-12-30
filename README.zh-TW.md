@@ -7,7 +7,6 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-2563eb?style=flat-square" alt="GPL-3.0" /></a>
     <img src="https://img.shields.io/badge/Platform-Linux_x64-475569?style=flat-square" alt="Linux x64" />
     <a href="https://github.com/luolongfei/BoringBrowser/actions/workflows/ci.yml"><img src="https://github.com/luolongfei/BoringBrowser/actions/workflows/ci.yml/badge.svg" alt="Runtime CI" /></a>
-    <a href="https://github.com/luolongfei/BoringBrowser/actions/workflows/docker.yml"><img src="https://github.com/luolongfei/BoringBrowser/actions/workflows/docker.yml/badge.svg" alt="Docker integration" /></a>
   </p>
 
   <p>

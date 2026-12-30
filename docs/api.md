@@ -42,6 +42,8 @@ asyncio.run(main())
 | `/v1/cookies/get`、`/v1/cookies/set`、`/v1/cookies/clear` | 读取、设置、清空 Cookie。传 `context` 选择上下文，设置时附 `cookies` 数组 |
 | `/v1/preview` | 随机选择一次视口，不写入环境 |
 
+Cookie 接口仅接受 `/v1/instances` 列出的 `context`。CDP 创建的上下文直接调用 SDK 的 `context.cookies()`。
+
 操作运行中的任务时同时传 `id` 和 `instanceId`，防止误操作新实例。`data.ws` 仅可用一次，60 秒内连接。重连前先断开已有连接。禁止记录连接地址和凭据。
 
 ## 配置
@@ -62,3 +64,5 @@ async with api.task(env_id, preferences=prefs) as task:
 ## 人工接管
 
 在可暂停的步骤前调用 `checkpoint()`。交还后重新读取页面。已确认接管的任务断线 300 秒后结束，仅常驻实例保留页面，可用 `connect` 接回。
+
+脚本确认暂停后，可用滚轮、触控板、翻页键和方向键滚动。

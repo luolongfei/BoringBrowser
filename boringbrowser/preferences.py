@@ -23,7 +23,8 @@ _LOCALE = re.compile(r"([A-Za-z]{2,3})(?:-([A-Za-z]{4}))?(?:-([A-Za-z]{2}|[0-9]{
 def _timezones():
     # Do not scan the timezone database for the default environment. Matching
     # exact keys also gives consistent results on case-insensitive filesystems.
-    return available_timezones()
+    # Some Linux tzdata packages expose host-specific files as time zones.
+    return available_timezones() - {"localtime", "posixrules", "Factory"}
 
 
 def normalize_preferences(profile, overrides=None):

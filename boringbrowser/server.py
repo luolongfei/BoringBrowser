@@ -191,6 +191,8 @@ def unix_app(api, keys):
 
 @asynccontextmanager
 async def supervise(root, sock, keys, port=8830, host="127.0.0.1", url=None):
+    # The default socket lives under root. Create root privately before its children.
+    private_dir(Path(root))
     path = Path(sock).absolute()
     private_dir(path.parent)
     with path.with_suffix(".lock").open("a") as lock:

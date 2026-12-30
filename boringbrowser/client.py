@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 from aiohttp import ClientSession, ClientTimeout, DummyCookieJar
 from playwright.async_api import async_playwright
 
+from ._lifecycle import acquire_context, protected, rollback
 from .preferences import context_options
 from .settings import Error, check, proxy_config
 
@@ -194,29 +195,39 @@ class RemoteSession:
         return await self.client.checkpoint(self.info)
 
     async def new_context(self, proxy=None, *, preferences=None):
+        async def release(route):
+            if route.get("routeId"):
+                await self.client.call(
+                    "/v1/context-route/release",
+                    **_ref(self.info),
+                    routeId=route["routeId"],
+                )
+
         overrides = context_options(self.info.get("preferences", {}), preferences)
         route = proxy_config(proxy)
+        width, height = self.info["size"]
         if route and route["server"].startswith("socks5://") and route.get("username"):
-            route = await self.client.call(
+            pending = self.client.call(
                 "/v1/context-route", **_ref(self.info), proxy=route
             )
-        width, height = self.info["size"]
-        rid = route.pop("routeId", None) if route else None
-
-        async def release(*_):
-            if rid:
-                with suppress(Exception):
-                    await self.client.call(
-                        "/v1/context-route/release", **_ref(self.info), routeId=rid
-                    )
-
+            route = await protected(pending, release)
+        routed = route and route.get("routeId")
         try:
-            ctx = await self.browser.new_context(
-                proxy=route, viewport={"width": width, "height": height}, **overrides
+            pending = self.browser.new_context(
+                proxy={"server": route["server"]} if routed else route,
+                viewport={"width": width, "height": height},
+                **overrides,
             )
-        except BaseException:
-            await release()
+            ctx = await acquire_context(pending)
+        except BaseException as failure:
+            if routed:
+                await rollback(release(route), failure)
             raise
-        if rid:
-            ctx.once("close", release)
+        if routed:
+
+            async def on_close(*_):
+                with suppress(Exception):
+                    await protected(release(route))
+
+            ctx.once("close", on_close)
         return ctx

@@ -7,11 +7,12 @@ import re
 import shutil
 import tempfile
 import time
-from contextlib import AsyncExitStack, suppress
+from contextlib import AsyncExitStack
 from pathlib import Path
 
 from playwright.async_api import async_playwright
 
+from ._lifecycle import acquire_context, protected, rollback
 from .desktop import browser_options, extension_paths, verify_extensions
 from .preferences import context_options, normalize_preferences
 from .proxy import AuthSocks
@@ -96,9 +97,9 @@ class Session:
         p = proxy_config(raw)
         if p and p["server"].startswith("socks5:") and p.get("username"):
             handle = AuthSocks(p)
-            server = await handle.start()
+            server = await protected(handle.start(), lambda _: handle.close())
             if self.stopping or len(self.routes) >= 64:
-                await handle.close()
+                await protected(handle.close())
                 raise Error("route_unavailable", 409)
             if route_id:
                 self.routes[route_id] = handle
@@ -128,7 +129,7 @@ class Session:
         route = await self._route(self.proxy)
         port_file = directory / "DevToolsActivePort"
         port_file.unlink(missing_ok=True)
-        self.context = await self.driver.pw.chromium.launch_persistent_context(
+        pending = self.driver.pw.chromium.launch_persistent_context(
             str(directory),
             headless=not headed,
             executable_path=self.driver.executable,
@@ -154,6 +155,7 @@ class Session:
             **options,
             **context_options(self.preferences),
         )
+        self.context = await acquire_context(pending)
         self.stack.push_async_callback(self.context.close)
         self.contexts["default"] = self.context
         self.browser = self.context.browser
@@ -203,13 +205,15 @@ class Session:
         ident = new_id()
         route = await self._route(proxy, ident) if proxy else None
         try:
-            context = await self.browser.new_context(
+            pending = self.browser.new_context(
                 proxy=route,
                 viewport=dict(zip(("width", "height"), self.size)),
                 **overrides,
             )
-        except BaseException:
-            await self.release_route(ident)
+            context = await acquire_context(pending)
+        except BaseException as failure:
+            if ident in self.routes:
+                await rollback(self.release_route(ident), failure)
             raise
         self.contexts[ident] = context
 
@@ -244,7 +248,7 @@ class Session:
         if self.timeout_task and self.timeout_task != asyncio.current_task():
             self.timeout_task.cancel()
         try:
-            await self.stack.aclose()
+            await protected(self.stack.aclose())
         finally:
             self.phase = "stopped"
             self.driver.running.pop(self.env, None)
@@ -490,7 +494,6 @@ class Driver:
             check(self._entered, "driver_not_started")
             check(not item.stopping, "task_ended", 409)
             return item
-        except BaseException:
-            with suppress(Exception):
-                await item.stop()
+        except BaseException as failure:
+            await rollback(item.stop(), failure)
             raise

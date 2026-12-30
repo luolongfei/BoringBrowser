@@ -103,6 +103,18 @@ def test_saved_and_one_off_values_share_validation(field, value, code):
         context_options(SAVED, {field: value})
 
 
+def test_host_timezone_files_are_never_profile_options(monkeypatch):
+    from boringbrowser import preferences
+
+    host = {"localtime", "posixrules", "Factory"}
+    monkeypatch.setattr(preferences, "available_timezones", lambda: host | {"UTC"})
+    preferences._timezones.cache_clear()
+    try:
+        assert preferences._timezones() == {"UTC"}
+    finally:
+        preferences._timezones.cache_clear()
+
+
 def test_only_preference_options_reach_playwright():
     assert context_options({"server": "do-not-expose", "locale": "de-DE"}) == {
         "locale": "de-DE",

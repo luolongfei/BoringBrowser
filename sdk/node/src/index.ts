@@ -116,7 +116,8 @@ function deadline(value: number) {
 export class Client {
   #child?: ChildProcessWithoutNullStreams;
   #remote?: { url: string; apiKey: string };
-  private queue: Job[] = [];
+  #jobs = new Map<number, Job>();
+  #nextId = 0;
   private closed = false;
   private exited?: Promise<void>;
   private constructor(private timeoutMs = 300_000) {
@@ -138,16 +139,18 @@ export class Client {
       },
     );
     client.#child = child;
-    const fail = () => {
-      client.closed = true;
-      for (const job of client.queue.splice(0))
-        job.reject(new Error("driver_disconnected"));
-      child.stdin.end();
-    };
+    const fail = () => client.#disconnect();
     createInterface({ input: child.stdout }).on("line", (line) => {
       try {
-        const reply = JSON.parse(line);
-        client.queue.shift()?.resolve(reply);
+        const reply = JSON.parse(line) as Envelope & { requestId: number };
+        const id = reply.requestId;
+        if (!Number.isSafeInteger(id) || id <= 0 || id > client.#nextId)
+          return fail();
+        const job = client.#jobs.get(id);
+        // A timeout can race a response already written to the pipe.
+        if (!job) return;
+        client.#jobs.delete(id);
+        job.resolve(reply);
       } catch {
         fail();
       }
@@ -236,14 +239,24 @@ export class Client {
       if (!response.ok && result?.success !== false)
         throw new Error("request_failed");
     } else {
-      const request = JSON.stringify({ path, data }) + "\n";
+      const requestId = ++this.#nextId;
+      const request = JSON.stringify({ requestId, path, data }) + "\n";
+      if (Buffer.byteLength(request) > 1024 ** 2)
+        throw new Error("request_too_large");
+      // Reserve room for stop/finish even when every launch is waiting.
+      const opening = path === "/v1/start" || path === "/browser/open";
+      if (this.#jobs.size >= (opening ? 32 : 64)) throw new Error("driver_busy");
       result = await new Promise<Envelope>((resolve, reject) => {
-        // Keep the FIFO slot after timeout. The stdio protocol has no request IDs,
-        // so removing it would deliver a late reply to another caller.
         const timer = timeout
-          ? setTimeout(() => reject(new Error("request_timeout")), timeout)
+          ? setTimeout(() => {
+              this.#jobs.delete(requestId);
+              this.#child!.stdin.write(
+                JSON.stringify({ cancel: requestId }) + "\n",
+              );
+              reject(new Error("request_timeout"));
+            }, timeout)
           : undefined;
-        this.queue.push({
+        this.#jobs.set(requestId, {
           resolve(value) {
             clearTimeout(timer);
             resolve(value);
@@ -307,12 +320,18 @@ export class Client {
       await this.call<Instance>("/v1/connect", { id }),
     );
   }
+  #disconnect() {
+    this.closed = true;
+    for (const job of this.#jobs.values())
+      job.reject(new Error("driver_disconnected"));
+    this.#jobs.clear();
+    this.#child?.stdin.end();
+  }
   async close() {
     if (this.closed) return this.exited;
-    this.closed = true;
+    this.#disconnect();
     const child = this.#child;
     if (!child) return;
-    child.stdin.end();
     // A blocked child cannot read stdin EOF. Give the driver time to clean up first.
     const terminate = setTimeout(() => child.kill("SIGTERM"), 5000);
     const kill = setTimeout(() => child.kill("SIGKILL"), 7000);

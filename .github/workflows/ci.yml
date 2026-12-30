@@ -2,7 +2,16 @@ name: Runtime CI
 on:
   push:
     branches: [main]
+    paths-ignore: &non_runtime
+      - '**.md'
+      - 'docs/**'
+      - '.github/workflows/chromium*.yml'
+      - 'core/*'
+      - 'core/experiments/**'
+      - 'core/patches/**'
+      - 'core/ci/**'
   pull_request:
+    paths-ignore: *non_runtime
   workflow_dispatch:
 
 permissions:
@@ -106,10 +115,29 @@ jobs:
   admin:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      docker: ${{ steps.changes.outputs.docker }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Check Docker inputs
+        id: changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # A shallow checkout can miss the previous tip on a multi-commit push.
+          # Test the images in that case and on explicit dispatches.
+          docker=true
+          if [[ -n "$BASE" ]] && git cat-file -e "$BASE^{commit}" 2>/dev/null &&
+              git diff --quiet "$BASE" HEAD -- \
+                Dockerfile .dockerignore compose.yaml deploy/ boringbrowser/ \
+                core/native/ frontend/ MANIFEST.in pyproject.toml setup.py \
+                'tests/test_desktop*.py' tools/ .github/workflows/{ci,docker}.yml; then
+            docker=false
+          fi
+          echo "docker=$docker" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '24'
@@ -121,3 +149,8 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npm run build
+
+  docker:
+    needs: [runtime, admin]
+    if: needs.admin.outputs.docker == 'true'
+    uses: ./.github/workflows/docker.yml

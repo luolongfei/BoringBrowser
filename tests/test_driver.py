@@ -194,3 +194,25 @@ async def test_debug_endpoint_waits_for_complete_file(tmp_path):
     path.write_text("65536\n" + url)
     with pytest.raises(Error, match="invalid_debug_endpoint"):
         await _debug_endpoint(path, timeout=0)
+
+
+async def test_service_first_run_creates_private_root_before_socket(sock):
+    root = sock.parent / "var"
+    sock = root / "run" / "driver.sock"
+    async with supervise(root, sock, {}, port=0):
+        assert root.stat().st_mode & 0o777 == 0o700
+        assert sock.parent.stat().st_mode & 0o777 == 0o700
+        assert sock.is_socket()
+    assert not sock.exists()
+
+
+async def test_service_rejects_open_root_before_creating_socket(tmp_path):
+    root = tmp_path / "var"
+    root.mkdir()
+    root.chmod(0o755)
+    sock = root / "run" / "driver.sock"
+    with pytest.raises(Error, match="unsafe_directory"):
+        async with supervise(root, sock, {}, port=0):
+            pytest.fail("accepted a shared data directory")
+    assert root.stat().st_mode & 0o777 == 0o755
+    assert not sock.parent.exists()

@@ -13,17 +13,89 @@ from .gateway import start
 from .open_browser import add_open_options, run_open
 from .server import Relay, handle, keyring, supervise
 
+_MAX_CALLS = 32
+_RELEASE = {
+    "/v1/stop",
+    "/v1/finish",
+    "/v1/stop-all",
+    "/browser/close",
+    "/browser/close/all",
+    "/browser/close/byseqs",
+}
+
+
+async def _stdio_requests(api, reader, send):
+    """Multiplex local calls. A waiting launch must never block its own release."""
+    pending = {}
+
+    def reply(ident, result):
+        if ident is not None:
+            result["requestId"] = ident
+        send(result)
+
+    async def run(ident, path, data):
+        result, _ = await handle(api, path, data, "*", False)
+        reply(ident, result)
+
+    async with asyncio.TaskGroup() as tasks:
+        try:
+            while line := await reader.readline():
+                try:
+                    rpc = json.loads(line)
+                except (ValueError, RecursionError):
+                    rpc = None
+                if not isinstance(rpc, dict):
+                    reply(None, {"success": False, "code": "invalid_request"})
+                    continue
+                if set(rpc) == {"cancel"} and type(rpc["cancel"]) is int:
+                    if job := pending.get(rpc["cancel"]):
+                        job.cancel()
+                    continue
+                ident = rpc.get("requestId")
+                if "requestId" in rpc and (
+                    type(ident) is not int or not 0 < ident < 2**53 or ident in pending
+                ):
+                    # An untrusted or duplicate ID cannot safely identify a caller.
+                    reply(None, {"success": False, "code": "invalid_request"})
+                    continue
+                path, data = rpc.get("path"), rpc.get("data")
+                if (
+                    not isinstance(path, str)
+                    or not path.startswith("/")
+                    or path.startswith("//")
+                    or not isinstance(data, dict)
+                ):
+                    reply(ident, {"success": False, "code": "invalid_request"})
+                elif ident is None:
+                    # Pre-0.2 clients match untagged responses in input order.
+                    await run(None, path, data)
+                elif len(pending) >= (
+                    _MAX_CALLS * 2 if path in _RELEASE else _MAX_CALLS
+                ):
+                    reply(ident, {"success": False, "code": "driver_busy"})
+                else:
+                    job = tasks.create_task(run(ident, path, data))
+                    pending[ident] = job
+                    job.add_done_callback(lambda _, key=ident: pending.pop(key, None))
+        finally:
+            for job in pending.values():
+                job.cancel()
+
 
 async def stdio():
-    async with Relay(port=0) as relay, Driver() as driver:
-        api = API(driver, relay)
-        while line := await asyncio.to_thread(sys.stdin.buffer.readline):
-            try:
-                rpc = json.loads(line)
-                result, _ = await handle(api, rpc["path"], rpc["data"], "*", False)
-            except (KeyError, ValueError, TypeError):
-                result = {"success": False, "code": "invalid_request"}
-            print(json.dumps(result), flush=True)
+    reader = asyncio.StreamReader(limit=1024**2)
+    transport, _ = await asyncio.get_running_loop().connect_read_pipe(
+        lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer
+    )
+    try:
+        async with Relay(port=0) as relay, Driver() as driver:
+            await _stdio_requests(
+                API(driver, relay),
+                reader,
+                lambda result: print(json.dumps(result), flush=True),
+            )
+    finally:
+        transport.close()
 
 
 async def serve(root, sock, host):
