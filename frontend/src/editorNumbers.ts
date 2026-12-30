@@ -29,3 +29,10 @@ export function parseWindowDimension(raw: string, index: number) {
   const min = index === 0 ? 500 : 200;
   return /^\d+$/.test(text) && value >= min && value <= 8192 ? value : NaN;
 }
+
+export function parseDiskCacheMiB(raw: string): number | undefined {
+  const text = numericText(raw);
+  if (!/^\d+$/.test(text)) return undefined;
+  const value = Number(text);
+  return value >= 1 && value <= 2047 ? value : undefined;
+}

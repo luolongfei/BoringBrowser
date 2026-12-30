@@ -281,6 +281,20 @@ test("the virtual keyboard can resize without a drawer resize and zoom is left a
   assert.equal(target.getBoundingClientRect().bottom, 120);
 });
 
+test("an invalid disk cache target opens performance settings and keeps the user's input", async (t) => {
+  const { editor, draft, field, document } = await mount(t);
+  const fold = { open: false, parentElement: { closest: () => null } };
+  draft.browsing.diskCacheMiB = 64;
+  draft.diskCacheDraft = "2048";
+  const target = field("disk-cache-mib", 3, 7080, fold);
+  await editor.save();
+  assert(fold.open);
+  assert.equal(editor.tab.value, 3);
+  assert.equal(document.activeElement, target);
+  assert.equal(draft.diskCacheDraft, "2048");
+  assert.equal(draft.browsing.diskCacheMiB, 64);
+});
+
 test("window size errors open nested disclosures before focusing", async (t) => {
   const { editor, draft, field, document } = await mount(t);
   const outer = { open: false },

@@ -45,6 +45,7 @@ from .settings import (
     key_id,
     new_id,
     public,
+    valid_remark,
     validate_profile,
 )
 
@@ -82,7 +83,14 @@ def stopped_profiles(db, running, items, revision):
 def organize(db, running, data, revision):
     check(
         data.keys()
-        <= {"items", "groupId", "addTagIds", "removeTagIds", "catalogRevision"}
+        <= {
+            "items",
+            "groupId",
+            "addTagIds",
+            "removeTagIds",
+            "catalogRevision",
+            "remark",
+        }
     )
     selected = stopped_profiles(db, running, data.get("items"), revision)
     # A profile revision contains group/tag IDs. Their displayed names may
@@ -98,18 +106,22 @@ def organize(db, running, data, revision):
         selected_ids(data, field, limit=20) if field in data else {}
         for field in ("addTagIds", "removeTagIds")
     )
-    check("groupId" in data or add or remove)
+    check("groupId" in data or add or remove or "remark" in data)
+    if "remark" in data:
+        value = data["remark"]
+        # Only an explicit empty string means clear in a batch.
+        check(valid_remark(value) and (not value or value.strip()))
     check(
         not add.keys() & remove.keys()
         and add.keys() | remove.keys() <= db["tags"].keys(),
         "invalid_tags",
     )
+    fields = {key: data[key] for key in ("groupId", "remark") if key in data}
     changes = {}
     for ident, p in selected.items():
-        tags = merge_tags(p["tags"], add, remove)
-        group = data.get("groupId", p["groupId"])
-        if group != p["groupId"] or tags != p["tags"]:
-            changes[ident] = {**p, "groupId": group, "tags": tags}
+        updated = {**p, **fields, "tags": merge_tags(p["tags"], add, remove)}
+        if updated != p:
+            changes[ident] = updated
     return changes
 
 
@@ -131,6 +143,7 @@ def batch_browsing(db, running, data, revision):
             "blockTranslation",
             "blockPasswordPrompt",
             "disableGpu",
+            "diskCacheMiB",
             "blockImages",
             "imageLimitKiB",
         }
@@ -555,13 +568,19 @@ class API:
                 authorized,
             )
         if path == "/v1/environments":
+            wanted = None
+            if "ids" in d:
+                check(isinstance(d["ids"], list))
+                wanted = {key_id(value) for value in d["ids"]}
+                if not wanted:
+                    return []
             return [
                 view(p)
                 for p in profiles.values()
                 if authorized(p)
+                and (wanted is None or p["id"] in wanted)
                 and (not d.get("groupId") or p["groupId"] == d["groupId"])
                 and (not d.get("name") or d["name"] in p["name"])
-                and (not d.get("ids") or p["id"] in d["ids"])
             ]
         if path in ("/browser/add", "/browser/update", "/browser/modify"):
             check(not d.keys() & {"ids", "browserIds"})

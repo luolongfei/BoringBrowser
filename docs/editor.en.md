@@ -17,6 +17,7 @@ Create and edit use the same right drawer. Select a section or scroll. Back, swi
 | Media | Limit autoplay with sound or block media requests | The first allows muted autoplay and preloading. The second blocks requests classified as media and preserves HTTP caching for other resources. |
 | Desktop window | System default, nine presets or custom dimensions | Affects only the initial size of a visible window. Headless viewports are independent. |
 | Performance | Hardware acceleration, Memory Saver, suppress translation and password prompts | The last three require full Chromium. Savings depend on workload and idle time. |
+| Disk cache target | Enter 1–2047 MiB or clear the field to restore defaults | Full Chromium only. Usage can exceed the target. Cache cleanup is separate. |
 | Browser settings | System info, viewport, language, time zone, appearance, motion, permissions and DNT | Only the test viewport can be randomized. Browser, hardware, graphics, media and automation identifiers remain native. |
 
 Cancel an edit or a copy opened from profile details to return to that profile. Saving returns to the list.
@@ -29,7 +30,7 @@ Tab enters the selected section. Paste one URL per line, or preview comma splitt
 
 In **Groups**, lower sort values appear first. Blank counts as zero. Open **Tag management** to search, rename, recolor and check usage. Remove all references before deleting a tag. If a selected group or tag was renamed elsewhere, saving keeps your draft open.
 
-Select up to 100 stopped profiles across pages. Adjust groups and tags or open **Bulk settings** for images, media, audio, notifications, performance and prompts. Settings default to **Keep**. Review changes before saving. A started or modified profile blocks the entire batch. Preview cache size and free space on the driver volume. Below 10% free space, the console warns you. It never clears data automatically.
+Select up to 100 stopped profiles across pages. Use **Organize** to edit groups, tags and notes. Keep existing notes by default, replace with 1–4096 characters or clear explicitly. **Bulk settings** covers images, media, audio, notifications, disk cache target, performance and prompts. Settings default to **Keep**. Review changes before saving. A started or modified profile blocks the entire batch. Preview cache size and free space on the driver volume. Below 10% free space, the console warns you. It never clears data automatically.
 
 Open **Running → Resource usage** for Linux browser tree PSS, CPU and process count. Each page measures up to 12 instances once. Subtotals exclude missing values. For one profile, select **Measure** in its details.
 

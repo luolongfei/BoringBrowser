@@ -9,12 +9,16 @@ import {
   ref,
   shallowRef,
 } from "vue";
-import { Button as AButton, Select as ASelect } from "ant-design-vue";
+import {
+  Button as AButton,
+  Select as ASelect,
+  Textarea as ATextarea,
+} from "ant-design-vue";
 import { PhArrowRight } from "@phosphor-icons/vue";
 import PanelDrawer from "./PanelDrawer.vue";
 import { api, ApiError, type Env, type Group, type Tag } from "./api";
 import { t } from "./i18n";
-import { organizationPlan, type Changes } from "./organize";
+import { organizationPlan, remarkLimit, type Changes } from "./organize";
 
 const props = defineProps<{
   rows: Env[];
@@ -26,13 +30,14 @@ const masked = defineModel<boolean>("masked", { required: true });
 
 // A refresh behind this drawer must never replace the selected revisions.
 const rows = props.rows.map(
-  ({ id, revision, seq, name, groupId, tags = [], instance }) => ({
+  ({ id, revision, seq, name, groupId, tags = [], remark, instance }) => ({
     id,
     revision,
     seq,
     name,
     groupId,
     tags: [...tags],
+    remark,
     instance,
   }),
 );
@@ -40,9 +45,16 @@ const draft = reactive<Changes>({
   groupId: "",
   addTagIds: [],
   removeTagIds: [],
+  remarkMode: "keep",
+  remark: "",
 });
 const dirty = computed(() =>
-  Boolean(draft.groupId || draft.addTagIds.length || draft.removeTagIds.length),
+  Boolean(
+    draft.groupId ||
+    draft.addTagIds.length ||
+    draft.removeTagIds.length ||
+    draft.remarkMode !== "keep",
+  ),
 );
 const plan = computed(() => organizationPlan(rows, draft));
 const groups = computed(
@@ -52,6 +64,27 @@ const choices = computed(() => [
   { value: "", label: t("保留原分组") },
   ...Array.from(groups.value, ([value, label]) => ({ value, label })),
 ]);
+const remarkLabels = computed(() => ({
+  keep: t("保留原备注"),
+  replace: t("替换备注"),
+  clear: t("清空备注"),
+}));
+const remarkChoices = computed(() =>
+  Object.entries(remarkLabels.value).map(([value, label]) => ({
+    value,
+    label,
+  })),
+);
+const remarkMessage = computed(() => {
+  switch (plan.value.remarkError) {
+    case "blank":
+      return t("请输入备注。要删除原备注，请选择清空备注。");
+    case "invalid":
+      return t("备注含有无效字符。");
+    case "long":
+      return t("备注不能超过 {limit} 个字符。", { limit: remarkLimit });
+  }
+});
 const tags = shallowRef<Tag[]>([]);
 const names = computed(() => {
   const result = new Map<string, string>();
@@ -179,7 +212,7 @@ async function save() {
     @dismiss="emit('dismiss')"
   >
     <div class="organize">
-      <div class="preference full">
+      <div class="preference">
         <label for="organize-group">{{ t("分组") }}</label>
         <ASelect
           id="organize-group"
@@ -191,8 +224,36 @@ async function save() {
           :get-popup-container="popup"
         />
       </div>
+      <div class="preference">
+        <label for="organize-remark">{{ t("备注") }}</label>
+        <ASelect
+          id="organize-remark"
+          v-model:value="draft.remarkMode"
+          :options="remarkChoices"
+          :disabled="locked"
+          :get-popup-container="popup"
+        />
+      </div>
+      <div v-if="draft.remarkMode === 'replace'" class="preference full">
+        <label for="organize-remark-text">{{ t("新备注") }}</label>
+        <ATextarea
+          id="organize-remark-text"
+          v-model:value="draft.remark"
+          :rows="3"
+          :disabled="locked"
+          :status="remarkMessage ? 'error' : undefined"
+          :aria-invalid="!!remarkMessage"
+          aria-describedby="organize-remark-hint"
+          autocomplete="off"
+          :spellcheck="false"
+        />
+        <div id="organize-remark-hint" class="remark-hint">
+          <span role="alert">{{ remarkMessage }}</span>
+          <span>{{ plan.remarkLength }} / {{ remarkLimit }}</span>
+        </div>
+      </div>
       <p role="alert" v-if="unavailable" class="note full">
-        {{ t("无法加载标签，仍可更改分组。")
+        {{ t("无法加载标签，仍可更改分组和备注。")
         }}<AButton size="small" :disabled="locked" @click="loadTags">{{
           t("重试")
         }}</AButton>
@@ -287,6 +348,13 @@ async function save() {
               >+ {{ names.get(tag) }}</ins
             >
             <strong v-if="change.overflow">{{ change.count }} / 3</strong>
+          </div>
+          <div
+            v-if="draft.remarkMode !== 'keep' && !plan.remarkError"
+            class="remark-change"
+            :class="change.remarkAction"
+          >
+            {{ remarkLabels[change.remarkAction] }}
           </div>
         </div>
       </li>
@@ -410,6 +478,26 @@ async function save() {
   background: var(--co-success-bg);
   text-decoration: none;
 }
+.remark-change {
+  margin-top: 5px;
+  color: var(--co-muted);
+}
+.remark-change.replace {
+  color: var(--co-accent-strong);
+}
+.remark-hint {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--co-muted);
+}
+.remark-hint span:last-child {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+.remark-hint [role="alert"],
+.remark-change.clear,
 .overflow .tags-line strong {
   color: var(--co-danger-text);
 }

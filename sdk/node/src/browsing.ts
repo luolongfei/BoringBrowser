@@ -24,7 +24,11 @@ export type Browsing = Partial<
     | "blockMedia",
     boolean
   >
-> & { imageLimitKiB?: number };
+> & {
+  imageLimitKiB?: number;
+  /** Full Chromium cache hint in MiB (1–2047). Zero restores its default. */
+  diskCacheMiB?: number;
+};
 
 // The driver applies process flags and profile preferences. Contexts created
 // here also need their own permission overrides and headers.

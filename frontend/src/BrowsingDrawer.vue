@@ -15,8 +15,9 @@ import {
   browsingPlan,
   type BatchDraft,
   type Choice,
-  type Flag,
+  type Setting,
 } from "./batchBrowsing";
+import { parseDiskCacheMiB } from "./editorNumbers";
 import { t } from "./i18n";
 
 const props = defineProps<{ rows: Env[] }>();
@@ -33,9 +34,8 @@ const rows = props.rows.map(
     browsing: { ...browsing },
   }),
 );
-type Option = Flag | "blockImages";
-const fields: Option[] = ["blockImages", ...flags];
-const labels = computed<Record<Option, string>>(() => ({
+const fields: Setting[] = ["blockImages", ...flags, "diskCacheMiB"];
+const labels = computed<Record<Setting, string>>(() => ({
   blockImages: t("禁止加载图片"),
   blockMedia: t("禁止音视频请求"),
   limitAutoplay: t("限制有声自动播放"),
@@ -45,9 +45,18 @@ const labels = computed<Record<Option, string>>(() => ({
   blockTranslation: t("禁止翻译提示"),
   blockPasswordPrompt: t("禁止保存密码弹窗"),
   disableGpu: t("使用硬件加速"),
+  diskCacheMiB: t("磁盘缓存建议值"),
 }));
 const draft = reactive<BatchDraft>({ imageLimitKiB: "0" });
-const plan = computed(() => browsingPlan(rows, draft));
+const diskCacheText = ref("");
+const plan = computed(() =>
+  browsingPlan(
+    rows,
+    draft.diskCacheMiB === "on"
+      ? { ...draft, diskCacheValue: parseDiskCacheMiB(diskCacheText.value) }
+      : draft,
+  ),
+);
 const dirty = computed(() =>
   fields.some((key) => (draft[key] ?? "keep") !== "keep"),
 );
@@ -73,21 +82,31 @@ onBeforeUnmount(() => {
   closed = true;
   controller.abort();
 });
-watch(draft, () => {
+watch([draft, diskCacheText], () => {
   page.value = 1;
   if (!stale.value) problem.value = "";
 });
-function choices(key: Option) {
+function choices(key: Setting) {
+  if (key === "diskCacheMiB")
+    return [
+      { value: "keep", label: t("不变") },
+      { value: "on", label: t("自定义") },
+      { value: "off", label: t("恢复默认") },
+    ];
   return [
     { value: "keep", label: t("不变") },
     { value: key === "disableGpu" ? "off" : "on", label: t("开启") },
     { value: key === "disableGpu" ? "on" : "off", label: t("停用") },
   ];
 }
-function setValue(key: Option, value: Choice) {
+function setValue(key: Setting, value: Choice) {
   if (!locked.value) draft[key] = value;
 }
-function describe(key: Option, settings: Browsing) {
+function describe(key: Setting, settings: Browsing) {
+  if (key === "diskCacheMiB")
+    return settings.diskCacheMiB
+      ? settings.diskCacheMiB + " MiB"
+      : t("默认设置");
   const enabled = Boolean(settings[key]);
   if (key === "blockImages" && enabled)
     return settings.imageLimitKiB
@@ -157,8 +176,11 @@ async function save() {
         <div class="field">
           <div :id="'rule-' + key">
             {{ labels[key] }}
+            <small v-if="key === 'diskCacheMiB'">{{
+              t("仅适用于完整 Chromium，实际占用可能更高。")
+            }}</small>
             <small
-              v-if="
+              v-else-if="
                 [
                   'blockTranslation',
                   'blockPasswordPrompt',
@@ -205,6 +227,33 @@ async function save() {
             }}
           </p>
         </template>
+        <template v-if="key === 'diskCacheMiB' && draft.diskCacheMiB === 'on'">
+          <div class="field threshold">
+            <label for="batch-disk-cache" id="batch-cache-range"
+              >1–2047 MiB</label
+            >
+            <AInput
+              id="batch-disk-cache"
+              inputmode="numeric"
+              :disabled="locked"
+              :status="plan.invalidCache ? 'error' : undefined"
+              :aria-invalid="plan.invalidCache"
+              aria-labelledby="rule-diskCacheMiB batch-cache-range"
+              :aria-describedby="
+                plan.invalidCache ? 'batch-cache-note' : undefined
+              "
+              v-model:value="diskCacheText"
+            />
+          </div>
+          <p
+            v-if="plan.invalidCache"
+            class="limit-note invalid"
+            id="batch-cache-note"
+            role="alert"
+          >
+            {{ t("请输入 1–2047 的整数。") }}
+          </p>
+        </template>
       </div>
     </section>
     <section v-if="plan.payload" class="review">
@@ -246,7 +295,7 @@ async function save() {
       </p>
       <div class="actions">
         <button
-          v-if="!plan.invalidLimit"
+          v-if="!plan.invalidLimit && !plan.invalidCache"
           type="button"
           class="count"
           :disabled="locked || !plan.payload"

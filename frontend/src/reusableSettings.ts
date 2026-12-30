@@ -7,6 +7,7 @@ import type { Protocol } from "./proxyFields";
 const flags = [
   "blockImages",
   "imageLimitKiB",
+  "diskCacheMiB",
   "blockMedia",
   "limitAutoplay",
   "muteAudio",
@@ -27,8 +28,8 @@ export function reusableSettings(source: Env) {
   const browsing: Browsing = {};
   for (const flag of flags) {
     const value = source.browsing?.[flag];
-    if (flag === "imageLimitKiB") {
-      if (typeof value === "number") browsing.imageLimitKiB = value;
+    if (flag === "imageLimitKiB" || flag === "diskCacheMiB") {
+      if (typeof value === "number") browsing[flag] = value;
     } else if (typeof value === "boolean") browsing[flag] = value;
   }
   const launch = source.startup ?? {};

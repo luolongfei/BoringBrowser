@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Scoped local window queries, including reordered and sparse snapshots."""
 
+from types import SimpleNamespace
+
 import pytest
 
 from boringbrowser import Driver, Error
 from boringbrowser.api import API
 from boringbrowser.compat import window_page
+from boringbrowser.settings import validate_profile
 
 
 @pytest.fixture
@@ -164,3 +167,50 @@ async def test_session_profile_does_not_retain_saved_proxy_secrets(api):
         "authenticated": True,
     }
     assert source["proxy"]["username"] == "fixture"
+
+
+@pytest.fixture
+def list_api():
+    rows = [
+        ("a", "default", "Match A"),
+        ("hidden", "private", "Match hidden"),
+        ("b", "default", "Match B"),
+        ("c", "other", "Other"),
+    ]
+    profiles = {
+        key: validate_profile(dict(id=key, seq=i, groupId=group, name=name))
+        for i, (key, group, name) in enumerate(rows, 1)
+    }
+    groups = {"default": "Default", "private": "Private", "other": "Other"}
+    store = SimpleNamespace(data=dict(groups=groups, profiles=profiles))
+    return API(SimpleNamespace(store=store, running={}), relay=None)
+
+
+@pytest.mark.parametrize("path", ["/v1/environments", "/browser/list"])
+async def test_list_ids_never_expand_an_empty_selection(list_api, path):
+    async def query(**filters):
+        result = await list_api.dispatch(path, filters, ["default", "other"])
+        rows = result if path == "/v1/environments" else result["list"]
+        return [p["id"] for p in rows]
+
+    assert await query() == ["a", "b", "c"]
+    assert await query(ids=[]) == []
+    assert await query(ids=["hidden", "missing"]) == []
+    selected = ["c", "b", "hidden", "a", "b"]
+    assert await query(ids=selected) == ["a", "b", "c"]
+    assert await query(ids=selected, name="Match") == ["a", "b"]
+    assert await query(ids=selected, groupId="other") == ["c"]
+    if path == "/browser/list":
+        assert await query(ids=selected, page=1, pageSize=1) == ["b"]
+    else:
+        assert await query(ids=["a"] * 1001) == ["a"]
+
+
+@pytest.mark.parametrize("path", ["/v1/environments", "/browser/list"])
+async def test_list_rejects_malformed_ids_before_filtering(list_api, path):
+    for ids in (None, False, 0, "", "abc", {"a": True}):
+        with pytest.raises(Error, match="^invalid_request$"):
+            await list_api.dispatch(path, {"ids": ids}, "*")
+    for bad in (None, True, 1, [], {}, "", "a/b"):
+        with pytest.raises(Error, match="^invalid_id$"):
+            await list_api.dispatch(path, {"ids": ["a", bad]}, [])

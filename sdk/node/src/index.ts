@@ -624,10 +624,27 @@ export class Client {
       removeTagIds: remove,
     });
   }
+  /** Omit ids for all matches. An empty array selects none. */
   async environments(
-    filters: { groupId?: string; name?: string; ids?: string[] } = {},
+    filters: { groupId?: string; name?: string; ids?: readonly string[] } = {},
   ) {
-    return this.call<ProfileInfo[]>("/v1/environments", filters);
+    if (!filters || typeof filters !== "object" || Array.isArray(filters))
+      throw new Error("invalid_request");
+    let empty = false;
+    if ("ids" in filters) {
+      const { ids } = filters;
+      if (!Array.isArray(ids)) throw new Error("invalid_request");
+      const selected = [...ids];
+      for (const id of selected) {
+        if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(id))
+          throw new Error("invalid_id");
+      }
+      filters = { ...filters, ids: selected };
+      empty = selected.length === 0;
+    }
+    const rows = await this.call<ProfileInfo[]>("/v1/environments", filters);
+    // Older drivers treated an empty selection as an unrestricted query.
+    return empty ? [] : rows;
   }
   async instances() {
     return this.call<InstanceInfo[]>("/v1/instances");

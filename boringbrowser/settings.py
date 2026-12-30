@@ -108,6 +108,14 @@ def choose_size():
     return list(secrets.choice(SIZES))
 
 
+def valid_remark(value):
+    return (
+        isinstance(value, str)
+        and len(value) <= 4096
+        and not re.search(r"[\ud800-\udfff]", value)
+    )
+
+
 def validate_profile(raw):
     from .browsing import normalize_browsing
     from .startup import PRIVATE, account_fields, normalize_startup, pending_cookies
@@ -150,8 +158,7 @@ def validate_profile(raw):
     check(
         isinstance(p["name"], str)
         and 0 < len(p["name"].strip()) <= 100
-        and isinstance(p["remark"], str)
-        and len(p["remark"]) <= 4096
+        and valid_remark(p["remark"])
     )
     check(
         isinstance(p["size"], list)
@@ -321,6 +328,7 @@ class Store:
 
         # Older vaults lack the new keys. Reading a snapshot must not rewrite it.
         for profile in self.data["profiles"].values():
+            profile.setdefault("remark", "")
             for field, default in PREFERENCE_DEFAULTS.items():
                 profile.setdefault(field, default)
 

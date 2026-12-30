@@ -63,7 +63,7 @@ await api.update_tags(env_id, add=[tag["id"]])
 | 路径 | 参数与行为 |
 | --- | --- |
 | `/v1/health`、`/v1/groups` | 健康检查、授权分组 |
-| `/v1/environments` | 按 `groupId`、`name` 或 `ids` 筛选 |
+| `/v1/environments` | 可组合 `groupId`、`name` 和 `ids` 筛选。省略 `ids` 不限 ID，传 `[]` 返回空列表。仅接受有效 ID 字符串数组，按保存顺序返回匹配的授权环境，每个环境只返回一次 |
 | `/v1/environments/create` | 新建环境，返回 `id` |
 | `/v1/environments/detail`、`/v1/environments/edit` | 传 `id`。停止后可提交变更字段 |
 | `/v1/environments/delete` | 永久删除已停止环境及其持久化目录 |
@@ -100,13 +100,15 @@ Cookie 接口仅接受 `/v1/instances` 列出的 `context`。CDP 创建的上下
 - `startup` 支持 `waitMs`、`showHome`、`requireNetwork`、`restoreTabs`、`clearCookies`、`clearHistory`、`cache`（`keep`、`resources`、`all`）。恢复标签与清除历史互斥。
 - `requireNetwork` 使用本次连接检测 [BB_PROXY_CHECK_URL](deployment.md)。配置无效返回 `proxy_check_unavailable`。检测未通过返回 `network_check_failed`。启动页返回 407 时报告 `proxy_check_failed`。两种情况均保留待导入 Cookie。
 - `startupCookies` 接受 Cookie 对象数组，成功启动后清空。详情仅返回 `pendingCookieCount`。
-- `browsing` 的开关为布尔值，图片阈值为整数。保存时整组替换，启动时逐项覆盖。详见[编辑器](editor.md)。
+- `browsing` 的开关为布尔值，图片阈值和磁盘缓存建议值为整数。保存时整组替换，启动时逐项覆盖。详见[编辑器](editor.md)。
 
 | 浏览设置 | 键 |
 | --- | --- |
 | 加载与声音 | `blockImages`、`imageLimitKiB`、`blockMedia`、`limitAutoplay`、`muteAudio` |
 | 权限与隐私 | `blockNotifications`、`blockClipboard`、`blockClipboardRead`、`blockCamera`、`blockLocation`、`blockMicrophone`、`doNotTrack` |
-| 浏览器 | `disableGpu`、`memorySaver`、`blockTranslation`、`blockPasswordPrompt` |
+| 浏览器 | `disableGpu`、`memorySaver`、`diskCacheMiB`、`blockTranslation`、`blockPasswordPrompt` |
+
+`browsing.diskCacheMiB` 向完整 Chromium 请求 1–2047 MiB 的[磁盘缓存](https://raw.githubusercontent.com/chromium/chromium/320e043c27115e490236803d38a3bac84239eff5/components/policy/resources/templates/policy_definitions/Miscellaneous/DiskCacheSize.yaml)。启动传 `0` 可临时恢复默认。返回值只表示请求，实际用量可超出。Headless Shell 可能忽略此项。
 
 `startup.windowSize` 指定桌面窗口初始外框，如 `[1280, 720]`。宽度 500–8192，高度 200–8192。省略时由系统决定。无头模式使用 `size`。
 
@@ -131,4 +133,4 @@ async with api.task(env_id, preferences=prefs) as task:
 
 在可暂停的步骤前调用 `checkpoint()`。交还后重新读取页面。已确认接管的任务断线超过 `BB_RECONNECT_SECONDS`（默认 300 秒）后结束，仅常驻实例保留页面，可用 `connect` 接回。
 
-接管后可用滚轮、触控板、翻页键和方向键滚动。触屏可在画面上单指上下滑动。
+接管后可用滚轮、触控板或单指滑动。将焦点移到画面上后，可用翻页键和方向键滚动。

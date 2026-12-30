@@ -176,7 +176,7 @@ async def test_storage_failure_rolls_back(api, monkeypatch):
     original = store.data["profiles"]
     monkeypatch.setattr(store, "save", reject)
     with pytest.raises(OSError):
-        await send(api, items, groupId="other", addTagIds=["d"])
+        await send(api, items, groupId="other", addTagIds=["d"], remark="pending")
     assert store.data["profiles"] is original
     assert await selection(api) == items
 
@@ -215,3 +215,75 @@ async def test_unrelated_profile_edit_does_not_invalidate_catalog(api):
     assert await send(
         api, items[:1], catalogRevision=state["catalogRevision"], groupId="other"
     ) == {"updated": 1}
+
+
+async def test_remark_replace_and_clear_are_guarded_sparse_updates(api, tmp_path):
+    store = api.driver.store
+    items = await selection(api)
+    other = api.driver.configure(name="Unselected", remark="untouched")
+    before = copy.deepcopy(store.data)
+    revision = store.revision
+    # Supplementary characters are one Unicode code point each.
+    text = "👋" * 4094 + "\n文"
+    assert await send(api, items, groupId="other", remark=text) == {"updated": 2}
+    expected = copy.deepcopy(before)
+    for item in items:
+        expected["profiles"][item["id"]].update(groupId="other", remark=text)
+    assert store.data == expected
+    assert store.revision == revision + 1
+    with pytest.raises(Error, match="profile_changed"):
+        await send(api, items, remark="")
+    first = {item["id"] for item in items}
+    selected = [item for item in await selection(api) if item["id"] in first]
+    assert await send(api, selected, remark=text) == {"updated": 0}
+    assert store.revision == revision + 1
+    assert await send(api, selected, remark="") == {"updated": 2}
+    selected = [item for item in await selection(api) if item["id"] in first]
+    assert await send(api, selected, remark="") == {"updated": 0}
+    for item in items:
+        expected["profiles"][item["id"]]["remark"] = ""
+    assert store.data == expected
+    assert store.revision == revision + 2
+    assert store.data["profiles"][other]["remark"] == "untouched"
+    await api.driver.close()
+    async with Driver(tmp_path, idle_seconds=60) as reopened:
+        assert reopened.store.data == expected
+
+
+@pytest.mark.parametrize("value", [None, 1, False, [], {}, " \n", "x" * 4097, "\ud800"])
+async def test_invalid_remark_cannot_apply_other_changes(api, value):
+    store = api.driver.store
+    revision = store.revision
+    before = copy.deepcopy(store.data)
+    with pytest.raises(Error) as error:
+        await send(api, await selection(api), groupId="other", remark=value)
+    assert error.value.code == "invalid_request"
+    assert store.data == before
+    assert store.revision == revision
+
+
+async def test_edited_remark_on_last_target_cancels_entire_batch(api):
+    items = await selection(api)
+    api.driver.configure(items[-1]["id"], remark="Edited elsewhere")
+    store = api.driver.store
+    before = copy.deepcopy(store.data)
+    revision = store.revision
+    with pytest.raises(Error) as error:
+        await send(api, items, removeTagIds=["b"], remark="")
+    assert error.value.code == "profile_changed"
+    assert store.data == before
+    assert store.revision == revision
+
+
+async def test_legacy_missing_remark_is_already_clear(api, tmp_path):
+    store = api.driver.store
+    first = (await selection(api))[0]["id"]
+    del store.data["profiles"][first]["remark"]
+    store.save()
+    raw = store.file.read_bytes()
+    await api.driver.close()
+    async with Driver(tmp_path, idle_seconds=60) as driver:
+        reopened = API(driver, None)
+        items = [p for p in await selection(reopened) if p["id"] == first]
+        assert await send(reopened, items, remark="") == {"updated": 0}
+        assert driver.store.file.read_bytes() == raw

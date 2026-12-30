@@ -26,6 +26,7 @@ function source() {
       muteAudio: true,
       blockClipboardRead: false,
       imageLimitKiB: 32,
+      diskCacheMiB: 64,
       future: "private",
     },
     startup: {
@@ -69,6 +70,7 @@ test("reuse carries only reviewed settings, never identifiers, content, routes o
         muteAudio: true,
         blockClipboardRead: false,
         imageLimitKiB: 32,
+        diskCacheMiB: 64,
       },
       startup: {
         windowSize: [900, 600],

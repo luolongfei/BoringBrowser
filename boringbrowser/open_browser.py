@@ -5,12 +5,23 @@ import asyncio
 import hashlib
 import signal
 import sys
+from argparse import ArgumentTypeError
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from .settings import Error, check, private_dir, validate_profile
+
+
+def _disk_cache_mib(value: str) -> int:
+    from .browsing import MAX_DISK_CACHE_MIB
+
+    if value.isascii() and value.isdecimal():
+        size = int(value)
+        if 1 <= size <= MAX_DISK_CACHE_MIB:
+            return size
+    raise ArgumentTypeError(f"expected an integer from 1 to {MAX_DISK_CACHE_MIB}")
 
 
 def add_open_options(parser):
@@ -22,6 +33,12 @@ def add_open_options(parser):
     )
     parser.add_argument(
         "--data", type=Path, metavar="DIR", help="Private desktop data root"
+    )
+    parser.add_argument(
+        "--disk-cache-mib",
+        type=_disk_cache_mib,
+        metavar="N",
+        help="Suggest a Chromium disk cache size for this launch only (1–2047 MiB)",
     )
     parser.add_argument(
         "--extension",
@@ -77,9 +94,10 @@ async def _show(args):
                     )
                 else:
                     env = driver.configure(name=args.profile, mode="persistent")
-            session = await driver.launch(
-                env, headed=True, ignore_urls=True, extensions=args.extension
-            )
+            options = dict(headed=True, ignore_urls=True, extensions=args.extension)
+            if args.disk_cache_mib is not None:
+                options["browsing"] = {"diskCacheMiB": args.disk_cache_mib}
+            session = await driver.launch(env, **options)
             await _show_pages(session.context, args.urls)
 
 

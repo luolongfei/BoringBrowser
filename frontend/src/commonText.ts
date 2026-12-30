@@ -1,5 +1,33 @@
 // SPDX-License-Identifier: GPL-3.0-only
 export const commonText: Record<string, string[]> = {
+  磁盘缓存建议值: [
+    "Disk cache target",
+    "磁碟快取建議值",
+    "磁碟快取建議值",
+    "ディスクキャッシュの目安",
+    "디스크 캐시 목표 크기",
+  ],
+  "仅适用于完整 Chromium，实际占用可能更高。": [
+    "Full Chromium only. Actual usage may be higher.",
+    "僅適用於完整版 Chromium，實際用量可能更高。",
+    "只適用於完整版 Chromium，實際用量可能更高。",
+    "完全版 Chromium のみ。実際の使用量が上回る場合があります。",
+    "전체 Chromium에서만 지원합니다. 실제 사용량은 더 클 수 있습니다.",
+  ],
+  "磁盘缓存建议 {n} MiB": [
+    "Disk cache target {n} MiB",
+    "磁碟快取建議 {n} MiB",
+    "磁碟快取建議 {n} MiB",
+    "ディスクキャッシュの目安 {n} MiB",
+    "디스크 캐시 목표 {n} MiB",
+  ],
+  "请输入 1–2047 的整数。": [
+    "Enter a whole number from 1 to 2047.",
+    "請輸入 1–2047 的整數。",
+    "請輸入 1–2047 的整數。",
+    "1～2047 の整数を入力してください。",
+    "1~2047 사이의 정수를 입력하세요.",
+  ],
   "窗口宽度（px）": [
     "Window width (px)",
     "視窗寬度（px）",

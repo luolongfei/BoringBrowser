@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   parseDimension,
+  parseDiskCacheMiB,
   parseWaitSeconds,
   parseWindowDimension,
 } from "./src/editorNumbers.ts";
@@ -59,4 +60,27 @@ test("window dimensions use outer bounds independent of the viewport", () => {
   assert(Number.isNaN(parseWindowDimension("199", 1)));
   for (const v of ["8193", "1,024", "500.4", "７ ５０", "", "Infinity"])
     for (const i of [0, 1]) assert(Number.isNaN(parseWindowDimension(v, i)));
+});
+
+test("disk cache hints are whole MiB within Chromium's signed byte range", () => {
+  for (const [raw, n] of [
+    ["1", 1],
+    [" ０６４ ", 64],
+    ["2047", 2047],
+  ])
+    assert.equal(parseDiskCacheMiB(raw), n);
+  for (const raw of [
+    "",
+    " ",
+    "0",
+    "-1",
+    "2048",
+    "１２．５",
+    "2,000",
+    "1e2",
+    "0x64",
+    "3 4",
+    "32MiB",
+  ])
+    assert.equal(parseDiskCacheMiB(raw), undefined, raw);
 });

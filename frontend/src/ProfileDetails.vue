@@ -52,6 +52,7 @@ function browsing(options: Env["browsing"]) {
     doNotTrack: t("发送 Do Not Track 请求"),
     disableGpu: t("禁用硬件加速"),
     memorySaver: t("省内存模式"),
+    diskCacheMiB: t("磁盘缓存建议 {n} MiB", { n: options?.diskCacheMiB ?? 0 }),
   };
   return (
     Object.keys(labels)

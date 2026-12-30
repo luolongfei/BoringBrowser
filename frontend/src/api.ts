@@ -15,6 +15,7 @@ export interface WebPreferences {
 }
 export type Browsing = Record<string, boolean | number | undefined> & {
   imageLimitKiB?: number;
+  diskCacheMiB?: number;
 };
 export interface Startup {
   restoreTabs?: boolean;

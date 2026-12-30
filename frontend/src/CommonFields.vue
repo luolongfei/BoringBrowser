@@ -11,12 +11,13 @@ import {
 import { PhCaretDown } from "@phosphor-icons/vue";
 import { policies, type Browsing, type Startup } from "./api";
 import { t } from "./i18n";
-import { parseWindowDimension } from "./editorNumbers";
+import { parseDiskCacheMiB, parseWindowDimension } from "./editorNumbers";
 
 const props = defineProps<{
   draft: {
     browsing: Browsing;
     invalidImageLimit?: string;
+    diskCacheDraft?: string;
     desktopDraft?: [string, string];
     startup: Startup;
     mode: string;
@@ -96,6 +97,22 @@ const cache = computed({
     emit("clearError");
   },
 });
+const diskCache = computed({
+  get: () =>
+    props.draft.diskCacheDraft ??
+    String(props.draft.browsing.diskCacheMiB ?? ""),
+  set(raw: string) {
+    if (props.disabled) return;
+    if (raw === String(props.draft.browsing.diskCacheMiB ?? ""))
+      delete props.draft.diskCacheDraft;
+    else props.draft.diskCacheDraft = raw;
+    emit("clearError");
+  },
+});
+const invalidCache = computed(
+  () =>
+    diskCache.value !== "" && parseDiskCacheMiB(diskCache.value) === undefined,
+);
 const deletesData = computed(
   () =>
     props.draft.startup.clearCookies ||
@@ -446,12 +463,42 @@ function startup(
             @change="browsing('memorySaver', $event === true)"
           />
         </label>
+        <div class="setting cache-size">
+          <label for="disk-cache-mib">{{ t("磁盘缓存建议值") }}</label>
+          <AInput
+            id="disk-cache-mib"
+            v-model:value="diskCache"
+            :disabled="disabled"
+            inputmode="numeric"
+            :placeholder="t('默认设置')"
+            addon-after="MiB"
+            allow-clear
+            aria-describedby="disk-cache-help"
+            :aria-invalid="invalidCache"
+            :status="invalidCache ? 'error' : undefined"
+          />
+          <small id="disk-cache-help" :class="{ warning: invalidCache }">
+            {{
+              invalidCache
+                ? t("请输入 1–2047 的整数。")
+                : t("仅适用于完整 Chromium，实际占用可能更高。")
+            }}
+          </small>
+        </div>
       </details>
     </AFlex>
   </div>
 </template>
 
 <style scoped>
+.setting.cache-size {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+.cache-size .warning {
+  color: var(--co-danger-text);
+}
 .window-pair {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

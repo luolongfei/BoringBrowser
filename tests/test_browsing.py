@@ -252,6 +252,26 @@ async def test_controls_across_real_restarts(tmp_path, full):
         assert driver.store.data["profiles"][env]["browsing"] == ALL
 
 
+async def test_full_chromium_receives_disk_cache_hint(tmp_path):
+    async with Driver(tmp_path) as driver:
+        if not (
+            driver.executable or Path(driver.pw.chromium.executable_path).is_file()
+        ):
+            pytest.skip("Full Chromium is optional")
+        env = driver.configure(browsing={"diskCacheMiB": 64})
+        async with await driver.launch(env, full_browser=True) as task:
+            assert task.info()["browsing"] == {"diskCacheMiB": 64}
+            session = await task.browser.new_browser_cdp_session()
+            try:
+                result = await session.send("Browser.getBrowserCommandLine")
+                args = result["arguments"]
+                assert [a for a in args if a.startswith("--disk-cache-size")] == [
+                    "--disk-cache-size=67108864"
+                ]
+            finally:
+                await session.detach()
+
+
 async def test_clipboard_read_can_be_denied_without_denying_writes(tmp_path):
     async with Driver(tmp_path) as driver, local_site({}) as site:
         url = str(site.make_url("/page"))

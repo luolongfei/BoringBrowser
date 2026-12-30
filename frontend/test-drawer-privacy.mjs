@@ -21,6 +21,7 @@ for (const name of [
   "PanelDrawer",
   "AccountFields",
   "CookieFields",
+  "CommonFields",
   "EnvironmentEditor",
 ]) {
   const filename = name + ".vue";
@@ -186,6 +187,7 @@ async function mount(t) {
           slots.footer?.(),
         ]),
       Button: "button",
+      Flex: "div",
       Input: "input",
       InputPassword: "input",
       InputNumber: "input",
@@ -248,6 +250,7 @@ async function mount(t) {
       revision: "rev",
       name: "demo",
       hasAccount: true,
+      browsing: { diskCacheMiB: 64, muteAudio: true },
       urls: [],
       size: [1280, 720],
       groupId: "qa",
@@ -418,4 +421,52 @@ test("a Cookie backup is cancelled by Back and masking without losing the draft"
   assert.equal(v.id("cookie").props.value, sample);
   assert(!v.root.querySelector(".cookie-backup-confirm"));
   assert.equal(v.calls.length, 0);
+});
+
+test("an unrelated edit preserves the saved disk cache target", async (t) => {
+  const v = await mount(t);
+  assert.equal(v.id("disk-cache-mib").props.value, "64");
+  v.update("env-name", "renamed");
+  await v.submit();
+  assert.equal(v.calls[0].path, "v1/environments/edit");
+  assert.deepEqual(
+    { ...v.calls[0].body.browsing },
+    {
+      diskCacheMiB: 64,
+      muteAudio: true,
+    },
+  );
+});
+
+test("clearing the disk cache target survives masking and removes only that setting", async (t) => {
+  const v = await mount(t);
+  v.update("disk-cache-mib", "");
+  await v.hide();
+  assert(!v.id("disk-cache-mib"));
+  await v.reveal();
+  assert.equal(v.id("disk-cache-mib").props.value, "");
+  await v.submit();
+  assert.deepEqual({ ...v.calls[0].body.browsing }, { muteAudio: true });
+});
+
+test("a masked invalid cache draft cannot silently submit the previous value", async (t) => {
+  const v = await mount(t);
+  const form = v.id("bb-editor");
+  v.update("disk-cache-mib", "2048");
+  await v.hide();
+  form.props.onSubmit({ preventDefault() {} });
+  await settle();
+  assert.equal(v.calls.length, 0);
+  await v.reveal();
+  const input = v.id("disk-cache-mib");
+  assert.equal(input.props.value, "2048");
+  assert.equal(input.props["aria-invalid"], true);
+  await v.submit();
+  assert.equal(v.calls.length, 0);
+  assert.equal(input.closest("details").open, true);
+  assert.equal(v.doc.activeElement, input);
+  v.update("disk-cache-mib", " １２８ ");
+  await v.submit();
+  assert.equal(v.calls.length, 1);
+  assert.equal(v.calls[0].body.browsing.diskCacheMiB, 128);
 });

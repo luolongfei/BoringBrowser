@@ -134,6 +134,10 @@ async def test_bad_or_out_of_scope_fields_cannot_be_applied(api):
         {},
         {"imageLimitKiB": 0},
         {"imageLimitKiB": 2},
+        *(
+            {"diskCacheMiB": n, "muteAudio": True}
+            for n in (-1, 2048, True, False, 1.5, "64", None)
+        ),
         {"blockImages": False, "imageLimitKiB": 1},
         *(
             {"blockImages": True, "imageLimitKiB": n}
@@ -234,3 +238,24 @@ async def test_batch_limit_and_failed_write_rollback(api, monkeypatch):
     assert items == await selection(api)
     assert await send(api, items[:100], patch) == {"updated": 100}
     assert store.revision == rev + 1
+
+
+async def test_disk_cache_target_and_reset_leave_image_policy_untouched(api, tmp_path):
+    store = api.driver.store
+    initial = deepcopy(store.data)
+    items = await selection(api)
+    assert await send(api, items, {"diskCacheMiB": 64}) == {"updated": 2}
+    changed = deepcopy(initial)
+    for item in items:
+        changed["profiles"][item["id"]].setdefault("browsing", {})["diskCacheMiB"] = 64
+    assert store.data == changed
+    version = store.revision
+    with pytest.raises(Error, match="profile_changed"):
+        await send(api, items, {"diskCacheMiB": 0})
+    current = await selection(api)
+    assert await send(api, current, {"diskCacheMiB": 64}) == {"updated": 0}
+    assert store.revision == version
+    assert await send(api, current, {"diskCacheMiB": 0}) == {"updated": 2}
+    for item in items:
+        initial["profiles"][item["id"]].setdefault("browsing", {})
+    assert store.data == Store(tmp_path).data == initial

@@ -71,6 +71,7 @@ import {
 } from "./startUrls";
 import {
   parseDimension,
+  parseDiskCacheMiB,
   parseWaitSeconds,
   parseWindowDimension,
 } from "./editorNumbers";
@@ -203,6 +204,7 @@ function makeDraft(e?: Env) {
     startup: { ...(e?.startup ?? {}) } as Startup,
     browsing: { ...(e?.browsing ?? {}) } as Browsing,
     invalidImageLimit: undefined as string | undefined,
+    diskCacheDraft: undefined as string | undefined,
     desktopDraft: undefined as [string, string] | undefined,
     invalidNumbers: {} as Partial<Record<NumberField, string>>,
     cookieRows: [{ text: "", hostname: "" }],
@@ -850,6 +852,15 @@ async function save() {
   if (proxyError) return report(t(proxyError.message), 2, proxyError.field);
   if (draft.value.invalidImageLimit !== undefined)
     return report(t("拦截阈值须为 0 至 2097151 的整数。"), 3, "image-limit");
+  const options = { ...browsing };
+  const hint = draft.value.diskCacheDraft;
+  if (hint === "") delete options.diskCacheMiB;
+  else if (hint !== undefined) {
+    const n = parseDiskCacheMiB(hint);
+    if (n === undefined)
+      return report(t("请输入 1–2047 的整数。"), 3, "disk-cache-mib");
+    options.diskCacheMiB = n;
+  }
   const settings = { ...startup };
   if (draft.value.desktopDraft) {
     const [width, height] = draft.value.desktopDraft.map(parseWindowDimension);
@@ -888,7 +899,7 @@ async function save() {
     size,
     remark,
     urls: addresses,
-    browsing,
+    browsing: options,
     startup: settings,
   };
   const pending = cookiePayload(cookieRows);

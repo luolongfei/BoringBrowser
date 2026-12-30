@@ -13,22 +13,36 @@ export const flags = [
 ] as const;
 export type Flag = (typeof flags)[number];
 export type Choice = "keep" | "on" | "off";
-type Setting = Flag | "blockImages";
+export type Setting = Flag | "blockImages" | "diskCacheMiB";
 export type BatchDraft = Partial<Record<Setting, Choice>> & {
   imageLimitKiB?: string;
+  diskCacheValue?: number;
 };
 
-const fields = [...flags, "blockImages"] as const;
+const switches = [...flags, "blockImages"] as const;
+const fields = [...switches, "diskCacheMiB"] as const;
 const maxImageKiB = 2_097_151;
+
+function validCache(size: unknown): size is number {
+  return (
+    typeof size === "number" &&
+    Number.isInteger(size) &&
+    size >= 1 &&
+    size <= 2047
+  );
+}
 
 function validSettings(saved: Browsing | undefined) {
   if (saved === undefined) return true;
   if (!saved || typeof saved !== "object" || Array.isArray(saved)) return false;
   const size = saved.imageLimitKiB;
   return (
-    fields.every(
+    switches.every(
       (key) => saved[key] === undefined || typeof saved[key] === "boolean",
     ) &&
+    (saved.diskCacheMiB === undefined ||
+      saved.diskCacheMiB === 0 ||
+      validCache(saved.diskCacheMiB)) &&
     (size === undefined ||
       size === 0 ||
       (saved.blockImages === true &&
@@ -46,12 +60,26 @@ export function browsingPlan(
   const selected: Setting[] = [];
   let invalidChoice = false;
   let invalidLimit = false;
+  let invalidCache = false;
   for (const key of fields) {
     const choice = draft[key];
     if (choice === undefined || choice === "keep" || !Object.hasOwn(draft, key))
       continue;
     if (choice !== "on" && choice !== "off") {
       invalidChoice = true;
+      continue;
+    }
+    if (key === "diskCacheMiB") {
+      // Only the explicit reset choice may send zero, even after a bad draft.
+      const value = draft.diskCacheValue;
+      if (choice === "off") browsing.diskCacheMiB = 0;
+      else if (validCache(value) && Object.hasOwn(draft, "diskCacheValue"))
+        browsing.diskCacheMiB = value;
+      else {
+        invalidCache = true;
+        continue;
+      }
+      selected.push(key);
       continue;
     }
     if (key === "blockImages" && choice === "on") {
@@ -94,7 +122,8 @@ export function browsingPlan(
     }
     const changed = selected.filter(
       (key) =>
-        (saved?.[key] ?? false) !== browsing[key] ||
+        (saved?.[key] ?? (key === "diskCacheMiB" ? 0 : false)) !==
+          browsing[key] ||
         (key === "blockImages" &&
           (saved?.imageLimitKiB ?? 0) !== (browsing.imageLimitKiB ?? 0)),
     );
@@ -103,8 +132,8 @@ export function browsingPlan(
   const changed = preview.filter((row) => row.changed.length).length;
   // Guard all selected revisions, including rows that are already configured.
   const payload =
-    changed && !stale && !invalidChoice && !invalidLimit
+    changed && !stale && !invalidChoice && !invalidLimit && !invalidCache
       ? { items, browsing }
       : undefined;
-  return { preview, changed, stale, invalidLimit, payload };
+  return { preview, changed, stale, invalidLimit, invalidCache, payload };
 }

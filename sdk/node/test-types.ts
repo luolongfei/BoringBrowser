@@ -24,11 +24,13 @@ async function checkTypes(env: NodeJS.ProcessEnv) {
     name: "Test",
     groupId: group.id,
     startup: { windowSize: [1280, 720] },
+    browsing: { diskCacheMiB: 64 },
     proxy: { server: "http://127.0.0.1:1", username: "test", password: "test" },
   });
-  const profiles: ProfileInfo[] = await client.environments({
-    ids: [created.id],
-  });
+  const selected = [created.id] as const;
+  const profiles: ProfileInfo[] = await client.environments({ ids: selected });
+  // @ts-expect-error A single string is not a list of environment IDs.
+  await client.environments({ ids: created.id });
   await client.updateTags(created.id, { add: [renamed.id] as const });
   await client.updateTags(created.id, { remove: [tag.id] });
   await client.deleteTag(tag.id);
@@ -50,7 +52,14 @@ async function checkTypes(env: NodeJS.ProcessEnv) {
     created.id,
     (session) => session.info.size[0],
   );
-  const session = await client.launch(created.id);
+  const session = await client.launch(created.id, {
+    browsing: { diskCacheMiB: 0 },
+  });
+  const cache: number | undefined = session.info.browsing?.diskCacheMiB;
+  // @ts-expect-error The disk cache hint is numeric.
+  await client.edit(created.id, { browsing: { diskCacheMiB: true } });
+  // @ts-expect-error Disk cache size belongs to the instance.
+  await session.newContext({ browsing: { diskCacheMiB: 8 } });
   const current: InstanceResources = await session.resources();
   const pss: number | null = sample.pssMiB;
   const cpu: number | null = current.cpuPercent;

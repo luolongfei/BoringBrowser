@@ -31,6 +31,7 @@ _PREFS = {
     "memorySaver": ("Local State", "performance_tuning.high_efficiency_mode.state", 2),
 }
 MAX_IMAGE_KIB = (2**31 - 1) // 1024
+MAX_DISK_CACHE_MIB = (2**31 - 1) // (1024 * 1024)
 _KEYS = _FLAGS.keys() | _DENY.keys() | _PREFS.keys() | {"blockMedia"}
 
 
@@ -42,9 +43,12 @@ def normalize_browsing(raw: dict | None) -> dict:
     check(isinstance(raw, dict), "invalid_browsing")
     flags = raw.copy()
     size = flags.pop("imageLimitKiB", 0)
+    cache = flags.pop("diskCacheMiB", 0)
     check(
         flags.keys() <= _KEYS
         and all(type(v) is bool for v in flags.values())
+        and type(cache) is int
+        and 0 <= cache <= MAX_DISK_CACHE_MIB
         and type(size) is int
         and 0 <= size <= MAX_IMAGE_KIB
         and (not size or flags.get("blockImages")),
@@ -53,6 +57,8 @@ def normalize_browsing(raw: dict | None) -> dict:
     enabled = {k: True for k, v in flags.items() if v}
     if size:
         enabled["imageLimitKiB"] = size
+    if cache:
+        enabled["diskCacheMiB"] = cache
     return enabled
 
 
@@ -73,6 +79,8 @@ def launch_options(options: dict) -> dict:
     if "imageLimitKiB" in enabled:
         del enabled["blockImages"]
     args = [flag for key, flag in _FLAGS.items() if key in enabled]
+    if cache := enabled.get("diskCacheMiB"):
+        args.append(f"--disk-cache-size={cache * 1024 * 1024}")
     return {"args": args} if args else {}
 
 

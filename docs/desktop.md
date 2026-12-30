@@ -8,6 +8,7 @@ Requires a graphical session and [BoringBrowser](../README.md).
 python -m playwright install --no-shell chromium
 boringbrowser open
 boringbrowser open --profile work https://example.org
+boringbrowser open --profile work --disk-cache-mib 64
 boringbrowser open --temporary
 boringbrowser open --extension /absolute/path/to/extension
 ```
@@ -17,6 +18,7 @@ boringbrowser open --extension /absolute/path/to/extension
 | `--profile NAME` | Reuse a profile. Default is `default`. | 同名复用，默认 `default` |
 | `--temporary` | Discard on exit. Excludes `--profile`. | 退出清理，和 `--profile` 互斥 |
 | `--data DIR` | Private directory (0700). Ignores `BB_DATA`. | 独立数据目录（0700），忽略 `BB_DATA` |
+| `--disk-cache-mib N` | Suggest 1–2047 MiB to Chromium for this launch only. Actual disk use may exceed it. | 仅本次启动向 Chromium 建议 1–2047 MiB 的磁盘缓存大小。实际占用可能更高 |
 | `--extension DIR` | Trusted, unpacked MV3 only. Repeat per extension. | 仅限可信的本地 MV3 扩展，多个目录分别指定 |
 
 Default storage · 默认目录 `~/.local/share/boringbrowser/desktop`

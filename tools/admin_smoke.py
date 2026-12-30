@@ -328,6 +328,12 @@ def exercise_organization(page, api, group_id, group_name, tag):
         classes.click()
         expect(modal).to_have_accessible_name("批量整理")
         select_field(page, "organize-group", group_name)
+        select_field(page, "organize-remark", "替换备注")
+        note = modal.locator("#organize-remark-text")
+        note.fill("  ")
+        expect(modal.get_by_role("button", name="保存", exact=True)).to_be_disabled()
+        note.fill("Batch QA\n合成测试")
+        expect(modal.locator(".remark-change.replace")).to_have_count(2)
         modal.locator(".ant-select:has(#organize-add) .ant-select-selector").click()
         page.locator(".ant-select-dropdown:visible").get_by_text(
             "QA-" + group_name, exact=True
@@ -340,6 +346,7 @@ def exercise_organization(page, api, group_id, group_name, tag):
         fit(modal)
         with page.expect_response(ADMIN + "/api/v1/console/organize") as result:
             modal.get_by_role("button", name="保存", exact=True).click()
+        require(result.value.request.post_data_json["remark"] == "Batch QA\n合成测试")
         require(result.value.json()["data"] == {"updated": 2})
         modal.wait_for(state="hidden")
         expect(classes).to_have_count(0)
@@ -362,6 +369,14 @@ def exercise_organization(page, api, group_id, group_name, tag):
             limit.fill("2097152")
             expect(save).to_be_disabled()
             limit.fill("64")
+            cache_rule = modal.locator(".rule").filter(
+                has=page.locator("#rule-diskCacheMiB")
+            )
+            cache_rule.locator("label").filter(has_text="自定义").click()
+            cache = modal.locator("#batch-disk-cache")
+            cache.fill("2048")
+            expect(save).to_be_disabled()
+            cache.fill("１２８")
             preview = modal.locator(".review li")
             expect(preview).to_have_count(2)
             expect(preview.filter(has_text=prefix)).to_have_count(2)
@@ -369,7 +384,12 @@ def exercise_organization(page, api, group_id, group_name, tag):
                 save.click()
             body = result.value.request.post_data_json
             require(sorted(item["id"] for item in body["items"]) == sorted(created))
-            patch = {"blockImages": True, "imageLimitKiB": 64, "disableGpu": True}
+            patch = {
+                "blockImages": True,
+                "imageLimitKiB": 64,
+                "disableGpu": True,
+                "diskCacheMiB": 128,
+            }
             require(body["browsing"] == patch)
             require(result.value.json()["data"] == {"updated": 2})
             modal.wait_for(state="hidden")
@@ -380,6 +400,7 @@ def exercise_organization(page, api, group_id, group_name, tag):
             and all(
                 p["groupId"] == group_id
                 and p["tags"] == [tag]
+                and p["remark"] == "Batch QA\n合成测试"
                 and p["browsing"] == patch
                 for p in changed
             )
@@ -419,6 +440,7 @@ def exercise(page, api, password):
     browsing = {
         "blockImages": True,
         "imageLimitKiB": 32,
+        "diskCacheMiB": 64,
         "blockCamera": True,
         "blockClipboardRead": True,
         "limitAutoplay": True,
@@ -704,6 +726,15 @@ def exercise(page, api, password):
         expect(outer_width).to_have_attribute("aria-invalid", "true")
         outer_width.fill("１０１０")
         outer_height.fill("640")
+        disk_cache = dialog.locator("#disk-cache-mib")
+        performance = dialog.locator("details.settings-card").filter(
+            has=page.locator("#disk-cache-mib")
+        )
+        performance.locator("summary").click()
+        disk_cache.fill("1.5")
+        expect(disk_cache).to_have_attribute("aria-invalid", "true")
+        disk_cache.fill("６４")
+        expect(disk_cache).to_have_attribute("aria-invalid", "false")
         expect(dialog.locator("#width")).to_have_value("1280")
         dialog.get_by_role("button", name="指纹设置").click()
         dialog.locator(".permission-list label").filter(
@@ -720,6 +751,7 @@ def exercise(page, api, password):
         require(profile["browsing"] == browsing)
         row.get_by_title("编辑环境").click()
         expect(limit).to_have_value("32")
+        expect(disk_cache).to_have_value("64")
         expect(dialog).to_contain_text("已加密保存平台账号")
         expect(dialog).to_contain_text("待导入 1 条 Cookie")
         dialog.get_by_role("button", name="替换账号").click()

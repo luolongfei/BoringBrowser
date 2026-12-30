@@ -63,7 +63,7 @@ Send JSON POST requests with `Content-Type: application/json` and `X-Api-Key`. S
 | Path | Request or result |
 | --- | --- |
 | `/v1/health`, `/v1/groups` | Check service health or list authorized groups |
-| `/v1/environments` | Filter by `groupId`, `name` or `ids` |
+| `/v1/environments` | Combine `groupId`, `name` and `ids` filters. Omit `ids` for no ID filter. Pass `[]` for no results. Supply valid ID strings in an array. Each authorized match appears once in storage order. |
 | `/v1/environments/create` | Save settings and return a profile `id` |
 | `/v1/environments/detail`, `/v1/environments/edit` | Pass `id` and any changes. Stop before editing. |
 | `/v1/environments/delete` | Permanently delete a stopped profile and its files |
@@ -100,13 +100,15 @@ With SDK and driver 0.3.6 or later, automatic cleanup sends the launch response�
 - `startup` accepts `waitMs`, `showHome`, `requireNetwork`, `restoreTabs`, `clearCookies`, `clearHistory`, and `cache` (`keep`, `resources`, `all`). Tab restoration and history clearing are mutually exclusive.
 - `requireNetwork` checks [BB_PROXY_CHECK_URL](deployment.en.md) over the launch route. An invalid endpoint returns `proxy_check_unavailable`. A failed probe returns `network_check_failed` and keeps staged cookies. A 407 on a start URL returns `proxy_check_failed` and retains pending cookies.
 - Set `startupCookies` to a cookie array consumed on successful launch. Reads return only `pendingCookieCount`.
-- `browsing` holds boolean settings and an integer image threshold. Profile edits replace the object. Launch options override individual keys. See the [editor](editor.en.md).
+- `browsing` holds booleans, an integer image threshold and an integer disk cache target. Profile edits replace the object. Launch options override individual keys. See the [editor](editor.en.md).
 
 | Scope | Keys |
 | --- | --- |
 | Loading and audio | `blockImages`, `imageLimitKiB`, `blockMedia`, `limitAutoplay`, `muteAudio` |
 | Permissions and privacy | `blockNotifications`, `blockClipboard`, `blockClipboardRead`, `blockCamera`, `blockLocation`, `blockMicrophone`, `doNotTrack` |
-| Browser | `disableGpu`, `memorySaver`, `blockTranslation`, `blockPasswordPrompt` |
+| Browser | `disableGpu`, `memorySaver`, `diskCacheMiB`, `blockTranslation`, `blockPasswordPrompt` |
+
+`browsing.diskCacheMiB` requests a [disk cache target](https://raw.githubusercontent.com/chromium/chromium/320e043c27115e490236803d38a3bac84239eff5/components/policy/resources/templates/policy_definitions/Miscellaneous/DiskCacheSize.yaml) of 1–2047 MiB in full Chromium. Pass `0` at launch to use the default for that run. The response echoes the request. Actual usage can exceed it. Headless Shell may ignore it.
 
 `startup.windowSize` requests an initial desktop window size, e.g. `[1280, 720]`. Width 500–8192, height 200–8192. Omit to let the OS decide. Headless instances use `size`.
 
@@ -131,4 +133,4 @@ Program launches and instances that have accepted CDP or a `checkpoint()` call r
 
 Call `checkpoint()` before each operation that can safely pause. After control returns, read the page again. A confirmed handoff expires after `BB_RECONNECT_SECONDS` (default 300 seconds) without a heartbeat. Expiry stops the task. Resident pages remain available through `connect`.
 
-During handoff, the operator can scroll with the mouse, trackpad, Page Up/Down, arrow keys or a vertical one-finger swipe.
+During handoff, scroll with a mouse, trackpad or one-finger swipe. Focus the preview to use Page Up, Page Down or the arrow keys.

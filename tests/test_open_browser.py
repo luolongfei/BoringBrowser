@@ -55,6 +55,44 @@ async def test_named_profile_reuse_and_isolation(windows, tmp_path):
     assert all(item.closed.is_set() for item, *_ in windows)
 
 
+async def test_cache_hint_overrides_only_one_desktop_launch(windows):
+    args = ["--profile", "work"]
+    await desktop._show(arguments(*args))
+    first = windows[0][0]
+    store = Store(first.driver.store.root)
+    profile = store.data["profiles"][first.env]
+    assert "browsing" not in profile
+    saved = {"diskCacheMiB": 128, "muteAudio": True}
+    store.put({"browsing": saved}, profile)
+    before = store.file.read_bytes()
+    await desktop._show(arguments(*args, "--disk-cache-mib", "64"))
+    await desktop._show(arguments(*args))
+    assert [item.env for item, *_ in windows] == [first.env] * 3
+    assert windows[1][0].browsing == {**saved, "diskCacheMiB": 64}
+    assert windows[2][0].browsing == saved
+    assert store.file.read_bytes() == before
+
+
+async def test_temporary_cache_hint_keeps_extensions_and_cleanup(windows, tmp_path):
+    args = arguments(
+        "--temporary", "--disk-cache-mib", "2047", "--extension", str(tmp_path)
+    )
+    await desktop._show(args)
+    session, path, dirs = windows[0]
+    assert session.browsing == {"diskCacheMiB": 2047}
+    assert dirs == (str(tmp_path),) and not path.exists()
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "2048", "1.5", "64MiB"])
+def test_cache_hint_rejected_before_open(value, tmp_path, monkeypatch):
+    args = ["--data", str(tmp_path / "desktop"), "--disk-cache-mib", value]
+    monkeypatch.setattr(sys, "argv", ["boringbrowser", "open", *args])
+    monkeypatch.setattr(cli, "run_open", Mock(side_effect=AssertionError))
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 2 and not list(tmp_path.iterdir())
+
+
 async def test_distinct_profiles_run_while_same_profile_is_busy(
     windows, tmp_path, monkeypatch
 ):

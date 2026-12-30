@@ -29,7 +29,7 @@ from aiohttp import (
 from ._cdp import CDPConnection
 from ._lifecycle import acquire_context, exit_scope, protected, rollback
 from .preferences import context_options
-from .settings import Error, check, proxy_config
+from .settings import Error, check, key_id, proxy_config
 
 _MAX_WAIT_MS = 3_600_000
 _WAITS = {
@@ -267,7 +267,16 @@ class Client:
         )
 
     async def environments(self, **filters):
-        return await self.call("/v1/environments", **filters)
+        """Omit ids for all matches. An empty list or tuple selects none."""
+        empty = False
+        if "ids" in filters:
+            ids = filters["ids"]
+            check(isinstance(ids, (list, tuple)))
+            filters["ids"] = [key_id(value) for value in ids]
+            empty = not filters["ids"]
+        rows = await self.call("/v1/environments", **filters)
+        # Older drivers treated an empty selection as an unrestricted query.
+        return [] if empty else rows
 
     async def create(self, **settings):
         """Save a profile with optional platform, tags, browsing and startup settings."""

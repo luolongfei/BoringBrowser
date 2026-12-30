@@ -3,6 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { computed, reactive } from "vue";
 import { browsingPlan, flags } from "./src/batchBrowsing.ts";
+import { parseDiskCacheMiB } from "./src/editorNumbers.ts";
 
 const items = [
   { id: "a", revision: "one" },
@@ -73,6 +74,113 @@ test("each flag uses the same on and off polarity, including disableGpu", () => 
     assert.equal(browsingPlan(items, off).payload, undefined);
     assert.equal(browsingPlan(enabled, on).payload, undefined);
   }
+});
+
+const cached = [
+  { ...rows[0], browsing: { ...rows[0].browsing, diskCacheMiB: 64 } },
+  rows[1],
+];
+
+test("a cache target alone previews differences and keeps unrelated settings private", () => {
+  const before = structuredClone(cached);
+  for (const raw of ["1", " ６４ ", "2047"]) {
+    const value = parseDiskCacheMiB(raw);
+    const plan = browsingPlan(cached, {
+      diskCacheMiB: "on",
+      diskCacheValue: value,
+    });
+    assert.equal(plan.invalidCache, false);
+    assert.deepEqual(plan.payload, {
+      items,
+      browsing: { diskCacheMiB: value },
+    });
+    assert.deepEqual(plan.preview, [
+      { changed: value === 64 ? [] : ["diskCacheMiB"] },
+      { changed: ["diskCacheMiB"] },
+    ]);
+    assert.equal(plan.changed, value === 64 ? 1 : 2);
+  }
+  assert.deepEqual(cached, before);
+});
+
+test("reset sends zero only for an explicit choice and ignores the custom draft", () => {
+  const draft = reactive({ diskCacheValue: 64 });
+  const plan = computed(() => browsingPlan(cached, draft));
+  assert.equal(plan.value.payload, undefined);
+  draft.diskCacheMiB = "off";
+  assert.deepEqual(plan.value.payload, {
+    items,
+    browsing: { diskCacheMiB: 0 },
+  });
+  assert.deepEqual(plan.value.preview, [
+    { changed: ["diskCacheMiB"] },
+    { changed: [] },
+  ]);
+  assert.equal(browsingPlan(items, draft).payload, undefined);
+  draft.diskCacheMiB = "keep";
+  draft.muteAudio = "on";
+  assert.deepEqual(plan.value.payload, {
+    items,
+    browsing: { muteAudio: true },
+  });
+  draft.diskCacheMiB = "on";
+  assert.deepEqual(plan.value.preview[1].changed, [
+    "muteAudio",
+    "diskCacheMiB",
+  ]);
+  assert.equal(plan.value.changed, 1);
+  assert.deepEqual(plan.value.payload.browsing, {
+    muteAudio: true,
+    diskCacheMiB: 64,
+  });
+});
+
+test("invalid cache input cannot reset a target or apply just the other choices", () => {
+  for (const diskCacheValue of [
+    undefined,
+    null,
+    0,
+    -1,
+    1.5,
+    2048,
+    NaN,
+    Infinity,
+    true,
+    "64",
+  ]) {
+    const plan = browsingPlan(cached, {
+      diskCacheMiB: "on",
+      diskCacheValue,
+      blockImages: "off",
+    });
+    assert.equal(plan.invalidCache, true);
+    assert.equal(plan.payload, undefined);
+  }
+  const inherited = Object.assign(Object.create({ diskCacheValue: 64 }), {
+    diskCacheMiB: "on",
+  });
+  assert.equal(browsingPlan(cached, inherited).invalidCache, true);
+  assert.equal(
+    browsingPlan(cached, { diskCacheMiB: 0, muteAudio: "on" }).payload,
+    undefined,
+  );
+});
+
+test("a malformed saved target blocks the batch, including unrelated flags", () => {
+  for (const diskCacheMiB of [null, -1, 1.5, 2048, true, "64"]) {
+    const plan = browsingPlan(
+      [cached[0], { ...items[1], browsing: { diskCacheMiB } }],
+      { blockImages: "off" },
+    );
+    assert.equal(plan.stale, true);
+    assert.equal(plan.payload, undefined);
+  }
+  assert.equal(
+    browsingPlan([{ ...items[0], browsing: { diskCacheMiB: 0 } }], {
+      diskCacheMiB: "off",
+    }).payload,
+    undefined,
+  );
 });
 
 test("threshold changes count once and zero explicitly clears a previous limit", () => {

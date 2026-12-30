@@ -110,6 +110,6 @@ BB_KEYS_FILE="$PWD/.env.keys" .venv/bin/boringbrowser driver
 | 空闲 | 按需启动 Playwright，最后一个实例退出 `BB_IDLE_SECONDS` 秒后回收，默认 60 秒 |
 | 重启 API | `docker compose restart api` 保留浏览器、已建立的 CDP 连接和后台。等待启动或暂停的 HTTP 请求可能中断。恢复后按 `id` 和 `instanceId` 核对实例，避免重复执行 |
 | 代理检测 | 默认关闭。驱动的 `BB_PROXY_CHECK_URL` 填自有 HTTP(S) 域名地址，无凭据、查询或片段。手动检测使用临时实例。启动检测在同一浏览器内用隔离上下文，先清缓存和历史，再检测，最后处理 Cookie 和导航。仅接受 12 秒内的 2xx HEAD 响应，不跟随重定向。限制代理出口。 |
-| 人工接管 | 脚本在 `checkpoint()` 暂停。断线后 `BB_RECONNECT_SECONDS` 秒内重连，默认 300 秒。超时结束已暂停任务，释放该任务的远程上下文代理，仅常驻实例保留页面 |
+| 人工接管 | 断线后 `BB_RECONNECT_SECONDS` 秒内可重连，默认 300 秒。超时后，后台独立启动的窗口保留并恢复只读。脚本在 `checkpoint()` 确认暂停后超时，任务结束并释放远程上下文代理，仅常驻实例保留页面。见[接管规则](api.md#人工接管) |
 | 更新密钥 | 结束任务后重建对应服务。重启驱动会关闭所有浏览器 |
 | 恢复 | 停止写入，加密备份 `state` 或 `BB_DATA`（默认 `var/`）中的 `vault.key`、`settings.bin`、`profiles/`。一并还原到属主独占的空目录，启动单个驱动并验证测试环境 |
