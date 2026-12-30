@@ -111,7 +111,14 @@ def choose_size():
 
 
 def validate_profile(raw):
+    from .browsing import normalize_browsing
+    from .startup import PRIVATE, account_fields, normalize_startup, pending_cookies
+
     keys = {
+        *PRIVATE,
+        "browsing",
+        "startup",
+        "platform",
         "id",
         "name",
         "seq",
@@ -159,17 +166,38 @@ def validate_profile(raw):
         and len(p["tags"]) <= 50
         and all(isinstance(t, str) and 0 < len(t) < 80 for t in p["tags"])
     )
+    check(
+        isinstance(p.get("platform", ""), str)
+        and len(p.get("platform", "")) <= 128
+        and all(c.isprintable() for c in p.get("platform", "")),
+        "invalid_platform",
+    )
+    if "browsing" in p:
+        p["browsing"] = normalize_browsing(p["browsing"])
+    if "startup" in p:
+        p["startup"] = normalize_startup(p["startup"])
+    if "account" in p:
+        p["account"] = account_fields(p["account"])
+    if "startupCookies" in p:
+        p["startupCookies"] = pending_cookies(p["startupCookies"])
+    if not p.get("startup", {}).get("restoreTabs") or p.get("startup", {}).get(
+        "clearHistory"
+    ):
+        p.pop("lastTabs", None)
     check(isinstance(p["urls"], list) and len(p["urls"]) <= 12)
-    for url in p["urls"]:
+    check(isinstance(p.get("lastTabs", []), list) and len(p.get("lastTabs", [])) <= 12)
+    for url in p["urls"] + p.get("lastTabs", []):
         check(
             isinstance(url, str)
             and len(url) <= 4096
-            and url.startswith(("http://", "https://")),
+            and url.startswith(("http://", "https://"))
+            and "\\" not in url
+            and all(c.isprintable() and not c.isspace() for c in url),
             "invalid_url",
         )
         try:
             u = urlsplit(url)
-            check(u.hostname and u.username is None, "invalid_url")
+            check(u.hostname and u.username is None and u.port != 0, "invalid_url")
         except ValueError:
             raise Error("invalid_url") from None
     p["proxy"] = proxy_config(p["proxy"])
@@ -185,8 +213,11 @@ def policy(mode, setting):
 
 
 def public(p):
+    from .startup import PRIVATE
+
     return {
-        **p,
+        **{k: v for k, v in p.items() if k not in PRIVATE},
+        "pendingCookieCount": len(p.get("startupCookies", [])),
         "effectivePolicy": policy(p["mode"], p["policy"]),
         "proxy": (
             {
@@ -292,7 +323,7 @@ class Store:
         return self.cipher.encrypt(json.dumps(self.data, ensure_ascii=False).encode())
 
     def put(self, params, existing=None):
-        check(not {"id", "seq"} & params.keys(), "immutable_id")
+        check(not {"id", "seq", "lastTabs"} & params.keys(), "immutable_id")
         if existing is None:
             p = {"id": new_id(), "seq": self.data["seq"] + 1}
         else:

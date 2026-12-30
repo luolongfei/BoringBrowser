@@ -7,6 +7,67 @@ from urllib.parse import urlsplit
 
 from .settings import Error, check, key_id, validate_profile
 
+_BROWSING_FIELDS = {
+    "abortImage": "blockImages",
+    "muteAudio": "muteAudio",
+    "credentialsEnableService": "blockPasswordPrompt",
+    "disableGpu": "disableGpu",
+    "disableTranslatePopup": "blockTranslation",
+    "disableNotifications": "blockNotifications",
+    "memorySaver": "memorySaver",
+}
+_STARTUP_FIELDS = {
+    "clearCookiesBeforeLaunch": "clearCookies",
+    "clearHistoriesBeforeLaunch": "clearHistory",
+}
+_CACHE_FIELDS = {
+    "all": "clearCacheFilesBeforeLaunch",
+    "resources": "clearCacheWithoutExtensions",
+}
+_CREDENTIAL_FIELDS = {"userName", "password", "faSecretKey", "cookie", "otherCookie"}
+_PROXY_FIELDS = {
+    "host",
+    "port",
+    "proxyUserName",
+    "proxyPassword",
+    "ipCheckService",
+    "isIpv6",
+}
+_WINDOW_FIELDS = {
+    "id",
+    "ids",
+    "browserIds",
+    "name",
+    "remark",
+    "groupId",
+    "platform",
+    "url",
+    "workbench",
+    "abortImageMaxSize",
+    "randomFingerprint",
+    "browserFingerPrint",
+    "proxyMethod",
+    "proxyType",
+    *_PROXY_FIELDS,
+    *_CREDENTIAL_FIELDS,
+    *_BROWSING_FIELDS,
+    *_STARTUP_FIELDS,
+    *_CACHE_FIELDS.values(),
+}
+
+
+def merge_window_fields(profile, params, data):
+    """Apply a BitBrowser patch to one profile, preserving unspecified settings."""
+    result = {**profile, **params}
+    for section in ("browsing", "startup"):
+        if section in params:
+            result[section] = {**profile.get(section, {}), **params[section]}
+    if params.get("startup", {}).get("cache") == "keep":
+        old = profile.get("startup", {}).get("cache")
+        if old in _CACHE_FIELDS and _CACHE_FIELDS[old] not in data:
+            result["startup"]["cache"] = old
+    return result
+
 
 def paginate(rows, data, *, all_groups=False):
     page = data.get("page", 0)
@@ -81,8 +142,17 @@ def window_fields(item):
     """Only consume the redacted profile representation, never raw credentials."""
     proxy = item["proxy"]
     address = urlsplit(proxy["server"]) if proxy else None
+    browsing = item.get("browsing", {})
+    startup = item.get("startup", {})
+    platform = item.get("platform", "")
     return {
+        "platform": platform if _public_platform(platform) else "",
         "url": ",".join(item["urls"]),
+        "workbench": "localserver" if startup.get("showHome") else "disable",
+        "abortImageMaxSize": 0,
+        **{key: browsing.get(name, False) for key, name in _BROWSING_FIELDS.items()},
+        **{key: startup.get(name, False) for key, name in _STARTUP_FIELDS.items()},
+        **{key: startup.get("cache") == mode for mode, key in _CACHE_FIELDS.items()},
         "opened": bool(
             item["instance"]
             and item["instance"]["state"] not in ("starting", "stopping")
@@ -95,9 +165,31 @@ def window_fields(item):
     }
 
 
+def _public_platform(value):
+    # A platform is a public label or site address, never login information.
+    return isinstance(value, str) and not any(c in value for c in "@?#\\")
+
+
 def bit_proxy(data):
     t = data.get("proxyType", "noproxy")
+    check(isinstance(data.get("ipCheckService", ""), str), "invalid_proxy")
+    if "isIpv6" in data:
+        flag = data["isIpv6"]
+        check(type(flag) is bool or flag in ("true", "false"), "invalid_proxy")
+        host = data.get("host", "")
+        check(
+            isinstance(host, str) and (flag in (True, "true")) == (":" in host),
+            "invalid_proxy",
+        )
     if t in ("noproxy", "direct"):
+        check(
+            data.get("port", 0) in (0, "0", "")
+            and all(
+                data.get(key, "") == ""
+                for key in ("host", "proxyUserName", "proxyPassword")
+            ),
+            "invalid_proxy",
+        )
         return None
     host = data.get("host")
     port = data.get("port")
@@ -120,24 +212,57 @@ def bit_proxy(data):
     }
 
 
+def _switches(data, fields):
+    result = {}
+    for key, name in fields.items():
+        if key in data:
+            check(type(data[key]) is bool)
+            result[name] = data[key]
+    return result
+
+
 def bit_options(data):
-    p = {k: data[k] for k in ("name", "remark", "groupId") if k in data}
+    check(data.get("proxyMethod", 2) in (2, "2"), "unsupported_proxy_method", 422)
+    check(data.keys() <= _WINDOW_FIELDS, "unsupported_field", 422)
+    p = {k: data[k] for k in ("name", "remark", "groupId", "platform") if k in data}
+    if "platform" in p:
+        check(_public_platform(p["platform"]), "invalid_platform")
     if "url" in data:
         check(isinstance(data["url"], str))
         # The wire format separates URLs with commas. Preserve commas in paths.
         p["urls"] = [u for u in re.split(r",(?=\s*https?://)|\s+", data["url"]) if u]
-    check(data.get("proxyMethod", 2) in (2, "2"), "unsupported_proxy_method", 422)
     if "proxyType" in data:
         p["proxy"] = bit_proxy(data)
+    else:
+        check(not _PROXY_FIELDS & data.keys(), "invalid_proxy")
+
+    browsing = _switches(data, _BROWSING_FIELDS)
+    if "abortImageMaxSize" in data:
+        size = data["abortImageMaxSize"]
+        check(type(size) in (int, float) and size >= 0)
+        check(size == 0, "unsupported_field", 422)
+    if browsing:
+        p["browsing"] = browsing
+
+    startup = _switches(data, _STARTUP_FIELDS)
+    if "workbench" in data:
+        check(data["workbench"] in ("localserver", "disable"), "invalid_startup")
+        startup["showHome"] = data["workbench"] == "localserver"
+    cache = _switches(data, {key: mode for mode, key in _CACHE_FIELDS.items()})
+    if cache:
+        check(sum(cache.values()) <= 1, "invalid_startup")
+        startup["cache"] = next((mode for mode, on in cache.items() if on), "keep")
+    if startup:
+        p["startup"] = startup
+
     if "randomFingerprint" in data:
         check(type(data["randomFingerprint"]) is bool)
         p["policy"] = "random" if data["randomFingerprint"] else "fixed"
-    check(not data.get("browserFingerPrint"), "unsupported_fingerprint_options", 422)
     check(
-        not any(
-            data.get(k)
-            for k in ("userName", "password", "faSecretKey", "cookie", "otherCookie")
-        ),
+        data.get("browserFingerPrint", {}) == {}, "unsupported_fingerprint_options", 422
+    )
+    check(
+        all(data.get(key, "") == "" for key in _CREDENTIAL_FIELDS),
         "unsupported_credential_fields",
         422,
     )
@@ -145,6 +270,11 @@ def bit_options(data):
 
 
 def open_options(profile, data):
+    check(
+        data.keys() <= {"id", "args", "queue", "ignoreDefaultUrls", "newPageUrl"},
+        "unsupported_field",
+        422,
+    )
     args = data.get("args", [])
     check(isinstance(args, list))
     check(

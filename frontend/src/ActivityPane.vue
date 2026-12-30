@@ -6,6 +6,7 @@ import { registerOverlayBack } from "./overlayHistory";
 import { PhX, PhTrash, PhTerminalWindow } from "@phosphor-icons/vue";
 import { activity } from "./activity";
 import { locale, t } from "./i18n";
+const props = defineProps<{ covered: boolean }>();
 const emit = defineEmits<{ close: [] }>();
 const widthKey = "boringbrowser.logsWidth";
 function savedWidth() {
@@ -56,6 +57,8 @@ function display() {
   stopBack?.();
   panel.value.close();
   if (compact.matches) {
+    // A narrow viewport cannot promote the background log over an active form.
+    if (props.covered) return emit("close");
     panel.value.showModal();
     stopBack = registerOverlayBack(() => emit("close"));
     stopSwipe = attachDrawerSwipe({

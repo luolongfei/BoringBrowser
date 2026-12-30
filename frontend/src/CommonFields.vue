@@ -1,0 +1,368 @@
+<!-- SPDX-License-Identifier: GPL-3.0-only -->
+<script setup lang="ts">
+import { computed } from "vue";
+import { Switch as ASwitch, Select as ASelect } from "ant-design-vue";
+import { PhCaretDown } from "@phosphor-icons/vue";
+import { policies } from "./api";
+import { t } from "./i18n";
+
+type Startup = {
+  cache?: "keep" | "resources" | "all";
+  clearHistory?: boolean;
+  clearCookies?: boolean;
+  showHome?: boolean;
+  restoreTabs?: boolean;
+};
+const props = defineProps<{
+  draft: {
+    browsing: Record<string, boolean>;
+    startup: Startup;
+    mode: string;
+    policy: string;
+  };
+  disabled: boolean;
+}>();
+const emit = defineEmits<{ clearError: [] }>();
+const temporary = computed(() => props.draft.mode === "temporary");
+const cache = computed({
+  get: () => (temporary.value ? "keep" : (props.draft.startup.cache ?? "keep")),
+  set(value: NonNullable<Startup["cache"]>) {
+    if (props.disabled || temporary.value) return;
+    if (value === "keep") delete props.draft.startup.cache;
+    else props.draft.startup.cache = value;
+    emit("clearError");
+  },
+});
+const deletesData = computed(
+  () =>
+    props.draft.startup.clearCookies ||
+    cache.value !== "keep" ||
+    (!temporary.value && props.draft.startup.clearHistory),
+);
+const more = computed(() => [
+  {
+    key: "blockMedia",
+    label: t("禁止音视频请求"),
+    hint: t("同时停用 HTTP 缓存。"),
+  },
+  { key: "muteAudio", label: t("静音") },
+  { key: "blockTranslation", label: t("禁止翻译提示"), full: true },
+  { key: "blockPasswordPrompt", label: t("禁止保存密码弹窗"), full: true },
+  { key: "blockNotifications", label: t("禁止消息通知") },
+  { key: "blockClipboard", label: t("禁止读写剪贴板") },
+]);
+
+function browsing(key: string, on: boolean) {
+  if (props.disabled) return;
+  if (on) props.draft.browsing[key] = true;
+  else delete props.draft.browsing[key];
+  emit("clearError");
+}
+
+function startup(key: Exclude<keyof Startup, "cache">, on: boolean) {
+  if (
+    props.disabled ||
+    (temporary.value && (key === "restoreTabs" || key === "clearHistory"))
+  )
+    return;
+  const settings = props.draft.startup;
+  if (on) {
+    if (key === "restoreTabs") delete settings.clearHistory;
+    if (key === "clearHistory") delete settings.restoreTabs;
+    settings[key] = true;
+  } else delete settings[key];
+  emit("clearError");
+}
+</script>
+
+<template>
+  <div class="common-fields">
+    <section class="settings-card">
+      <h4>{{ t("浏览与加载") }}</h4>
+      <label class="setting">
+        <span
+          >{{ t("显示本地工作台")
+          }}<small>{{ t("无启动网址和可恢复标签页时显示。") }}</small></span
+        >
+        <ASwitch
+          :checked="!!draft.startup.showHome"
+          :disabled="disabled"
+          @change="startup('showHome', $event === true)"
+        />
+      </label>
+      <label class="setting">
+        <span>{{ t("禁止加载图片") }}</span>
+        <ASwitch
+          :checked="!!draft.browsing.blockImages"
+          :disabled="disabled"
+          @change="browsing('blockImages', $event === true)"
+        />
+      </label>
+      <details class="more">
+        <summary>
+          <span class="expand">{{ t("更多设置") }}</span>
+          <span class="collapse">{{ t("收起") }}</span>
+          <PhCaretDown aria-hidden="true" :size="14" />
+        </summary>
+        <label v-for="item in more" :key="item.key" class="setting">
+          <span>
+            {{ item.label }}
+            <small v-if="item.full" class="scope">{{
+              t("完整 Chromium")
+            }}</small>
+            <small v-else-if="item.hint">{{ item.hint }}</small>
+          </span>
+          <ASwitch
+            :checked="!!draft.browsing[item.key]"
+            :disabled="disabled"
+            @change="browsing(item.key, $event === true)"
+          />
+        </label>
+      </details>
+    </section>
+
+    <section class="settings-card">
+      <h4>{{ t("本地数据") }}</h4>
+      <p>{{ t("各环境独立存储，不进行云同步。") }}</p>
+      <label class="setting">
+        <span>
+          {{ t("恢复上次标签页") }}
+          <small v-if="temporary">{{ t("临时环境不恢复标签页。") }}</small>
+          <small v-else>{{
+            t(
+              "本机仅保存 HTTP(S) 来源和路径，去掉查询参数和片段。启动网址优先，共限 12 页。",
+            )
+          }}</small>
+        </span>
+        <ASwitch
+          :checked="!temporary && !!draft.startup.restoreTabs"
+          :disabled="disabled || temporary"
+          @change="startup('restoreTabs', $event === true)"
+        />
+      </label>
+      <p v-if="draft.startup.clearHistory && !temporary">
+        {{ t("恢复标签页会关闭历史清理。") }}
+      </p>
+    </section>
+
+    <details class="settings-card">
+      <summary>
+        <span>{{ t("启动与清理") }}</span>
+        <small v-if="deletesData" class="warning">{{ t("将删除数据") }}</small>
+        <PhCaretDown aria-hidden="true" :size="15" />
+      </summary>
+      <p v-if="temporary">
+        {{ t("临时环境使用全新目录，无需清理缓存或历史。") }}
+      </p>
+      <label class="setting choice">
+        <span>{{ t("启动时清理缓存") }}</span>
+        <ASelect
+          v-model:value="cache"
+          :aria-label="t('启动时清理缓存')"
+          :disabled="disabled || temporary"
+          :options="[
+            { value: 'keep', label: t('保留缓存') },
+            { value: 'resources', label: t('仅资源缓存') },
+            { value: 'all', label: t('资源及扩展包缓存') },
+          ]"
+        />
+      </label>
+      <label class="setting">
+        <span
+          >{{ t("清除 Cookie")
+          }}<small>{{
+            t("启动时删除已有 Cookie，可能需要重新登录。")
+          }}</small></span
+        >
+        <ASwitch
+          :checked="!!draft.startup.clearCookies"
+          :disabled="disabled"
+          @change="startup('clearCookies', $event === true)"
+        />
+      </label>
+      <label class="setting">
+        <span>
+          {{ t("清除浏览历史") }}
+          <small>{{
+            t("关闭标签恢复，保存时移除已存标签地址，启动时删除浏览历史。")
+          }}</small>
+        </span>
+        <ASwitch
+          :checked="!temporary && !!draft.startup.clearHistory"
+          :disabled="disabled || temporary"
+          @change="startup('clearHistory', $event === true)"
+        />
+      </label>
+      <label class="setting choice">
+        <span>
+          {{ t("测试视口") }}
+          <small v-if="draft.policy === 'auto'">{{
+            t("仅临时环境在每次启动时随机选择尺寸。")
+          }}</small>
+        </span>
+        <ASelect
+          v-model:value="draft.policy"
+          :disabled="disabled"
+          :aria-label="t('测试视口')"
+          :options="
+            Object.entries(policies).map(([value, key]) => ({
+              value,
+              label: t(key),
+            }))
+          "
+          @change="emit('clearError')"
+        />
+      </label>
+    </details>
+
+    <details class="settings-card">
+      <summary>
+        <span>{{ t("性能与兼容") }}</span>
+        <PhCaretDown aria-hidden="true" :size="15" />
+      </summary>
+      <label class="setting">
+        <span
+          >{{ t("使用硬件加速")
+          }}<small>{{ t("允许浏览器使用可用的 GPU。") }}</small></span
+        >
+        <ASwitch
+          :checked="!draft.browsing.disableGpu"
+          :disabled="disabled"
+          @change="browsing('disableGpu', $event !== true)"
+        />
+      </label>
+      <label class="setting">
+        <span>
+          {{ t("省内存模式") }}
+          <small class="scope">{{ t("完整 Chromium") }}</small>
+          <small>{{ t("释放闲置标签页占用的内存。") }}</small>
+        </span>
+        <ASwitch
+          :checked="!!draft.browsing.memorySaver"
+          :disabled="disabled"
+          @change="browsing('memorySaver', $event === true)"
+        />
+      </label>
+    </details>
+  </div>
+</template>
+
+<style scoped>
+.common-fields {
+  display: grid;
+  grid-template-columns: repeat(
+    auto-fit,
+    minmax(min(100%, max(292px, 48%)), 1fr)
+  );
+  align-items: start;
+  gap: 12px;
+}
+.settings-card {
+  container-type: inline-size;
+  padding: 0 14px 4px;
+  border: 1px solid var(--co-border);
+  border-radius: var(--co-radius-md);
+  background: var(--co-surface);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.settings-card > h4,
+.settings-card > summary {
+  margin: 0;
+  padding: 12px 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--co-text);
+}
+summary,
+.setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+summary {
+  cursor: pointer;
+  list-style: none;
+  min-height: 36px;
+}
+summary::-webkit-details-marker {
+  display: none;
+}
+summary:focus-visible,
+.setting :deep(.ant-switch:focus-visible) {
+  outline: 2px solid var(--co-focus);
+  outline-offset: 2px;
+}
+summary svg {
+  color: var(--co-muted);
+  transition: transform 0.16s;
+}
+details[open] > summary svg {
+  transform: rotate(180deg);
+}
+.more > summary {
+  justify-content: center;
+  color: var(--co-accent-strong);
+  font-size: 13px;
+  border-top: 1px solid var(--co-border-secondary);
+}
+.more:not([open]) .collapse,
+.more[open] .expand {
+  display: none;
+}
+.setting {
+  min-height: 44px;
+  padding-block: 9px;
+  color: var(--co-text);
+  line-height: 1.45;
+  font-size: 13px;
+}
+.setting + .setting {
+  border-top: 1px solid var(--co-border-secondary);
+}
+.setting :deep(.ant-switch) {
+  flex: none;
+}
+.setting small,
+.settings-card p,
+.warning {
+  display: block;
+  margin: 3px 0 0;
+  color: var(--co-muted);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.5;
+}
+.settings-card p {
+  margin-block: 0 7px;
+}
+.setting .scope {
+  color: var(--co-accent-strong);
+}
+.warning {
+  margin: 0 0 0 auto;
+  color: var(--co-warning-text);
+}
+.choice .ant-select {
+  flex: 0 0 54%;
+  width: 54%;
+  font-size: 13px;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.setting:has(:disabled) {
+  color: var(--co-muted);
+}
+@container (max-width: 360px) {
+  .choice {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .choice .ant-select {
+    width: 100%;
+    flex: none;
+  }
+}
+</style>

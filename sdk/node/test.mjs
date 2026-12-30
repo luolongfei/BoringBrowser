@@ -48,6 +48,41 @@ async function checkContextProxies(session, expected) {
   }
 }
 
+async function checkBrowsing(session) {
+  const received = [];
+  const site = createServer((req, res) => {
+    received.push([req.url, req.headers.dnt]);
+    if (req.url === "/")
+      res
+        .writeHead(200, { "Content-Type": "text/html" })
+        .end(
+          '<link rel="icon" href="data:,"><audio src="/media" preload="auto"></audio>',
+        );
+    else res.writeHead(404).end();
+  });
+  await new Promise((resolve) => site.listen(0, "127.0.0.1", resolve));
+  try {
+    const ctx = await session.newContext();
+    try {
+      assert.equal(ctx.pages().length, 0);
+      const page = await ctx.newPage();
+      await page.goto("http://127.0.0.1:" + site.address().port + "/");
+      await page.waitForFunction(() => !!document.querySelector("audio").error);
+      assert.deepEqual(received, [["/", "1"]]);
+      const permission = await page.evaluate(
+        async () =>
+          (await navigator.permissions.query({ name: "geolocation" })).state,
+      );
+      assert.equal(permission, "denied");
+    } finally {
+      await ctx.close();
+    }
+  } finally {
+    site.close();
+    site.closeAllConnections();
+  }
+}
+
 const data = await mkdtemp(join(tmpdir(), "bb-ts-"));
 assert.throws(() => Client.local({ maxInstances: 0 }), /invalid_max_instances/);
 const client = Client.local({
@@ -56,9 +91,15 @@ const client = Client.local({
   maxInstances: 1,
 });
 try {
+  const browsing = { blockLocation: true, blockMedia: true, doNotTrack: true };
+  const startup = { waitMs: 35, showHome: true };
   const { id } = await client.create({
     name: "Local test",
     mode: "resident",
+    platform: "Testing",
+    tags: ["local"],
+    startup,
+    browsing: { ...browsing, muteAudio: true },
     locale: "de-DE",
     timezoneId: "Asia/Tokyo",
     colorScheme: "dark",
@@ -69,18 +110,43 @@ try {
     directories: 0,
   });
   const saved = await client.detail(id);
+  assert.equal(saved.platform, "Testing");
+  assert.deepEqual(saved.tags, ["local"]);
+  assert.deepEqual(saved.startup, startup);
+  assert.deepEqual(saved.browsing, { ...browsing, muteAudio: true });
+  await assert.rejects(client.edit(id, { account: {} }), /forbidden/);
+  await assert.rejects(
+    client.call("/v1/environments/account", { id }),
+    /forbidden/,
+  );
+  await assert.rejects(client.launch(id, { waitMs: null }), /invalid_wait/);
+  await assert.rejects(
+    client.launch(id, { browsing: { muteAudio: 1 } }),
+    /invalid_browsing/,
+  );
   await assert.rejects(
     client.launch(id, { preferences: { args: ["--invalid"] } }),
     /invalid_preferences/,
   );
   const s = await client.launch(id, {
     preferences: { locale: "en-gb", timezoneId: "UTC" },
+    browsing: { muteAudio: false },
   });
+  assert.equal(await s.page.title(), "BoringBrowser");
+  assert.deepEqual(s.info.browsing, browsing);
+  await checkBrowsing(s);
+  await assert.rejects(client.launch(id), /wait_timeout/);
+  await assert.rejects(client.launch(id, { waitMs: 0 }), /environment_busy/);
   await assert.rejects(client.clearCache([id]), /environment_busy/);
   const alternative = await client.create({
     name: "Queued",
     mode: "temporary",
+    startupCookies: [{ cookie: "lang=demo", hostname: "example.test" }],
   });
+  assert.equal(alternative.pendingCookieCount, 1);
+  assert(!("startupCookies" in alternative));
+  const cleared = await client.edit(alternative.id, { startupCookies: [] });
+  assert.equal(cleared.pendingCookieCount, 0);
   await assert.rejects(client.launch(alternative.id), /instance_limit/);
   const expected = ["en-GB", "UTC", true, true];
   assert.deepEqual(s.info.preferences, {
@@ -127,12 +193,15 @@ try {
   const again = await client.connect(id);
   assert.equal(again.info.instanceId, s.info.instanceId);
   assert.deepEqual(again.info.preferences, s.info.preferences);
+  assert.deepEqual(again.info.browsing, browsing);
   assert.deepEqual(await readPreferences(again.page), expected);
   assert.equal(await again.page.inputValue("input"), "original");
   await again.stop();
   await again.stop();
-  const temp = await client.launch(id, { mode: "temporary" });
+  const temp = await client.launch(id, { mode: "temporary", ignoreUrls: true });
   assert.equal(temp.info.policy, "random");
+  assert.notEqual(await temp.page.title(), "BoringBrowser");
+  assert.deepEqual(temp.info.browsing, saved.browsing);
   assert.deepEqual(await readPreferences(temp.page), [
     "de-DE",
     "Asia/Tokyo",

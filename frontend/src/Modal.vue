@@ -1,11 +1,18 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { onBeforeUnmount, onMounted, ref, useId } from "vue";
 import { t } from "./i18n";
+import { registerOverlayBack } from "./overlayHistory";
 import { PhX } from "@phosphor-icons/vue";
-const props = defineProps<{
-  title?: string;
-  busy?: boolean;
-}>();
+const titleId = useId();
+let stopBack: (() => void) | undefined;
+const props = withDefaults(
+  defineProps<{
+    title?: string;
+    busy?: boolean;
+    dismissOnBackdrop?: boolean;
+  }>(),
+  { dismissOnBackdrop: true },
+);
 const emit = defineEmits<{ dismiss: [] }>();
 const panel = ref<HTMLDialogElement>();
 const outside = ref(false);
@@ -22,21 +29,35 @@ function backdrop(event: MouseEvent) {
       event.clientY >= box.bottom)
   );
 }
-onMounted(() => panel.value!.showModal());
-onBeforeUnmount(() => panel.value?.close());
+function press(event: PointerEvent) {
+  outside.value = backdrop(event);
+  if (outside.value) event.preventDefault();
+}
+onMounted(() => {
+  panel.value!.showModal();
+  stopBack = registerOverlayBack(() => {
+    if (props.busy) return false;
+    dismiss();
+    return true;
+  });
+});
+onBeforeUnmount(() => {
+  stopBack?.();
+  panel.value?.close();
+});
 </script>
 <template>
   <dialog
     ref="panel"
     class="dialog"
-    aria-labelledby="dialog-title"
+    :aria-labelledby="titleId"
     :aria-busy="busy"
     @cancel.prevent="dismiss"
-    @pointerdown="outside = backdrop($event)"
-    @click="outside && backdrop($event) && dismiss()"
+    @pointerdown="press"
+    @click="dismissOnBackdrop && outside && backdrop($event) && dismiss()"
   >
     <div class="bar dialog-heading">
-      <h2 id="dialog-title">{{ title }}</h2>
+      <h2 :id="titleId">{{ title }}</h2>
       <button
         class="icon-button"
         type="button"

@@ -32,6 +32,50 @@ function preferences(config: Partial<WebPreferences>) {
     ),
   ];
 }
+function browsing(options: Env["browsing"]) {
+  const labels: Record<string, string> = {
+    blockImages: t("禁止加载图片"),
+    blockMedia: t("禁止音视频请求"),
+    muteAudio: t("静音"),
+    blockTranslation: t("禁止翻译提示"),
+    blockPasswordPrompt: t("禁止保存密码弹窗"),
+    blockNotifications: t("禁止消息通知"),
+    blockClipboard: t("禁止读写剪贴板"),
+    blockLocation: t("禁止获取位置"),
+    blockCamera: t("禁止使用摄像头"),
+    blockMicrophone: t("禁止使用麦克风"),
+    doNotTrack: t("发送 Do Not Track 请求"),
+    disableGpu: t("禁用硬件加速"),
+    memorySaver: t("省内存模式"),
+  };
+  return (
+    Object.keys(labels)
+      .filter((key) => options?.[key])
+      .map((key) => labels[key])
+      .join(" · ") || t("默认设置")
+  );
+}
+const startup = computed(() => {
+  const settings = props.env.startup;
+  const temporary = props.env.mode === "temporary";
+  return [
+    settings?.showHome && t("显示本地工作台"),
+    !temporary && settings?.restoreTabs && t("恢复上次标签页"),
+    !temporary && settings?.clearHistory && t("清除浏览历史"),
+    settings?.clearCookies && t("清除 Cookie"),
+    !temporary &&
+      settings?.cache &&
+      settings.cache !== "keep" &&
+      t("启动时清理缓存") +
+        " · " +
+        (settings.cache === "all" ? t("资源及扩展包缓存") : t("仅资源缓存")),
+    settings?.waitMs && t("占用时等待（秒）") + " · " + settings.waitMs / 1000,
+    props.env.pendingCookieCount &&
+      t("待导入 {n} 条 Cookie，内容已隐藏。", {
+        n: props.env.pendingCookieCount,
+      }),
+  ].filter(Boolean);
+});
 const fields = computed(() => {
   const e = props.env;
   const active = e.instance;
@@ -44,6 +88,7 @@ const fields = computed(() => {
     t("时区（IANA）"),
     t("网页配色"),
     t("动态效果"),
+    t("常用设置"),
   ];
   const stored = [
     t(modes[e.mode]),
@@ -51,6 +96,7 @@ const fields = computed(() => {
     e.size.join(" × "),
     e.proxy?.server || t("直连"),
     ...preferences(e),
+    browsing(e.browsing),
   ];
   const current = active
     ? [
@@ -59,6 +105,7 @@ const fields = computed(() => {
         active.size.join(" × "),
         proxyServer(e) || t("直连"),
         ...preferences(active.preferences),
+        browsing(active.browsing),
       ]
     : [];
   return titles.map((label, i) => ({
@@ -84,6 +131,14 @@ const fields = computed(() => {
         <code>{{ env.id }}</code>
       </dd>
     </dl>
+    <dl v-if="env.platform">
+      <dt>{{ t("平台") }}</dt>
+      <dd>{{ env.platform }}</dd>
+    </dl>
+    <dl v-if="env.tagNames?.length">
+      <dt>{{ t("标签") }}</dt>
+      <dd>{{ env.tagNames.join(" · ") }}</dd>
+    </dl>
     <div class="settings">
       <table>
         <thead>
@@ -107,6 +162,10 @@ const fields = computed(() => {
         </tbody>
       </table>
     </div>
+    <dl v-if="startup.length">
+      <dt>{{ t("启动与清理") }}</dt>
+      <dd v-for="(action, index) in startup" :key="index">{{ action }}</dd>
+    </dl>
     <dl v-if="env.urls.length">
       <dt>{{ t("启动网址") }}</dt>
       <dd v-for="(url, i) in env.urls" :key="i">

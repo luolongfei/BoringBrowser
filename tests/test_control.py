@@ -33,6 +33,7 @@ async def pause(s, seconds=30):
 async def test_handoff_requires_ack_and_heartbeat_never_resumes():
     s = session("resident")
     ticket = await control(s, "request", {}, 30)
+    assert ticket["reconnectSeconds"] == 30
     for op in ("click", "key", "text"):
         with pytest.raises(Error, match="pause_not_confirmed"):
             await control(s, op, ticket, 30)
@@ -44,13 +45,29 @@ async def test_handoff_requires_ack_and_heartbeat_never_resumes():
     await asyncio.sleep(0)
     deadline = s.paused_until
     timer = s.timeout_task
-    assert (await control(s, "heartbeat", ticket, 60))["state"] == "paused"
+    renewed = await control(s, "heartbeat", ticket, 60)
+    assert renewed == {"state": "paused", "reconnectSeconds": 60}
     assert s.paused_until > deadline and timer is s.timeout_task and not job.done()
     await control(s, "release", ticket, 30)
     await asyncio.wait_for(job, 1)
     assert s.phase == "running" and s.paused_until is None
     with pytest.raises(Error, match="control_expired"):
         await control(s, "release", ticket, 30)
+
+
+@pytest.mark.parametrize("invalid", [0, -1, True, float("inf"), float("nan")])
+async def test_invalid_reconnect_window_never_creates_or_shortens_a_lease(invalid):
+    s = session("temporary")
+    with pytest.raises(Error, match="invalid_request"):
+        await control(s, "request", {}, invalid)
+    assert s.phase == "running" and s.timeout_task is None
+    ticket = await control(s, "request", {}, 2)
+    assert ticket["reconnectSeconds"] == 2
+    deadline = s.paused_until
+    with pytest.raises(Error, match="invalid_request"):
+        await control(s, "heartbeat", ticket, invalid)
+    assert s.paused_until == deadline
+    await control(s, "release", ticket, 2)
 
 
 async def test_unconfirmed_request_expires_without_killing_task():

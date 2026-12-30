@@ -123,6 +123,8 @@ async def test_profile_wire_fields_and_dedicated_batch_updates(api):
             "url": ", ".join(urls),
             "proxyType": "socks5",
             "host": "::1",
+            "isIpv6": "true",
+            "ipCheckService": "ip123in",
             "port": 1024,
             "proxyUserName": "fixture-user",
             "proxyPassword": "fixture-pass",
@@ -154,6 +156,148 @@ async def test_profile_wire_fields_and_dedicated_batch_updates(api):
     assert (await api.dispatch("/browser/detail", {"id": env}, SCOPE))[
         "name"
     ] == "Sample"
+
+
+async def test_window_settings_round_trip_and_explicit_reset(api):
+    fields = {
+        "abortImage": True,
+        "muteAudio": True,
+        "credentialsEnableService": True,
+        "disableGpu": True,
+        "disableTranslatePopup": True,
+        "disableNotifications": True,
+        "memorySaver": True,
+        "clearCacheWithoutExtensions": True,
+        "clearCookiesBeforeLaunch": True,
+        "clearHistoriesBeforeLaunch": True,
+    }
+    options = {
+        **fields,
+        "platform": "https://shop.test",
+        "workbench": "localserver",
+        "abortImageMaxSize": 0,
+    }
+    added = await api.dispatch(
+        "/browser/add", {**options, "browserFingerPrint": {}}, SCOPE
+    )
+    ref = {"id": added["id"]}
+    detail = await api.dispatch("/browser/detail", ref, SCOPE)
+    listed = (await api.dispatch("/browser/list", {}, SCOPE))["list"][0]
+    for item in (added, detail, listed):
+        assert {k: item[k] for k in options} == options
+        assert item["clearCacheFilesBeforeLaunch"] is False
+        assert "browserFingerPrint" not in item
+    native = await api.dispatch("/v1/environments/detail", ref, SCOPE)
+    assert native["browsing"] == {
+        "blockImages": True,
+        "muteAudio": True,
+        "blockPasswordPrompt": True,
+        "disableGpu": True,
+        "blockTranslation": True,
+        "blockNotifications": True,
+        "memorySaver": True,
+    }
+    assert native["startup"] == {
+        "clearCookies": True,
+        "clearHistory": True,
+        "cache": "resources",
+        "showHome": True,
+    }
+    updated = await api.dispatch(
+        "/browser/modify",
+        {**ref, **dict.fromkeys(fields, False), "workbench": "disable", "platform": ""},
+        SCOPE,
+    )
+    assert updated["platform"] == "" and updated["workbench"] == "disable"
+    assert all(updated[k] is False for k in fields)
+    assert updated["startup"] == updated["browsing"] == {}
+
+
+async def test_sparse_batch_preserves_each_profiles_unrelated_settings(api):
+    a = api.driver.configure(
+        startup={"cache": "all", "restoreTabs": True, "waitMs": 250},
+        browsing={"blockCamera": True, "muteAudio": True},
+    )
+    b = api.driver.configure(
+        startup={"cache": "resources", "clearCookies": True},
+        browsing={"blockMicrophone": True, "disableGpu": True},
+    )
+    await api.dispatch(
+        "/browser/update/partial",
+        {"ids": [a, b], "muteAudio": False, "clearCacheFilesBeforeLaunch": False},
+        SCOPE,
+    )
+    rows = Store(api.driver.store.root).data["profiles"]
+    assert rows[a]["startup"] == {"restoreTabs": True, "waitMs": 250}
+    assert rows[b]["startup"] == {"cache": "resources", "clearCookies": True}
+    assert rows[a]["browsing"] == {"blockCamera": True}
+    assert rows[b]["browsing"] == {"blockMicrophone": True, "disableGpu": True}
+    with pytest.raises(Error, match="invalid_startup"):
+        await api.dispatch(
+            "/browser/update/partial",
+            {"ids": [b, a], "clearHistoriesBeforeLaunch": True, "abortImage": True},
+            SCOPE,
+        )
+    assert api.driver.store.data["profiles"] == rows
+    assert Store(api.driver.store.root).data["profiles"] == rows
+    item = await api.dispatch(
+        "/browser/update", {"id": b, "clearCacheFilesBeforeLaunch": True}, SCOPE
+    )
+    assert item["startup"] == {"cache": "all", "clearCookies": True}
+    assert item["clearCacheWithoutExtensions"] is False
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"abortImage": 1},
+        {"abortImage": True, "abortImageMaxSize": 10},
+        {"abortImageMaxSize": False},
+        {"muteAudio": "false"},
+        {"clearCookiesBeforeLaunch": None},
+        {"clearCacheFilesBeforeLaunch": True, "clearCacheWithoutExtensions": True},
+        {"workbench": "https://unexpected.test"},
+        {"platform": "https://private:private@shop.test"},
+        {"platform": "https://shop.test/?token=private"},
+        {"proxyType": "noproxy", "proxyPassword": "private"},
+        {"proxyType": "http", "host": "proxy.test", "port": 8888, "isIpv6": True},
+        {"proxyUserName": "private"},
+        {"disableClipboard": True},
+        {"abortMedia": True},
+        {"syncTabs": True},
+        {"browserFingerPrint": {"custom": True}},
+        {"browserFingerPrint": []},
+        {"password": "private"},
+        {"cookie": "private"},
+        {"account": {"username": "private"}},
+        {"unsupported": False},
+    ],
+)
+async def test_rejected_settings_never_partially_update_or_echo(api, bad):
+    key = api.driver.configure(name="Original")
+    body = {"id": key, "name": "Changed", **bad}
+    result, status = await handle(api, "/browser/modify", body, SCOPE, False)
+    assert status == 200 and not result["success"]
+    assert "private" not in json.dumps(result)
+    assert api.driver.store.data["profiles"][key]["name"] == "Original"
+
+
+async def test_window_settings_never_disclose_admin_data(api):
+    key = api.driver.configure(
+        platform="https://private:private@shop.test",
+        account={"username": "private", "password": "private", "totpSecret": "private"},
+        startupCookies=[
+            {"name": "private", "value": "private", "domain": "shop.test", "path": "/"}
+        ],
+    )
+    result = await api.dispatch(
+        "/browser/modify", {"id": key, "muteAudio": True}, SCOPE
+    )
+    assert result["platform"] == ""
+    assert "private" not in json.dumps(result)
+    profile = api.driver.store.data["profiles"][key]
+    assert profile["account"]["username"] == "private"
+    assert profile["startupCookies"][0]["name"] == "private"
 
 
 async def test_queue_reauthorizes_when_group_changes(api, monkeypatch):
@@ -198,6 +342,7 @@ async def test_open_rejects_invalid_arguments_and_credential_urls(api, monkeypat
     monkeypatch.setattr(api.driver, "launch", launch)
     for params in (
         {"ignoreDefaultUrls": "false"},
+        {"muteAudio": True},
         {"queue": 1},
         {"newPageUrl": "https://probe.test/"},
         {"ignoreDefaultUrls": True, "newPageUrl": "file:///data"},

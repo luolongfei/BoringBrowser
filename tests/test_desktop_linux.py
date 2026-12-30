@@ -20,8 +20,31 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def sample_pdf():
+    """A single blank page with a title distinct from its file name."""
+    data = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for body in (
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources <<>> >>",
+        b"<< /Title (Desktop document) >>",
+    ):
+        offsets.append(len(data))
+        data.extend(f"{len(offsets)} 0 obj\n".encode() + body + b"\nendobj\n")
+    xref = len(data)
+    data.extend(b"xref\n0 5\n0000000000 65535 f \n")
+    for offset in offsets:
+        data.extend(f"{offset:010d} 00000 n \n".encode())
+    data.extend(b"trailer\n<< /Size 5 /Root 1 0 R /Info 4 0 R >>\n")
+    data.extend(f"startxref\n{xref}\n%%EOF\n".encode())
+    return bytes(data)
+
+
 def pages(visited):
     async def serve(request):
+        if request.path == "/sample.pdf":
+            return web.Response(body=sample_pdf(), content_type="application/pdf")
         if request.path == "/download":
             return web.Response(
                 body=b"test payload",
@@ -30,7 +53,8 @@ def pages(visited):
         if request.path == "/ready":
             visited.set()
         return web.Response(
-            text='<h1>Local test</h1><a href="/download">Download</a>',
+            text='<h1>Local test</h1><a href="/download">Download</a>'
+            '<a href="/sample.pdf" download>PDF</a>',
             content_type="text/html",
         )
 
@@ -75,6 +99,61 @@ async def test_actual_window_and_extension(tmp_path):
             downloaded = await result.value
             assert downloaded.suggested_filename == "sample.txt"
             assert (await downloaded.path()).read_bytes() == b"test payload"
+
+
+async def test_bookmark_persists_only_in_its_profile(tmp_path):
+    bookmark = {"title": "Local bookmark", "url": "https://bookmark.test/example"}
+    async with Driver(tmp_path / "user") as driver:
+        profile = driver.configure(name="work")
+        other = driver.configure(name="other")
+        async with await driver.launch(profile, headed=True) as task:
+            await task.page.goto("chrome://bookmarks/")
+            saved = await task.page.evaluate(
+                "b => chrome.bookmarks.create(b)", bookmark
+            )
+        for env in (other, profile):
+            async with await driver.launch(env, headed=True) as task:
+                await task.page.goto("chrome://bookmarks/")
+                found = await task.page.evaluate(
+                    "url => chrome.bookmarks.search({url})", bookmark["url"]
+                )
+                if env == other:
+                    assert found == []
+                else:
+                    (restored,) = found
+                    assert restored["id"] == saved["id"]
+                    assert restored["title"] == bookmark["title"]
+                    assert restored["url"] == bookmark["url"]
+
+
+async def test_pdf_preview_and_download(tmp_path):
+    async with (
+        pages(asyncio.Event()) as site,
+        Driver(tmp_path / "user") as driver,
+        await driver.launch(headed=True) as task,
+    ):
+        page = task.page
+        page.set_default_timeout(10000)
+        await page.goto(str(site.make_url("/one")))
+        async with page.expect_download() as result:
+            await page.locator("a[download]").click()
+        downloaded = await result.value
+        assert downloaded.suggested_filename == "sample.pdf"
+        assert (await downloaded.path()).read_bytes() == sample_pdf()
+
+        await page.goto(str(site.make_url("/sample.pdf")), wait_until="commit")
+        # Chromium sets the tab title from PDF metadata after parsing.
+        # The viewer's outer HTML document has no title.
+        cdp = await task.context.new_cdp_session(page)
+        try:
+            async with asyncio.timeout(10):
+                while True:
+                    target = (await cdp.send("Target.getTargetInfo"))["targetInfo"]
+                    if target["title"] == "Desktop document":
+                        break
+                    await asyncio.sleep(0.05)
+        finally:
+            await cdp.detach()
 
 
 async def test_open_command_releases_profile(tmp_path):

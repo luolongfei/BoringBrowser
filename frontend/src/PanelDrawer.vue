@@ -7,9 +7,10 @@ import {
   onMounted,
   ref,
   useId,
+  watch,
   watchEffect,
 } from "vue";
-import { Drawer as ADrawer } from "ant-design-vue";
+import { Drawer as ADrawer, Button as AButton } from "ant-design-vue";
 import {
   PhBrowsers,
   PhCookie,
@@ -18,6 +19,8 @@ import {
   PhX,
 } from "@phosphor-icons/vue";
 import { t } from "./i18n";
+import Modal from "./Modal.vue";
+import PrivacyNotice from "./PrivacyNotice.vue";
 import { attachDrawerSwipe } from "./drawerSwipe";
 import { registerOverlayBack } from "./overlayHistory";
 
@@ -31,8 +34,11 @@ const props = defineProps<{
   title: string;
   kind: keyof typeof icons;
   busy?: boolean;
+  dirty?: boolean;
 }>();
 const emit = defineEmits<{ dismiss: [] }>();
+const masked = defineModel<boolean>("masked", { required: true });
+const discard = ref(false);
 const label = useId();
 const open = ref(true);
 const titleEl = ref<HTMLElement>();
@@ -59,8 +65,20 @@ function finish() {
   done = true;
   emit("dismiss");
 }
-function dismiss() {
+function mayDismiss() {
   if (props.busy || !open.value) return false;
+  if (props.dirty) {
+    discard.value = true;
+    return false;
+  }
+  return true;
+}
+function dismiss() {
+  return mayDismiss() && closeDrawer();
+}
+function closeDrawer() {
+  if (props.busy || !open.value) return false;
+  discard.value = false;
   open.value = false;
   // Also handle a close requested before the enter transition has mounted.
   timer = window.setTimeout(finish, 450);
@@ -79,13 +97,29 @@ function focusInside() {
     panel.querySelector<HTMLElement>(".ant-drawer-close");
   target?.focus({ preventScroll: true });
 }
+watch(masked, () => {
+  discard.value = false;
+  nextTick(focusInside);
+});
 function onTransition(visible: boolean) {
   if (visible) focusInside();
   else if (!open.value) finish();
 }
 function keydown(event: KeyboardEvent) {
-  if (event.isComposing || event.defaultPrevented) return;
+  if (
+    event.isComposing ||
+    event.keyCode === 229 ||
+    event.defaultPrevented ||
+    document.querySelector("dialog:modal")
+  )
+    return;
   if (event.key === "Escape") {
+    if (
+      document.querySelector(
+        ".ant-select-open, [role='combobox'][aria-expanded='true']",
+      )
+    )
+      return;
     event.preventDefault();
     event.stopPropagation();
     dismiss();
@@ -96,7 +130,7 @@ function keydown(event: KeyboardEvent) {
   if (!panel) return;
   const choices = Array.from(
     panel.querySelectorAll<HTMLElement>(
-      "button, input, textarea, select, a[href], [tabindex]",
+      "button, input, textarea, select, summary, a[href], [tabindex]",
     ),
   ).filter(
     (el) =>
@@ -127,6 +161,7 @@ onMounted(() => {
     getMaskElement: () =>
       root()?.querySelector<HTMLElement>(".ant-drawer-mask") ?? null,
     isOpen: () => open.value && !props.busy,
+    beforeClose: mayDismiss,
     onClose: () => {
       if (!props.busy) finish();
     },
@@ -145,7 +180,11 @@ onBeforeUnmount(() => {
     :open="open"
     placement="right"
     :width="
-      kind === 'view' ? 'min(1140px, 100vw - 48px)' : 'min(720px, 100vw - 48px)'
+      kind === 'view'
+        ? 'min(1140px, 100vw - 48px)'
+        : kind === 'edit'
+          ? 'min(800px, 100vw - 48px)'
+          : 'min(720px, 100vw - 48px)'
     "
     :mask="true"
     :mask-closable="!busy"
@@ -180,14 +219,34 @@ onBeforeUnmount(() => {
           weight="duotone"
           aria-hidden="true"
         />
-        <h2 :id="label" :title="title">{{ title }}</h2>
+        <h2 :id="label" :title="masked ? undefined : title">
+          {{ masked ? t("敏感信息已隐藏") : title }}
+        </h2>
+        <slot v-if="!masked" name="titleActions" />
       </div>
     </template>
-    <slot />
-    <template v-if="$slots.footer" #footer>
+    <PrivacyNotice
+      v-if="masked"
+      :viewer="kind === 'view'"
+      @reveal="masked = false"
+    />
+    <slot v-else />
+    <template v-if="!masked && $slots.footer" #footer>
       <slot name="footer" :dismiss="dismiss" />
     </template>
   </ADrawer>
+  <Modal
+    v-if="discard"
+    :title="t('放弃未保存的更改？')"
+    @dismiss="discard = false"
+  >
+    <div class="actions">
+      <AButton autofocus @click="discard = false">{{ t("继续编辑") }}</AButton>
+      <AButton type="primary" danger @click="closeDrawer">{{
+        t("放弃更改")
+      }}</AButton>
+    </div>
+  </Modal>
 </template>
 
 <style>
@@ -265,6 +324,17 @@ onBeforeUnmount(() => {
 }
 .bb-drawer .alert {
   margin-bottom: 14px;
+}
+.bb-drawer-edit .ant-drawer-body {
+  padding: 16px 9px 0 21px;
+  overflow: hidden;
+}
+@media (max-width: 768px) {
+  .bb-drawer-edit.bb-drawer
+    .ant-drawer-wrapper-body:has(.ant-drawer-footer)
+    .ant-drawer-body {
+    padding: 8px 8px 0;
+  }
 }
 @media (max-width: 768px) {
   .bb-drawer .ant-drawer-header {

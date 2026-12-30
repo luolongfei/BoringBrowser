@@ -10,6 +10,7 @@ import {
 } from "vue";
 import {
   ConfigProvider as AConfigProvider,
+  Select as ASelect,
   Button as AButton,
   Input as AInput,
   InputPassword as AInputPassword,
@@ -37,6 +38,7 @@ import { record, activity } from "./activity";
 import markUrl from "./mark.svg?no-inline";
 
 import Modal from "./Modal.vue";
+import PrivacyNotice from "./PrivacyNotice.vue";
 import { clearControlTickets } from "./controlTickets";
 import PanelDrawer from "./PanelDrawer.vue";
 import ToastHost from "./ToastHost.vue";
@@ -105,6 +107,7 @@ const modal = ref<Action | "group" | "deleteGroup" | "">(""),
 const cookies = ref(""),
   context = ref("default"),
   confirmClear = ref(false),
+  nextContext = ref(""),
   cleared = ref<number>();
 
 const displayGroups = computed(() =>
@@ -152,7 +155,8 @@ watch(
   { flush: "post" },
 );
 function toggleMask() {
-  query.value = "";
+  confirmClear.value = false;
+  nextContext.value = query.value = "";
   masked.value = !masked.value;
 }
 function present(e: Env): Env {
@@ -164,6 +168,8 @@ function present(e: Env): Env {
     groupName,
     name: t("环境 #{n}", { n: e.seq }),
     remark: "",
+    platform: "",
+    tagNames: [],
     urls: [],
     proxy: e.proxy ? { ...e.proxy, server: hidden } : null,
     instance: e.instance
@@ -184,6 +190,8 @@ const rows = computed(() => {
             e.name,
             e.groupName,
             e.remark,
+            e.platform || "",
+            ...(e.tagNames || []),
             e.id,
             String(e.seq),
             "#" + e.seq,
@@ -245,7 +253,7 @@ function close() {
   modal.value = "";
   error.value = "";
   selected.value = undefined;
-  groupName.value = groupEdit.value = cookies.value = "";
+  groupName.value = groupEdit.value = cookies.value = nextContext.value = "";
   confirmClear.value = false;
   cleared.value = undefined;
 }
@@ -451,6 +459,22 @@ async function clearCache() {
   }
 }
 
+function changeContext(id: string) {
+  context.value = id;
+  nextContext.value = cookies.value = error.value = "";
+  confirmClear.value = false;
+}
+function selectContext(value: unknown) {
+  const id = String(value);
+  if (id === context.value) return;
+  if (!cookies.value.trim()) return changeContext(id);
+  nextContext.value = id;
+}
+function confirmCookieChange() {
+  if (nextContext.value) return changeContext(nextContext.value);
+  confirmClear.value = false;
+  void run(() => cookieOp("clear"), false, "已清理 Cookie");
+}
 async function cookieOp(action: string) {
   const payload = {
     id: selected.value!.id,
@@ -480,7 +504,7 @@ async function cookieOp(action: string) {
       ...payload,
       cookies: values,
     });
-    close();
+    if (action !== "clear" || !cookies.value.trim()) close();
   }
 }
 
@@ -703,6 +727,8 @@ const blankTitle = computed(() =>
       <ToastHost />
       <EnvironmentEditor
         v-if="modal === 'edit'"
+        v-model:masked="masked"
+        :profiles="envs"
         :selected="selected"
         :groups="groups"
         :group="group"
@@ -715,6 +741,8 @@ const blankTitle = computed(() =>
           (modal === 'cookies' || modal === 'view' || modal === 'details')
         "
         :key="modal"
+        v-model:masked="masked"
+        :dirty="modal === 'cookies' && !!cookies.trim()"
         :kind="modal"
         :title="heading"
         :busy="loading"
@@ -727,22 +755,22 @@ const blankTitle = computed(() =>
         <Viewer v-else-if="modal === 'view'" :env="selected" />
         <div v-else class="cookie-panel">
           <label for="cookie-context">{{ t("目标上下文") }}</label>
-          <select
-            v-model="context"
+          <ASelect
+            :value="context"
             id="cookie-context"
-            @change="
-              cookies = '';
-              confirmClear = false;
-              error = '';
+            :disabled="loading"
+            @change="selectContext"
+            :options="
+              selected.instance?.contexts.map((value) => ({
+                value,
+                label: value,
+              }))
             "
-          >
-            <option v-for="id in selected?.instance?.contexts" :key="id">
-              {{ id }}
-            </option>
-          </select>
+          />
           <label for="cookie-import">{{ t("导入 JSON 数组") }}</label>
           <ATextarea
             id="cookie-import"
+            :disabled="loading"
             data-initial-focus
             v-model:value="cookies"
             :rows="12"
@@ -771,14 +799,8 @@ const blankTitle = computed(() =>
               <AButton
                 danger
                 :disabled="loading"
-                @click="
-                  confirmClear
-                    ? run(() => cookieOp('clear'), false, '已清理 Cookie')
-                    : (confirmClear = true)
-                "
-                >{{
-                  confirmClear ? t("确认清理所选上下文") : t("清理")
-                }}</AButton
+                @click="confirmClear = true"
+                >{{ t("清理") }}</AButton
               >
               <AButton
                 :disabled="loading"
@@ -797,108 +819,77 @@ const blankTitle = computed(() =>
       </PanelDrawer>
       <Modal
         v-else-if="modal"
-        :title="heading"
+        :title="masked ? t('敏感信息已隐藏') : heading"
         :busy="loading"
         @dismiss="close"
       >
-        <p v-if="error" role="alert" class="alert">
-          <PhWarningCircle />{{ error }}
-        </p>
-        <form
-          v-if="modal === 'group'"
-          @submit.prevent="
-            run(saveGroup, true, groupEdit ? '已保存分组' : '已创建分组')
-          "
-        >
-          <label for="group-name">{{ t("分组名称") }}</label>
-          <AInput
-            id="group-name"
-            required
-            autofocus
-            v-model:value="groupName"
-            :maxlength="100"
-            @input="error = ''"
-          />
-          <div class="actions">
-            <AButton html-type="button" :disabled="loading" @click="close">{{
-              t("取消")
-            }}</AButton>
-            <AButton
-              type="primary"
-              html-type="submit"
-              :disabled="!groupName.trim()"
-              :loading="loading"
-              >{{ t("保存") }}</AButton
-            >
-          </div>
-        </form>
-        <div v-else-if="modal === 'id'">
-          <label for="copy-id">{{ t("环境 ID") }}</label>
-          <AInput
-            readonly
-            id="copy-id"
-            :value="selected?.id"
-            @focus="($event.target as HTMLInputElement).select()"
-          />
-          <div class="actions">
-            <AButton type="primary" @click="close">{{ t("完成") }}</AButton>
-          </div>
-        </div>
-        <div
-          v-else-if="
-            modal === 'delete' || modal === 'stop' || modal === 'deleteGroup'
-          "
-        >
-          <p v-if="modal === 'delete'">
-            {{
-              t("删除「{name}」及其本地浏览数据？此操作无法撤销。", {
-                name: selected!.name,
-              })
-            }}
+        <PrivacyNotice v-if="masked" @reveal="toggleMask" />
+        <template v-else>
+          <p v-if="error" role="alert" class="alert">
+            <PhWarningCircle />{{ error }}
           </p>
-          <p v-else-if="modal === 'stop'">
-            {{
-              t("停止「{name}」？正在执行的任务将中断。", {
-                name: selected!.name,
-              })
-            }}
-          </p>
-          <p v-else>
-            {{
-              t("删除空分组「{name}」？此操作无法撤销。", { name: groupName })
-            }}
-          </p>
-          <div class="actions">
-            <AButton autofocus :disabled="loading" @click="close">{{
-              t("取消")
-            }}</AButton>
-            <AButton
-              type="primary"
-              danger
-              :loading="loading"
-              @click="
-                run(
-                  confirmAction,
-                  true,
-                  modal === 'stop'
-                    ? '已停止实例'
-                    : modal === 'deleteGroup'
-                      ? '已删除分组'
-                      : '已删除环境',
-                )
-              "
-              >{{ modal === "stop" ? t("确认停止") : t("确认删除") }}</AButton
-            >
+          <form
+            v-if="modal === 'group'"
+            @submit.prevent="
+              run(saveGroup, true, groupEdit ? '已保存分组' : '已创建分组')
+            "
+          >
+            <label for="group-name">{{ t("分组名称") }}</label>
+            <AInput
+              id="group-name"
+              required
+              autofocus
+              v-model:value="groupName"
+              :maxlength="100"
+              @input="error = ''"
+            />
+            <div class="actions">
+              <AButton html-type="button" :disabled="loading" @click="close">{{
+                t("取消")
+              }}</AButton>
+              <AButton
+                type="primary"
+                html-type="submit"
+                :disabled="!groupName.trim()"
+                :loading="loading"
+                >{{ t("保存") }}</AButton
+              >
+            </div>
+          </form>
+          <div v-else-if="modal === 'id'">
+            <label for="copy-id">{{ t("环境 ID") }}</label>
+            <AInput
+              readonly
+              id="copy-id"
+              :value="selected?.id"
+              @focus="($event.target as HTMLInputElement).select()"
+            />
+            <div class="actions">
+              <AButton type="primary" @click="close">{{ t("完成") }}</AButton>
+            </div>
           </div>
-        </div>
-        <div v-else-if="modal === 'cache'">
-          <template v-if="cleared === undefined">
-            <p>
+          <div
+            v-else-if="
+              modal === 'delete' || modal === 'stop' || modal === 'deleteGroup'
+            "
+          >
+            <p v-if="modal === 'delete'">
               {{
-                t(
-                  "清理「{name}」的网页和图形缓存？Cookie、站点数据和扩展设置会保留。",
-                  { name: selected!.name },
-                )
+                t("删除「{name}」及其本地浏览数据？此操作无法撤销。", {
+                  name: selected!.name,
+                })
+              }}
+            </p>
+            <p v-else-if="modal === 'stop'">
+              {{
+                t("停止「{name}」？正在执行的任务将中断。", {
+                  name: selected!.name,
+                })
+              }}
+            </p>
+            <p v-else>
+              {{
+                t("删除空分组「{name}」？此操作无法撤销。", { name: groupName })
               }}
             </p>
             <div class="actions">
@@ -907,26 +898,87 @@ const blankTitle = computed(() =>
               }}</AButton>
               <AButton
                 type="primary"
+                danger
                 :loading="loading"
-                @click="run(clearCache, false)"
-                >{{ t("确认清理缓存") }}</AButton
+                @click="
+                  run(
+                    confirmAction,
+                    true,
+                    modal === 'stop'
+                      ? '已停止实例'
+                      : modal === 'deleteGroup'
+                        ? '已删除分组'
+                        : '已删除环境',
+                  )
+                "
+                >{{ modal === "stop" ? t("确认停止") : t("确认删除") }}</AButton
               >
             </div>
-          </template>
-          <template v-else>
-            <p role="status">
-              {{
-                cleared
-                  ? t("已清理 {n} 个缓存目录。", { n: cleared })
-                  : t("没有可清理的缓存。")
-              }}
-            </p>
-            <div class="actions">
-              <AButton id="cache-done" type="primary" @click="close">{{
-                t("完成")
-              }}</AButton>
-            </div>
-          </template>
+          </div>
+          <div v-else-if="modal === 'cache'">
+            <template v-if="cleared === undefined">
+              <p>
+                {{
+                  t(
+                    "清理「{name}」的网页和图形缓存？Cookie、站点数据和扩展设置会保留。",
+                    { name: selected!.name },
+                  )
+                }}
+              </p>
+              <div class="actions">
+                <AButton autofocus :disabled="loading" @click="close">{{
+                  t("取消")
+                }}</AButton>
+                <AButton
+                  type="primary"
+                  :loading="loading"
+                  @click="run(clearCache, false)"
+                  >{{ t("确认清理缓存") }}</AButton
+                >
+              </div>
+            </template>
+            <template v-else>
+              <p role="status">
+                {{
+                  cleared
+                    ? t("已清理 {n} 个缓存目录。", { n: cleared })
+                    : t("没有可清理的缓存。")
+                }}
+              </p>
+              <div class="actions">
+                <AButton id="cache-done" type="primary" @click="close">{{
+                  t("完成")
+                }}</AButton>
+              </div>
+            </template>
+          </div>
+        </template>
+      </Modal>
+      <Modal
+        v-if="!masked && modal === 'cookies' && (confirmClear || nextContext)"
+        :title="
+          nextContext
+            ? t('切换上下文将丢弃尚未导入的 Cookie。')
+            : t('清理所选上下文的全部 Cookie？')
+        "
+        :dismiss-on-backdrop="false"
+        @dismiss="
+          confirmClear = false;
+          nextContext = '';
+        "
+      >
+        <div class="actions">
+          <AButton
+            autofocus
+            @click="
+              confirmClear = false;
+              nextContext = '';
+            "
+            >{{ t("取消") }}</AButton
+          >
+          <AButton danger type="primary" @click="confirmCookieChange">{{
+            nextContext ? t("确认切换") : t("确认清理所选上下文")
+          }}</AButton>
         </div>
       </Modal>
     </template>

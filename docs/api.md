@@ -37,7 +37,7 @@ asyncio.run(main())
 | `/v1/environments/delete` | 永久删除已停止环境及其持久化目录 |
 | `/v1/environments/clear-cache` | 传 `ids`（1–100 个已停止环境）。`includeExtensionCache` 可同时清理扩展安装包缓存。保留 Cookie、站点存储和扩展设置 |
 | `/v1/instances` | 列出授权实例和 `instanceId` |
-| `/v1/start` | 必传 `id`，可选 `mode`、`policy`、`proxy`、`preferences`、`wait_ms`、`ignore_urls` |
+| `/v1/start` | 必传 `id`，可选 `mode`、`policy`、`proxy`、`preferences`、`browsing`、`wait_ms`、`ignore_urls` |
 | `/v1/connect` | 为运行中实例签发新连接票据 |
 | `/v1/checkpoint` | 在安全位置确认人工接管请求 |
 | `/v1/finish`、`/v1/stop` | 前者结束任务，常驻实例保留。后者关闭实例 |
@@ -55,7 +55,17 @@ Cookie 接口仅接受 `/v1/instances` 列出的 `context`。CDP 创建的上下
 - `policy` 取 `fixed`、`random`、`auto`。自动策略仅在临时实例启动时重新抽取测试视口。`size` 为 `[宽, 高]`，每边 320–4096 像素。
 - `proxy` 接受 `server`（带端口的 HTTP 或 SOCKS5 地址），可附 `username` 和 `password`。启动参数仅本次生效。上下文单独使用 `task.new_context(proxy=...)`。
 - 新建或编辑时直接传 `locale`、`timezoneId`、`colorScheme`、`reducedMotion`。启动和新上下文用 `preferences` 覆盖选定字段。
-- `wait_ms` 默认 0，环境占用时可等待最多 3600000 毫秒。超时先查实例状态再重试。
+- `wait_ms` 默认继承 `startup.waitMs`，未设置时为 0。取值 0 至 3600000 毫秒。显式 0 立即返回占用状态。
+- `platform` 为平台名称，`tags` 为标签 ID 数组。平台账号仅管理员可用。
+- `startup` 支持 `waitMs`、`showHome`、`restoreTabs`、`clearCookies`、`clearHistory`、`cache`（`keep`、`resources`、`all`）。恢复标签与清除历史互斥。
+- `startupCookies` 接受 Cookie 对象数组，成功启动后清空。详情仅返回 `pendingCookieCount`。
+- `browsing` 为布尔开关。保存时整组替换，启动时逐项覆盖。详见[编辑器](editor.md)。
+
+| 浏览设置 | 键 |
+| --- | --- |
+| 加载与声音 | `blockImages`、`blockMedia`、`muteAudio` |
+| 权限与隐私 | `blockNotifications`、`blockClipboard`、`blockCamera`、`blockLocation`、`blockMicrophone`、`doNotTrack` |
+| 浏览器 | `disableGpu`、`memorySaver`、`blockTranslation`、`blockPasswordPrompt` |
 
 ```python
 prefs = {"locale": "zh-CN", "timezoneId": "Asia/Shanghai", "colorScheme": "dark"}
@@ -66,6 +76,6 @@ async with api.task(env_id, preferences=prefs) as task:
 
 ## 人工接管
 
-在可暂停的步骤前调用 `checkpoint()`。交还后重新读取页面。已确认接管的任务断线 300 秒后结束，仅常驻实例保留页面，可用 `connect` 接回。
+在可暂停的步骤前调用 `checkpoint()`。交还后重新读取页面。已确认接管的任务断线超过 `BB_RECONNECT_SECONDS`（默认 300 秒）后结束，仅常驻实例保留页面，可用 `connect` 接回。
 
 脚本确认暂停后，可用滚轮、触控板、翻页键和方向键滚动。

@@ -1,5 +1,6 @@
 """Standalone HTTP gateway. No browser runtime, vault or browser binary in the image."""
 
+import json
 import os
 import re
 import secrets
@@ -56,25 +57,49 @@ def frontend(sock, static=None, password=None):
             raise web.HTTPUnsupportedMediaType()
         headers = {"Content-Type": "application/json"}
         path = req.path
+        payload = None
         if admin:
             if req.headers.get("X-BB-Request") != "1":
                 raise web.HTTPForbidden()
             token = req.cookies.get("bb_session", "")
             now = time.monotonic()
-            if path == "/api/login":
+            reveal = path == "/api/v1/environments/account"
+            if reveal and sessions.get(token, 0) <= now:
+                raise web.HTTPUnauthorized()
+            if path == "/api/login" or reveal:
+                # Complete the read before counting failures or checking a session.
+                # A client can disconnect or sign out while uploading the body.
+                raw = await req.read()
+                now = time.monotonic()
+                if reveal and sessions.get(token, 0) <= now:
+                    raise web.HTTPUnauthorized()
                 recent = [t for t in failures.get(req.remote, []) if now - t < 60]
                 if len(recent) >= 8:
                     raise web.HTTPTooManyRequests()
                 try:
-                    entered = (await req.json())["password"]
+                    body = json.loads(raw.decode("utf-8"))
+                    entered = body["password"]
                     valid = isinstance(entered, str) and secrets.compare_digest(
                         entered.encode(), password.encode()
                     )
-                except (KeyError, ValueError, TypeError):
+                except (KeyError, ValueError, TypeError, RecursionError):
                     valid = False
                 if not valid:
                     failures[req.remote] = recent + [now]
+                    if reveal:
+                        return web.json_response(
+                            {"success": False, "code": "verification_failed"},
+                            status=403,
+                            headers={"Cache-Control": "no-store"},
+                        )
                     raise web.HTTPUnauthorized()
+                if reveal:
+                    if not isinstance(body.get("id"), str):
+                        raise web.HTTPBadRequest()
+                    # Never forward the administrator password to the driver.
+                    payload = json.dumps({"id": body.get("id")}).encode()
+                    headers["X-Internal-Verified"] = "1"
+            if path == "/api/login":
                 sessions.clear()
                 token = secrets.token_urlsafe(32)
                 sessions[token] = now + 28800
@@ -104,10 +129,14 @@ def frontend(sock, static=None, password=None):
             x in path for x in ("//", "..", "?", "#", "%", "\\")
         ):
             raise web.HTTPBadRequest()
+        if payload is None:
+            payload = await req.read()
+        if admin and sessions.get(token, 0) <= time.monotonic():
+            raise web.HTTPUnauthorized()
         try:
             async with req.app[client_key].post(
                 "http://localhost" + path,
-                data=await req.read(),
+                data=payload,
                 headers=headers,
                 allow_redirects=False,
             ) as result:

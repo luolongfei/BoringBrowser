@@ -82,6 +82,8 @@ async def _snapshot(s):
 async def control(s, action, data, grace):
     if action == "snapshot":
         return await _snapshot(s)
+    if action in ("request", "heartbeat"):
+        check(type(grace) in (int, float) and 0 < grace < float("inf"))
 
     async with s.control_lock:
         now = asyncio.get_running_loop().time()
@@ -95,7 +97,7 @@ async def control(s, action, data, grace):
             s.phase = "pause_requested"
             s.paused_until = now + grace
             s.timeout_task = asyncio.create_task(expire(s, s.control))
-            return {"ticket": s.control}
+            return {"ticket": s.control, "reconnectSeconds": grace}
         check(
             s.control and s.control == data.get("ticket") and not s.stopping,
             "control_expired",
@@ -103,7 +105,7 @@ async def control(s, action, data, grace):
         )
         if action == "heartbeat":
             s.paused_until = now + grace
-            return {"state": s.phase}
+            return {"state": s.phase, "reconnectSeconds": grace}
         if action == "release":
             _forget(s)
             s.phase = "running"

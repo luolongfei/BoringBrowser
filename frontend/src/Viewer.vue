@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 <script setup lang="ts">
-import { computed, onMounted, onBeforeUnmount, ref } from "vue";
+import { computed, onMounted, onBeforeUnmount, ref, watch } from "vue";
 import { Button as AButton, Input as AInput } from "ant-design-vue";
 import {
   PhArrowLineDown,
@@ -15,6 +15,7 @@ import {
 import { api, ApiError, type Env } from "./api";
 import { useControlTicket } from "./controlTickets";
 import { t } from "./i18n";
+import { heartbeatDelay, viewerPoll } from "./viewerPoll";
 
 const props = defineProps<{ env: Env }>();
 const id = props.env.id,
@@ -26,12 +27,15 @@ const unavailable = ref(false),
   warning = ref(""),
   text = ref(""),
   visible = ref(!document.hidden),
+  verified = ref(false),
   sending = ref(false);
-const interactive = computed(
-  () => visible.value && !!token.value && state.value === "paused",
+const controlling = computed(
+  () => active() && verified.value && !!token.value && state.value === "paused",
 );
+const interactive = computed(() => controlling.value && !!image.value);
 const status = computed(() => {
   if (interactive.value) return t("可滚动或用方向键 · 关闭画面后限时重连");
+  if (controlling.value) return t("正在获取画面…");
   if (token.value) return t("等待脚本确认暂停，确认前只能查看。");
   if (state.value === "paused" || state.value === "pause_requested")
     return t("实例正在接管中。");
@@ -40,22 +44,32 @@ const status = computed(() => {
   return t("只读查看 · 自动化继续运行");
 });
 let generation = 0,
-  timer = 0,
   lastFrame = 0,
-  heartbeat = 0,
-  reading: Promise<void> | undefined;
-
-function action<T = unknown>(op: string, body: Record<string, unknown> = {}) {
-  return api<T>(
-    "v1/window/" + op,
-    { id, instanceId, ticket: token.value, ...body },
-    signal,
-  );
+  releasing = false,
+  renewAfter = heartbeatDelay();
+function active() {
+  return visible.value && !signal.aborted && !unavailable.value;
 }
-function forget() {
-  token.value = "";
-  text.value = "";
-  cancelWheel();
+
+async function action<T = unknown>(
+  op: string,
+  body: Record<string, unknown> = {},
+  controller = new AbortController(),
+  timeout = 5000,
+) {
+  const abort = () => controller.abort();
+  const deadline = window.setTimeout(abort, timeout);
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    return await api<T>(
+      "v1/window/" + op,
+      { id, instanceId, ticket: token.value, ...body },
+      controller.signal,
+    );
+  } finally {
+    clearTimeout(deadline);
+    signal.removeEventListener("abort", abort);
+  }
 }
 function failed(e: unknown) {
   if (signal.aborted || unavailable.value) return;
@@ -69,80 +83,119 @@ function failed(e: unknown) {
       ].includes(e.code)
     ) {
       unavailable.value = true;
-      forget();
       suspend();
-    } else if (e.code === "control_expired") forget();
+      token.value = "";
+    } else if (e.code === "control_expired") token.value = "";
   }
   warning.value =
     e instanceof ApiError && e.message && e.message !== e.code
       ? e.message
       : t("画面操作失败，请重试。");
-  state.value = "";
-  heartbeat = 0;
+  if (!controlling.value) state.value = "";
   cancelWheel();
 }
 
-function schedule(delay: number) {
-  clearTimeout(timer);
-  if (visible.value && !signal.aborted)
-    timer = window.setTimeout(update, delay);
-}
-async function snapshot(turn: number) {
-  try {
-    if (token.value && Date.now() - heartbeat > 3000) {
-      await action("heartbeat");
-      if (turn !== generation) return;
-      heartbeat = Date.now();
-    }
-    const snap = await action<{ image: string; state: string }>("snapshot");
-    if (turn !== generation) return;
+const renewal = viewerPoll(
+  (controller) =>
+    action<{ reconnectSeconds?: number; state: string }>(
+      "heartbeat",
+      {},
+      controller,
+      renewAfter,
+    ),
+  (data) => {
+    renewAfter = heartbeatDelay(data.reconnectSeconds);
+    verified.value = true;
+    if (!image.value) state.value = data.state;
+  },
+  (error) => {
+    // Release can reach the driver before its reply reaches us. Let that
+    // reply decide whether handing control back succeeded.
+    if (
+      releasing &&
+      error instanceof ApiError &&
+      error.code === "control_expired"
+    )
+      return;
+    verified.value = false;
+    failed(error);
+  },
+  () => (active() && token.value ? renewAfter : undefined),
+);
+const frames = viewerPoll(
+  (controller) =>
+    action<{ image: string; state: string }>("snapshot", {}, controller),
+  (snap) => {
+    lastFrame = performance.now();
     state.value = snap.state;
     image.value = "data:image/jpeg;base64," + snap.image;
-    warning.value = "";
-  } catch (e) {
-    if (turn === generation) failed(e);
-  }
-}
-async function update() {
-  if (signal.aborted || !visible.value || reading || sending.value) return;
-  const turn = generation;
-  reading = snapshot(turn);
-  await reading;
-  reading = undefined;
-  lastFrame = performance.now();
-  schedule(turn !== generation ? 0 : token.value ? 800 : 1500);
-}
+    if (!token.value || verified.value) warning.value = "";
+  },
+  (error) => {
+    image.value = "";
+    failed(error);
+  },
+  () => (active() && !sending.value ? (token.value ? 800 : 1500) : undefined),
+);
+
+// A request started in a closed viewer can still grant this session a ticket.
+watch(
+  token,
+  () => {
+    renewal.stop();
+    frames.stop();
+    cancelWheel();
+    verified.value = false;
+    state.value = image.value = text.value = "";
+    if (token.value) void renewal.start();
+    frames.schedule(0);
+  },
+  { flush: "sync" },
+);
+
 async function send(op: string, body: Record<string, unknown> = {}) {
-  if (signal.aborted || !visible.value || sending.value) return;
+  if (!active() || sending.value) return;
   const turn = generation;
   const ticket = token.value;
   sending.value = true;
   if (op !== "wheel") cancelWheel();
+  if (op === "request" || op === "release") frames.stop();
   try {
-    await reading;
-    if (turn !== generation || signal.aborted || ticket !== token.value) return;
     if (op === "request") {
-      const data = await action<{ ticket: string }>(op);
-      if (ticket !== token.value) return;
+      const data = await action<{ ticket: string; reconnectSeconds?: number }>(
+        op,
+      );
+      if (ticket !== token.value || signal.aborted) return;
+      renewAfter = heartbeatDelay(data.reconnectSeconds);
       token.value = data.ticket;
+      if (turn !== generation) return;
+      verified.value = true;
       state.value = "pause_requested";
     } else if (op === "release") {
+      // Keep renewing until the driver receives the release, even on slow links.
+      releasing = true;
       await action(op);
       // A reopened viewer may have obtained another lease while this reply was pending.
-      if (ticket === token.value) forget();
+      if (ticket !== token.value) return;
+      token.value = "";
     } else {
       if (!interactive.value) return;
       await action(op, body);
+      if (ticket !== token.value || turn !== generation) return;
       if (op === "text" && body.text === text.value) text.value = "";
     }
-    warning.value = "";
+    if (turn === generation) warning.value = "";
   } catch (e) {
-    if (ticket === token.value) failed(e);
+    if (turn !== generation || ticket !== token.value) return;
+    failed(e);
+    if (op === "release" && token.value) void renewal.start();
   } finally {
+    releasing = false;
     sending.value = false;
     // Let scrolling settle before capturing, but keep showing progress on long gestures.
-    if (turn !== generation) void update();
-    else schedule(performance.now() - lastFrame >= 300 ? 32 : 90);
+    frames.schedule(
+      turn !== generation ? 0 : performance.now() - lastFrame >= 300 ? 32 : 90,
+    );
   }
 }
 
@@ -233,22 +286,24 @@ function keydown(ev: KeyboardEvent) {
 function suspend() {
   generation++;
   visible.value = false;
-  clearTimeout(timer);
+  renewal.stop();
+  frames.stop();
   cancelWheel();
   state.value = image.value = "";
-  heartbeat = 0;
+  verified.value = false;
 }
 function visibilityChanged() {
   if (unavailable.value || signal.aborted) return;
   if (document.hidden) suspend();
   else {
     visible.value = true;
-    void update();
+    if (token.value) void renewal.start();
+    void frames.start();
   }
 }
 onMounted(() => {
   document.addEventListener("visibilitychange", visibilityChanged);
-  void update();
+  visibilityChanged();
 });
 onBeforeUnmount(() => {
   document.removeEventListener("visibilitychange", visibilityChanged);
@@ -278,7 +333,7 @@ onBeforeUnmount(() => {
           :title="t('刷新画面')"
           :aria-label="t('刷新画面')"
           :disabled="sending"
-          @click="update"
+          @click="frames.start"
         >
           <template #icon
             ><PhArrowsClockwise :size="17" aria-hidden="true"
@@ -304,7 +359,7 @@ onBeforeUnmount(() => {
           <template #icon
             ><PhCursorClick :size="17" aria-hidden="true"
           /></template>
-          {{ interactive ? t("交还控制权") : t("取消接管") }}
+          {{ controlling ? t("交还控制权") : t("取消接管") }}
         </AButton>
       </div>
     </div>

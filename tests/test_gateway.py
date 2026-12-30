@@ -126,8 +126,10 @@ async def test_admin_session_csrf_and_logout(socket_path, tmp_path, monkeypatch)
 
 async def test_cdp_ticket_consumed_once_and_bound_to_generation(monkeypatch):
     monkeypatch.delenv("BB_TLS_CERT", raising=False)
+    upstream_calls = []
 
     async def echo(request):
+        upstream_calls.append(request.path)
         sock = web.WebSocketResponse()
         await sock.prepare(request)
         async for message in sock:
@@ -143,24 +145,84 @@ async def test_cdp_ticket_consumed_once_and_bound_to_generation(monkeypatch):
     ):
         session = SimpleNamespace(
             id="first",
+            profile={"groupId": "tests"},
             phase="running",
             connections=set(),
             stopping=False,
             endpoint=str(upstream.make_url("/echo").with_scheme("ws")),
         )
         ticket = relay.grant(session)["ws"]
+        base = ticket.replace("ws://", "http://", 1)
+        discovery = base + "/json/version"
+        original = relay.tickets.copy()
+        for url in (discovery, discovery + "/"):
+            async with client.get(url, headers={"Host": "forged.invalid"}) as response:
+                assert response.status == 200
+                assert await response.json() == {"webSocketDebuggerUrl": ticket}
+                assert response.headers["Cache-Control"] == "no-store"
+                assert response.headers["Cross-Origin-Resource-Policy"] == "same-origin"
+                assert "Access-Control-Allow-Origin" not in response.headers
+        assert (await client.get(base)).status == 426
+        incomplete = {"Upgrade": "websocket", "Connection": "Upgrade"}
+        assert (await client.get(base, headers=incomplete)).status == 426
+        assert (await client.head(discovery)).status == 405
+        for url in (base + "/json/list", f"http://127.0.0.1:{relay.port}/json/version"):
+            assert (await client.get(url)).status == 404
+        for headers in (
+            {"Origin": "https://wrong.invalid"},
+            {"Sec-Fetch-Site": "cross-site"},
+        ):
+            assert (await client.get(discovery, headers=headers)).status == 403
+            with pytest.raises(WSServerHandshakeError) as denied:
+                await client.ws_connect(ticket, headers=headers)
+            assert denied.value.status == 403
+        assert relay.tickets == original and not upstream_calls
         async with client.ws_connect(ticket) as ws:
             await ws.send_str("test")
             assert await ws.receive_str(timeout=2) == "test"
             assert not relay.tickets
+        async with asyncio.timeout(2):
+            while session.connections:
+                await asyncio.sleep(0)
+        assert upstream_calls == ["/echo"]
         previous = relay.grant(session)["ws"]
         session.id = "second"
+        moved = relay.grant(session)["ws"]
+        session.profile["groupId"] = "private"
         expired = relay.grant(session)["ws"]
-        relay.tickets[expired.rsplit("/", 1)[-1]] = (session, 0, session.id)
-        for invalid in (ticket, previous, expired):
+        token = expired.rsplit("/", 1)[-1]
+        relay.tickets[token] = (session, 0, relay.tickets[token][2])
+        for invalid in (ticket, previous, moved, expired):
+            url = invalid.replace("ws://", "http://", 1) + "/json/version"
+            assert (await client.get(url)).status == 403
             with pytest.raises(WSServerHandshakeError) as denied:
                 await client.ws_connect(invalid)
             assert denied.value.status == 403
+        assert upstream_calls == ["/echo"]
+        assert not relay.tickets
+
+
+@pytest.mark.parametrize("state", ["paused", "occupied", "stopping"])
+async def test_discovery_and_upgrade_recheck_availability(state):
+    async with Relay(port=0) as relay, ClientSession() as client:
+        session = SimpleNamespace(
+            id="instance", phase="running", stopping=False, connections=set()
+        )
+        ticket = relay.grant(session)["ws"]
+        discovery = ticket.replace("ws://", "http://", 1) + "/json/version"
+        assert (await client.get(discovery)).status == 200
+        if state == "occupied":
+            session.connections.add(object())
+        elif state == "stopping":
+            session.stopping = True
+        else:
+            session.phase = state
+        assert (await client.get(discovery)).status == 403
+        assert len(relay.tickets) == 1
+        with pytest.raises(WSServerHandshakeError) as denied:
+            await client.ws_connect(ticket)
+        assert denied.value.status == 403
+        assert not relay.tickets
 
 
 async def test_unused_tickets_expire_without_another_request():

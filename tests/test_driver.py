@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from boringbrowser import Driver, Error
+from boringbrowser import Driver, Error, Session
 from boringbrowser.driver import _debug_endpoint
 from boringbrowser.server import frontend, supervise
 from boringbrowser.settings import Store, policy, proxy_config
@@ -112,7 +112,9 @@ async def test_api_restart_and_scope(tmp_path, sock):
             assert opened["success"], opened.get("code")
             item = opened["data"]
             assert item["ws"].startswith("ws://127.0.0.1:")
-            browser = await api.driver.pw.chromium.connect_over_cdp(item["ws"])
+            assert item["httpUrl"] == "http://" + item["http"]
+            assert item["ws"] == "ws://" + item["http"]
+            browser = await api.driver.pw.chromium.connect_over_cdp(item["httpUrl"])
             page = browser.contexts[0].pages[0]
             await page.set_content(
                 "<input id=test><button onclick='this.innerText=String(+this.innerText+1)'>0</button>"
@@ -145,6 +147,29 @@ async def test_api_restart_and_scope(tmp_path, sock):
             assert (await request("/browser/close/all", "all"))["data"]["closed"] == 1
         finally:
             await http.close()
+
+
+async def test_cdp_secure_url_and_native_contract(tmp_path, sock, monkeypatch):
+    async def synthetic_open(session, *args):
+        session.phase = "running"
+
+    monkeypatch.setattr(Session, "_open", synthetic_open)
+    url = "wss://relay.example.test:9443/cdp"
+    async with supervise(tmp_path / "data", sock, {}, port=0, url=url) as api:
+        env = api.driver.configure()
+        scope = ["default"]
+        request = {"id": env}
+        opened = await api.dispatch("/browser/open", request, scope)
+        assert opened["ws"].startswith(url + "/connect/")
+        assert opened["httpUrl"] == opened["ws"].replace("wss://", "https://", 1)
+        assert "http" not in opened
+        for path in ("/v1/connect", "/v1/start"):
+            with pytest.raises(Error, match="not_found"):
+                await api.dispatch(path, request, ["other"])
+            item = await api.dispatch(path, request, scope)
+            assert item["ws"].startswith(url + "/connect/")
+            assert "http" not in item and "httpUrl" not in item
+            await api.dispatch("/v1/stop", request, scope)
 
 
 async def test_admin_cooperation(tmp_path, sock):

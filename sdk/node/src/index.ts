@@ -2,7 +2,9 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
 import { chromium, type Browser, type BrowserContext } from "playwright-core";
+import { configureBrowsing, type Browsing } from "./browsing.js";
 
+export type { Browsing };
 export type Mode = "temporary" | "persistent" | "resident";
 export type Policy = "auto" | "fixed" | "random";
 export type Proxy = { server: string; username?: string; password?: string };
@@ -19,17 +21,41 @@ export type ContextOptions = {
 export type Options = ContextOptions & {
   mode?: Mode;
   policy?: Policy;
+  browsing?: Browsing;
+  ignoreUrls?: boolean;
+  /** Omit to inherit startup.waitMs. Zero fails immediately when busy. */
   waitMs?: number;
 };
+export type Startup = {
+  cache?: "keep" | "resources" | "all";
+  clearCookies?: boolean;
+  clearHistory?: boolean;
+  restoreTabs?: boolean;
+  showHome?: boolean;
+  waitMs?: number;
+};
+export type StartupCookies =
+  | Parameters<BrowserContext["addCookies"]>[0]
+  | { cookie: string; hostname?: string }[];
 export type Profile = Partial<Preferences> & {
   name: string;
   groupId?: string;
   remark?: string;
+  platform?: string;
+  tags?: string[];
+  browsing?: Browsing;
+  startup?: Startup;
+  /** Write-only. An empty array removes a pending import. */
+  startupCookies?: StartupCookies;
   mode?: Mode;
   policy?: Policy;
   size?: number[];
   urls?: string[];
   proxy?: Proxy | null;
+};
+export type ProfileInfo = Omit<Profile, "startupCookies"> & {
+  id: string;
+  pendingCookieCount?: number;
 };
 export type Instance = {
   id: string;
@@ -41,6 +67,7 @@ export type Instance = {
   size: [number, number];
   /** Absent on older drivers. */
   preferences?: Preferences;
+  browsing?: Browsing;
 };
 type Payload = Record<string, unknown>;
 type Envelope = { success: boolean; data: unknown; code?: string };
@@ -55,6 +82,7 @@ const defaults: Preferences = {
   colorScheme: "system",
   reducedMotion: "system",
 };
+const maxWaitMs = 3_600_000;
 
 function contextPreferences(
   base: Preferences,
@@ -207,12 +235,24 @@ export class Client {
     if (this.closed) throw new Error("driver_disconnected");
     if (!path.startsWith("/") || path.startsWith("//"))
       throw new Error("invalid_api_path");
-    const wait = path === "/v1/start" ? (data.wait_ms ?? 0) : 0;
+    if (
+      path === "/v1/environments/account" ||
+      (path.startsWith("/v1/environments/") && Object.hasOwn(data, "account"))
+    )
+      throw new Error("forbidden");
+    // The saved wait is known only to the driver. Reserve its maximum in the
+    // transport deadline without writing a launch override.
+    const wait =
+      path !== "/v1/start"
+        ? 0
+        : data.wait_ms === undefined
+          ? maxWaitMs
+          : data.wait_ms;
     if (
       typeof wait !== "number" ||
       !Number.isSafeInteger(wait) ||
       wait < 0 ||
-      wait > 3600000
+      wait > maxWaitMs
     )
       throw new Error("invalid_wait");
     // A human handoff ends at the driver's deadline, not the request timeout.
@@ -294,19 +334,16 @@ export class Client {
     return result.data as T;
   }
   async create(options: Profile) {
-    return this.call<Profile & { id: string }>(
-      "/v1/environments/create",
-      options,
-    );
+    return this.call<ProfileInfo>("/v1/environments/create", options);
   }
   async edit(id: string, changes: Partial<Profile>) {
-    return this.call<Profile & { id: string }>("/v1/environments/edit", {
+    return this.call<ProfileInfo>("/v1/environments/edit", {
       ...changes,
       id,
     });
   }
   async detail(id: string) {
-    return this.call<Profile & { id: string }>("/v1/environments/detail", {
+    return this.call<ProfileInfo>("/v1/environments/detail", {
       id,
     });
   }
@@ -317,11 +354,12 @@ export class Client {
     );
   }
   async launch(id: string, options: Options = {}) {
-    const { waitMs, ...rest } = options;
+    const { waitMs, ignoreUrls, ...rest } = options;
     const info = await this.call<Instance>("/v1/start", {
       ...rest,
       id,
-      wait_ms: waitMs ?? 0,
+      ...(waitMs === undefined ? {} : { wait_ms: waitMs }),
+      ...(ignoreUrls === undefined ? {} : { ignore_urls: ignoreUrls }),
     });
     try {
       return await Session.attach(this, info);
@@ -426,6 +464,12 @@ export class Session {
         viewport: { width, height },
         ...preferences,
       });
+      try {
+        await configureBrowsing(this.browser, context, this.info.browsing);
+      } catch {
+        await context.close().catch(() => {});
+        throw new Error("invalid_browsing");
+      }
       if (routeId) context.once("close", release);
       return context;
     } catch (error) {

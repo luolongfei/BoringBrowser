@@ -77,16 +77,35 @@ class Relay:
                 break
             del self.tickets[token]
 
+    @staticmethod
+    def _binding(s):
+        # The API has already checked the caller's group at grant time.
+        return s.id, getattr(s, "profile", {}).get("groupId")
+
+    def _url(self, token):
+        return f"{self.url.rstrip('/')}/connect/{token}"
+
     def grant(self, s):
         token = secrets.token_urlsafe(32)
-        self.tickets[token] = (s, time.monotonic() + self._lifetime, s.id)
+        self.tickets[token] = (s, time.monotonic() + self._lifetime, self._binding(s))
         if self._expiry is None:
             self._expire()
-        return {"ws": f"{self.url}/connect/{token}"}
+        return {"ws": self._url(token)}
 
     async def __aenter__(self):
+        async def protect(request, response):
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            response.headers["Referrer-Policy"] = "no-referrer"
+
         app = web.Application()
-        app.router.add_get("/connect/{ticket}", self.connect)
+        app.on_response_prepare.append(protect)
+        app.router.add_get("/connect/{ticket}", self.connect, allow_head=False)
+        for suffix in ("/json/version", "/json/version/"):
+            app.router.add_get(
+                "/connect/{ticket}" + suffix, self.discover, allow_head=False
+            )
         self.runner = web.AppRunner(app, access_log=None)
         await self.runner.setup()
         site = web.TCPSite(self.runner, self.host, self.port, ssl_context=tls())
@@ -104,31 +123,49 @@ class Relay:
         self.tickets.clear()
         await self.runner.cleanup()
 
-    async def connect(self, request):
-        entry = self.tickets.pop(request.match_info["ticket"], None)
+    def _valid(self, entry):
+        session, deadline, binding = entry
+        return (
+            deadline > time.monotonic()
+            and binding == self._binding(session)
+            and session.phase == "running"
+            and not getattr(session, "stopping", False)
+            and not session.connections
+        )
 
-        def valid():
-            if entry is None:
-                return False
-            session, deadline, generation = entry
-            return (
-                deadline > time.monotonic()
-                and generation == session.id
-                and session.phase == "running"
-                and not session.connections
-            )
-
-        if not valid():
+    def _ticket(self, request, *, consume=False):
+        # CDP clients are native processes. Never allow web origins to attach.
+        if (
+            "Origin" in request.headers
+            or request.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
+        ):
             raise web.HTTPForbidden()
-        s = entry[0]
+        token = request.match_info["ticket"]
+        entry = self.tickets.pop(token, None) if consume else self.tickets.get(token)
+        if entry is None or not self._valid(entry):
+            raise web.HTTPForbidden()
+        return entry
+
+    async def discover(self, request):
+        self._ticket(request)
+        return web.json_response(
+            {"webSocketDebuggerUrl": self._url(request.match_info["ticket"])}
+        )
+
+    async def connect(self, request):
         downstream = web.WebSocketResponse(max_msg_size=64 * 1024**2)
+        if not downstream.can_prepare(request):
+            raise web.HTTPUpgradeRequired(headers={"Upgrade": "websocket"})
+        # Claim once, before the first await. Discovery never changes the lease.
+        entry = self._ticket(request, consume=True)
+        s = entry[0]
         async with ClientSession() as client:
             async with client.ws_connect(
                 s.endpoint, max_msg_size=64 * 1024**2
             ) as upstream:
                 await downstream.prepare(request)
                 # The lease may have expired or another client attached during the handshake.
-                if not valid():
+                if not self._valid(entry):
                     await downstream.close(code=1008)
                     return downstream
 
@@ -172,13 +209,17 @@ async def handle(api, path, body, scope, admin):
 def unix_app(api, keys):
     async def route(req):
         admin = req.headers.get("X-Internal-Admin") == "1"
+        if req.path == "/v1/environments/account" and not (
+            admin and req.headers.get("X-Internal-Verified") == "1"
+        ):
+            raise web.HTTPForbidden()
         try:
             scope = "*" if admin else scope_for(keys, req.headers.get("X-Api-Key", ""))
             data = await req.json()
         except Error as e:
             return web.json_response(envelope(err=e), status=e.status)
-        except (ValueError, UnicodeError):
-            raise web.HTTPBadRequest()
+        except (ValueError, UnicodeError, RecursionError):
+            raise web.HTTPBadRequest() from None
         res, status = await handle(api, req.path, data, scope, admin)
         return web.json_response(
             res, status=status, headers={"Cache-Control": "no-store"}
@@ -200,11 +241,16 @@ async def supervise(root, sock, keys, port=8830, host="127.0.0.1", url=None):
         path.unlink(missing_ok=True)
         idle = int(os.getenv("BB_IDLE_SECONDS", "60"))
         check(idle > 0, "invalid_idle_timeout")
+        try:
+            grace = int(os.getenv("BB_RECONNECT_SECONDS", "300"))
+        except ValueError:
+            raise Error("invalid_reconnect_timeout") from None
+        check(grace > 0, "invalid_reconnect_timeout")
         async with (
             Relay(host, port, url) as relay,
             Driver(root, idle_seconds=idle) as driver,
         ):
-            api = API(driver, relay, int(os.getenv("BB_RECONNECT_SECONDS", "300")))
+            api = API(driver, relay, grace)
             runner = web.AppRunner(unix_app(api, keys), access_log=None)
             await runner.setup()
             try:

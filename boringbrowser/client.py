@@ -19,8 +19,11 @@ from aiohttp import ClientSession, ClientTimeout, DummyCookieJar
 from playwright.async_api import async_playwright
 
 from ._lifecycle import acquire_context, protected, rollback
+from .browsing import configure_context
 from .preferences import context_options
 from .settings import Error, check, proxy_config
+
+_MAX_WAIT_MS = 3_600_000
 
 
 def _ref(session):
@@ -69,13 +72,19 @@ class Client:
             and not path.startswith("//"),
             "invalid_api_path",
         )
+        if path == "/v1/environments/account" or (
+            path.startswith("/v1/environments/") and "account" in payload
+        ):
+            raise Error("forbidden", 403)
         # Let the driver end cooperative pauses. Do not replay commands on failure.
         timeout = ClientTimeout(total=300, sock_connect=20)
         if path in ("/v1/checkpoint", "/v1/ack-pause"):
             timeout = ClientTimeout(total=None, sock_connect=20)
         elif path == "/v1/start":
-            wait = payload.get("wait_ms", 0)
-            check(type(wait) is int and 0 <= wait <= 3600000, "invalid_wait")
+            # Only the driver knows the inherited wait. Budget for it without
+            # sending an override or fetching a potentially stale profile.
+            wait = payload.get("wait_ms", _MAX_WAIT_MS)
+            check(type(wait) is int and 0 <= wait <= _MAX_WAIT_MS, "invalid_wait")
             timeout = ClientTimeout(total=300 + wait / 1000, sock_connect=20)
         pool = self._http
         http = pool if pool is not None else self._open()
@@ -102,6 +111,7 @@ class Client:
         return await self.call("/v1/environments", **filters)
 
     async def create(self, **settings):
+        """Save a profile with optional platform, tags, browsing and startup settings."""
         return await self.call("/v1/environments/create", **settings)
 
     async def edit(self, env, **settings):
@@ -124,6 +134,10 @@ class Client:
         return await self.call("/v1/instances")
 
     async def launch(self, env, **options):
+        """Inherit startup.waitMs by default. Pass wait_ms=0 to fail immediately."""
+        if "waitMs" in options:
+            check("wait_ms" not in options, "invalid_wait")
+            options["wait_ms"] = options.pop("waitMs")
         return await self.call("/v1/start", id=env, **options)
 
     async def connect(self, env, *, instance_id=None, proxy=None):
@@ -226,6 +240,11 @@ class RemoteSession:
                 **overrides,
             )
             ctx = await acquire_context(pending)
+            try:
+                await configure_context(ctx, self.info.get("browsing", {}))
+            except BaseException as failure:
+                await rollback(ctx.close(), failure)
+                raise
         except BaseException as failure:
             if routed:
                 await rollback(release(route), failure)

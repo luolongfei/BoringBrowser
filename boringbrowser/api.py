@@ -1,6 +1,8 @@
 """One set of instance and authorization rules for both wire formats."""
 
 import asyncio
+import os
+import platform
 import re
 import shutil
 from contextlib import nullcontext
@@ -13,6 +15,7 @@ from .compat import (
     group_view,
     is_alive,
     log_page,
+    merge_window_fields,
     open_options,
     selected_ids,
     window_fields,
@@ -50,6 +53,8 @@ class API:
         self.relay = relay
         self.grace = grace
         self.queued_starts = asyncio.Lock()
+        self._checking_proxy = False
+        self._next_check = 0.0
 
     async def dispatch(self, path, d, scope, admin=False):
         check(isinstance(d, dict))
@@ -82,6 +87,11 @@ class API:
 
         def view(p):
             item = public(p)
+            if admin:
+                item["hasAccount"] = bool(p.get("account"))
+                item["tagNames"] = [
+                    db["tags"].get(k, {}).get("tagName", k) for k in p["tags"]
+                ]
             s = running.get(p["id"])
             item.update(
                 groupName=groups[p["groupId"]], instance=s.info() if s else None
@@ -99,10 +109,16 @@ class API:
         def update_many(rows, params):
             if "groupId" in params:
                 group_check(params["groupId"])
-            check(not {"id", "seq"} & params.keys(), "immutable_id")
+            check(not {"id", "seq", "lastTabs"} & params.keys(), "immutable_id")
+            check("account" not in params or admin, "forbidden", 403)
             for p in rows:
                 writable(p)
-            updated = [validate_profile({**p, **params}) for p in rows]
+            if path.startswith("/browser/"):
+                updated = [
+                    validate_profile(merge_window_fields(p, params, d)) for p in rows
+                ]
+            else:
+                updated = [validate_profile({**p, **params}) for p in rows]
             save_maps(drv.store, profiles={**profiles, **{p["id"]: p for p in updated}})
             return [view(p) for p in updated]
 
@@ -110,6 +126,40 @@ class API:
         visible = [s for s in active if s.phase not in ("starting", "stopping")]
         if path in ("/health", "/v1/health"):
             return {"ok": True}
+        if path == "/v1/editor":
+            check(admin, "forbidden", 403)
+            return {
+                "system": platform.system(),
+                "arch": platform.machine(),
+                "tags": list(db["tags"].values()),
+                "canCheckProxy": bool(os.getenv("BB_PROXY_CHECK_URL")),
+            }
+        if path == "/v1/proxy/check":
+            from .proxy_check import check_proxy
+            from .settings import proxy_config
+
+            check(admin, "forbidden", 403)
+            check(d.keys() == {"id"} or d.keys() == {"proxy"}, "invalid_proxy")
+            saved = get(d["id"]) if "id" in d else None
+            proxy = proxy_config(saved["proxy"] if saved else d["proxy"])
+            check(proxy, "invalid_proxy")
+            now = asyncio.get_running_loop().time()
+            check(
+                not self._checking_proxy and now >= self._next_check,
+                "proxy_check_busy",
+                429,
+            )
+            self._checking_proxy = True
+            self._next_check = now + 3
+            try:
+                return await check_proxy(drv, proxy)
+            finally:
+                self._checking_proxy = False
+        if path == "/v1/environments/account":
+            # The admin gateway rechecks its password for this one profile.
+            check(admin, "forbidden", 403)
+            p = get(d.get("id"))
+            return dict(p.get("account", {}))
         if path == "/v1/groups":
             return [
                 dict(id=g, groupName=name) for g, name in groups.items() if allowed(g)
@@ -171,6 +221,7 @@ class API:
         ):
             params = d if path.startswith("/v1") else bit_options(d)
             group_check(params.get("groupId", "default"))
+            check("account" not in params or admin, "forbidden", 403)
             return view(drv.store.put(params))
         if path in ("/v1/environments/edit", "/browser/update", "/browser/modify"):
             p = get(d.get("id"))
@@ -248,11 +299,17 @@ class API:
                 p = get(d["id"])
                 s = await drv.launch(p["id"], **opts)
             version = getattr(getattr(s, "browser", None), "version", "")
+            connection = {**self.relay.grant(s)}
+            scheme, _, address = connection.get("ws", "").partition("://")
+            if scheme == "ws":
+                connection.update(http=address, httpUrl="http://" + address)
+            elif scheme == "wss":
+                connection["httpUrl"] = "https://" + address
             return {
                 **s.info(),
                 **{k: p[k] for k in ("seq", "name", "remark", "groupId")},
                 "coreVersion": version.split(".", 1)[0],
-                **self.relay.grant(s),
+                **connection,
             }
         if path == "/v1/start":
             p = get(d.get("id"))
@@ -265,6 +322,7 @@ class API:
                     "wait_ms",
                     "ignore_urls",
                     "preferences",
+                    "browsing",
                 )
                 if k in d
             }

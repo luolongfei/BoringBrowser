@@ -27,7 +27,7 @@ docker compose --profile admin up -d --build --wait admin
 
 Sign in with `BB_ADMIN_PASSWORD`. Sessions expire after eight hours or on the next login. The console follows the browser language and supports six locales. Right-click or hold the theme button to follow the system.
 
-Select a profile name to compare saved and live settings. Editing, cookies and live view open on the right. Swipe right to close on mobile.
+Select a profile name to compare saved and live settings. The [profile editor](editor.en.md), cookies and live view open on the right. Swipe right to close on mobile.
 
 | Shortcut | Action |
 | --- | --- |
@@ -93,6 +93,7 @@ BB_KEYS_FILE="$PWD/.env.keys" .venv/bin/boringbrowser driver
 | Concurrency | `BB_MAX_INSTANCES` optionally limits simultaneous instances, including startup, shutdown and residents. Default is unlimited. At capacity, `/v1/start` returns HTTP 429 with `instance_limit`, or waits up to `wait_ms`. Local Python uses `Driver(max_instances=4)`. |
 | Idle driver | Start Playwright on demand. Release it `BB_IDLE_SECONDS` (default 60) after the last browser exits. |
 | Restart API | `docker compose restart api` preserves CDP connections. Check instance state before retrying requests. |
+| Proxy check | Off by default. Set the driver's `BB_PROXY_CHECK_URL` to your own HTTP(S) DNS endpoint without credentials, query or fragment. A temporary instance sends HEAD through the proxy and accepts only 2xx. Redirects fail. Restrict proxy egress. |
 | Human takeover | Scripts pause at `checkpoint()`. Reconnect within `BB_RECONNECT_SECONDS` (default 300). On timeout, confirmed tasks end. Only resident instances keep their pages. |
 | Rotate keys | Finish tasks, then recreate the affected service. Restarting the driver closes every browser. |
 | Restore | Stop writes. Encrypt a backup of `state` or `BB_DATA` (default `var/`) including `vault.key`, `settings.bin` and `profiles/` together. Restore into an empty owner-only directory, start one driver and verify a test profile. |

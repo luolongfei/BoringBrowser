@@ -14,19 +14,19 @@
 | POST 路径 | 状态 | 行为与差异 |
 | --- | --- | --- |
 | `/health` | 基础实现 | 需要鉴权，成功时额外返回 `data.ok`。 |
-| `/browser/add` | 部分 | 支持名称、分组、备注、逗号分隔的网址及代理。默认组 `default`。不接受平台凭据或非空 `browserFingerPrint`。 |
+| `/browser/add` | 部分 | 支持下列窗口设置和自定义代理。默认组 `default`。 |
 | `/browser/modify` | 部分 | 按 `id` 修改已支持字段。未提供任何可改字段时返回错误。 |
 | `/browser/update/partial` | 部分 | 按 `ids` 批量修改。任一目标无权访问或已占用，整批拒绝。 |
-| `/browser/open` | 部分 | 返回 `ws`、`pid`、`coreVersion` 主版本及窗口信息。无 `http` 和 ChromeDriver 路径。启动选项见下文。 |
+| `/browser/open` | 部分 | 返回 `ws`、`httpUrl`、`pid`、`coreVersion` 主版本及窗口信息。无 ChromeDriver 路径。 |
 | `/browser/close` | 基础实现 | 按环境 ID 关闭，已停止时重复调用仍成功。可附加 `instanceId` 校验目标。 |
 | `/browser/closing/reset` | 部分 | 检查关闭状态，实际仍在关闭时返回错误，不强制改写运行状态。 |
 | `/browser/delete` | 基础实现 | 永久删除已停止的环境及其本地配置目录。 |
-| `/browser/detail` | 部分 | 返回 `url`、`opened`、代理类型、主机、端口与认证标志，隐藏代理账号和密码。 |
+| `/browser/detail` | 部分 | 返回窗口设置、`opened`、代理类型、主机、端口与认证标志。隐藏平台账号、代理凭据和 Cookie 内容。 |
 | `/browser/list` | 部分 | 按组、ID、名称子串、备注、`opened` 和序号过滤。单管理员下 `ownedByMe` 不改变范围。 |
 | `/windowbounds` | 未支持 | 桌面窗口尺寸和排列。 |
 | `/windowbounds/flexable` | 未支持 | 桌面窗口自适应排列。保留官方路径拼写。 |
 | `/browser/group/update` | 基础实现 | 按 `browserIds` 移动到 `groupId`，源和目标分组都需授权。 |
-| `/browser/proxy/update` | 部分 | 直连及自定义 HTTP、HTTPS、SOCKS5 认证。拒绝动态提取，忽略 IP 查询渠道。 |
+| `/browser/proxy/update` | 部分 | 支持直连和自定义 HTTP、HTTPS、SOCKS5 认证。传 `isIpv6` 时须与主机地址一致。接受 `ipCheckService` 字符串，但不查询 IP。拒绝动态提取。 |
 | `/browser/remark/update` | 基础实现 | 按 `browserIds` 批量保存 `remark`。 |
 | `/browser/close/byseqs` | 基础实现 | 接收整数数组 `seqs`，仅关闭授权范围内匹配的可见实例。 |
 | `/browser/close/all` | 部分 | 关闭授权组内所有可见实例，含人工打开的窗口。返回关闭数量。 |
@@ -49,10 +49,29 @@
 | `/autopaste` | 未支持 | 访问系统剪贴板并粘贴。 |
 | `/utils/readexcel` | 未支持 | 根据客户端路径读取主机上的表格文件。 |
 
+### 窗口设置
+
+新增、修改和批量修改共用以下字段。只提交要改的字段。布尔开关传 `true` 或 `false`，省略时保留各窗口原值。列表和详情返回保存的设置。
+
+| 字段 | 行为 |
+| --- | --- |
+| `name`、`groupId`、`remark`、`platform` | 名称、分组、备注、公开平台名称或网址。平台值最多 128 字符，不能包含账号、查询或片段。 |
+| `url`、`workbench` | 最多 12 个 HTTP(S) 地址，用逗号分隔。`localserver` 在无待打开网址时显示本地首页，默认 `disable`。 |
+| `abortImage`、`abortImageMaxSize` | 禁止加载所有图片。大小阈值仅接受 `0`。 |
+| `muteAudio`、`disableGpu`、`disableNotifications` | 静音、关闭硬件加速、拒绝网站通知。无头模式默认静音。 |
+| `credentialsEnableService`、`disableTranslatePopup`、`memorySaver` | 仅完整 Chromium 生效。设为 `true` 分别禁止保存密码提示、关闭翻译、开启内存节省。 |
+| `clearCookiesBeforeLaunch`、`clearHistoriesBeforeLaunch` | 启动时清理 Cookie、访问历史。清历史与恢复上次标签页互斥。 |
+| `clearCacheFilesBeforeLaunch`、`clearCacheWithoutExtensions` | 清理本地可重建缓存。前者包含扩展安装包，后者保留安装包。两项不能同时开启，均保留扩展设置。 |
+
+未知字段、非空平台凭据、Cookie 和非空 `browserFingerPrint` 会被拒绝。`randomFingerprint` 仅控制测试视口随机尺寸。暂不支持多开、云同步、`abortMedia`（仅禁自动播放）和 `disableClipboard`（仅禁读取）。
+
+### 打开与连接
+
 - 窗口按 `seq` 精确查找，或按 `minSeq`、`maxSeq` 闭区间过滤。两种方式互斥。`sort` 接受 `asc`（默认）和 `desc`。启动和停止中的窗口不计为已打开。
 - `queue=true` 串行处理排队启动，轮到时复核权限。已占用的环境仍报错。`ignoreDefaultUrls=true` 时可传仅本次生效的 HTTP(S) `newPageUrl`。
 - `args` 只接受 `--headless`、`--headless=new` 和映射为临时模式的 `--incognito`，不透传命令行。
-- `ws` 票据限用一次，60 秒有效。重连调用 `/v1/connect`。禁止记录票据、凭据和 Cookie。
+- CDP 客户端可直接连接 `ws`，也可将完整的 `httpUrl` 传给 Playwright。明文连接另返回不含协议的 `http`，需保留票据路径。WSS 对应 HTTPS，仅返回 `ws` 和 `httpUrl` 两种地址。
+- 所有地址共用一张 60 秒票据。`GET {httpUrl}/json/version` 返回 `webSocketDebuggerUrl`，不消耗票据。WebSocket 握手时消耗一次，同一实例同时只允许一个连接。重连用 `/v1/connect` 换取新 `ws`。禁止记录连接地址、凭据和 Cookie。
 
 ## 分组 · 5 条
 

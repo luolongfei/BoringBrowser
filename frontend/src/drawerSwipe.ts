@@ -5,6 +5,7 @@ interface DrawerSwipe {
   getDrawerElement(): HTMLElement | null;
   getMaskElement(): HTMLElement | null;
   isOpen(): boolean;
+  beforeClose?(): boolean;
   onClose(): void;
 }
 
@@ -200,6 +201,7 @@ export function attachDrawerSwipe(options: DrawerSwipe): () => void {
     active = undefined;
     document.removeEventListener("touchmove", move);
     if (!g?.locked) return;
+    if (close && options.beforeClose?.() === false) close = false;
     const { drawer, mask, width } = g;
     let timer: ReturnType<typeof setTimeout>;
 

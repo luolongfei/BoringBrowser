@@ -12,6 +12,24 @@ export interface WebPreferences {
   colorScheme: "system" | "light" | "dark";
   reducedMotion: "system" | "reduce" | "no-preference";
 }
+export interface Startup {
+  restoreTabs?: boolean;
+  clearHistory?: boolean;
+  clearCookies?: boolean;
+  showHome?: boolean;
+  cache?: "keep" | "resources" | "all";
+  waitMs?: number;
+}
+export interface Tag {
+  id: string;
+  tagName: string;
+  tagColor: string;
+}
+export interface Account {
+  username?: string;
+  password?: string;
+  totpSecret?: string;
+}
 export interface Env extends Partial<WebPreferences> {
   id: string;
   seq: number;
@@ -21,6 +39,13 @@ export interface Env extends Partial<WebPreferences> {
   mode: Mode;
   policy: Policy;
   remark: string;
+  tags?: string[];
+  tagNames?: string[];
+  platform?: string;
+  hasAccount?: boolean;
+  pendingCookieCount?: number;
+  browsing?: Record<string, boolean>;
+  startup?: Startup;
   urls: string[];
   effectivePolicy: Policy;
   size: number[];
@@ -30,6 +55,7 @@ export interface Env extends Partial<WebPreferences> {
     mode: Mode;
     policy: Exclude<Policy, "auto">;
     preferences: WebPreferences;
+    browsing?: Record<string, boolean>;
     state: string;
     size: number[];
     contexts: string[];
@@ -55,6 +81,16 @@ export const messages: Record<string, string> = {
   environment_busy: "环境已占用，请先停止实例。",
   cache_directory_unavailable: "缓存目录不可用，请检查路径和权限。",
   cache_cleanup_failed: "未能清理所有缓存，请检查磁盘和目录权限。",
+  verification_failed: "管理员密码错误。",
+  proxy_check_unavailable: "需先配置自有检测地址 BB_PROXY_CHECK_URL。",
+  proxy_check_busy: "请稍后再检测。",
+  proxy_check_failed: "代理检测失败，请核对地址与认证信息。",
+  invalid_account: "请检查平台账号信息。",
+  invalid_startup: "请检查启动与清理设置。",
+  invalid_browsing: "此浏览器未能应用浏览设置。",
+  invalid_platform: "平台名称格式无效。",
+  invalid_wait: "等待时间应为 0 至 3600 秒。",
+  history_unavailable: "浏览历史无法安全清理。",
   invalid_proxy: "代理地址格式无效，请检查协议、主机和端口。",
   invalid_proxy_credentials: "请完整填写代理用户名和密码。",
   invalid_url: "启动网址需以 http:// 或 https:// 开头，且不能包含登录凭据。",
@@ -106,7 +142,10 @@ export async function api<T = unknown>(
     window.dispatchEvent(new Event("signed-out"));
     throw new Error(t("请检查管理员密码或重新登录。"));
   }
-  if (response.status === 429 && path === "login")
+  if (
+    response.status === 429 &&
+    (path === "login" || path === "v1/environments/account")
+  )
     throw new Error(t("尝试次数过多，请稍后再试。"));
   if (!response.headers.get("content-type")?.includes("application/json"))
     throw new Error(t("服务暂不可用。"));

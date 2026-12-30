@@ -9,7 +9,11 @@ import koKR from "ant-design-vue/es/locale/ko_KR";
 import { appText } from "./appText";
 import { editorText } from "./editorText";
 import { viewText } from "./viewText";
+import { profileText } from "./profileText";
 import { apiText } from "./apiText";
+import { cookieText } from "./cookieText";
+import { proxyText } from "./proxyText";
+import { commonText } from "./commonText";
 
 // The first entry uses the source text. The other five follow the dictionary order.
 export const languages = [
@@ -23,6 +27,10 @@ export const languages = [
 export type Locale = (typeof languages)[number]["code"];
 const text: Record<string, string[]> = {
   ...appText,
+  ...profileText,
+  ...commonText,
+  ...proxyText,
+  ...cookieText,
   ...editorText,
   ...viewText,
   ...apiText,

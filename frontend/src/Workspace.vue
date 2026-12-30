@@ -75,11 +75,22 @@ function shortcut(event: KeyboardEvent) {
   if (
     event.isComposing ||
     event.repeat ||
-    props.popup ||
+    event.keyCode === 229 ||
     event.defaultPrevented ||
     confirmLogout.value
   )
     return;
+  if (
+    (event.ctrlKey || event.metaKey) &&
+    !event.altKey &&
+    event.shiftKey &&
+    (event.code === "KeyM" || event.key.toLowerCase() === "m")
+  ) {
+    event.preventDefault();
+    emit("privacy");
+    return;
+  }
+  if (props.popup) return;
   if (
     event.key === "Escape" &&
     logs.value &&
@@ -89,10 +100,6 @@ function shortcut(event: KeyboardEvent) {
     return;
   }
   if ((event.ctrlKey || event.metaKey) && !event.altKey) {
-    if (event.shiftKey && event.code === "KeyM") {
-      event.preventDefault();
-      emit("privacy");
-    }
     if (!event.shiftKey && event.code === "KeyJ") {
       event.preventDefault();
       logs.value = !logs.value;
@@ -314,6 +321,6 @@ onBeforeUnmount(() => window.removeEventListener("keydown", shortcut));
         </button>
       </nav>
     </ALayout>
-    <ActivityPane v-if="logs" @close="logs = false" />
+    <ActivityPane v-if="logs" :covered="popup" @close="logs = false" />
   </ALayout>
 </template>

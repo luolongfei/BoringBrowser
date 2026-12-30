@@ -13,6 +13,12 @@ from pathlib import Path
 from playwright.async_api import async_playwright
 
 from ._lifecycle import acquire_context, protected, rollback
+from .browsing import (
+    configure_context,
+    launch_options,
+    normalize_browsing,
+    prepare_browsing,
+)
 from .desktop import browser_options, extension_paths, verify_extensions
 from .preferences import context_options, normalize_preferences
 from .proxy import AuthSocks
@@ -28,6 +34,9 @@ from .settings import (
     proxy_config,
     validate_profile,
 )
+from .startup import PRIVATE, clear_history, home_page, store_private
+
+_INHERIT = object()
 
 
 async def _debug_endpoint(port_file: Path, timeout=5.0):
@@ -62,7 +71,10 @@ class Session:
     def __init__(self, driver, profile, mode, setting, proxy, preferences=None):
         self.driver = driver
         self.id = new_id()
-        self.profile = profile
+        self.profile = {
+            key: value for key, value in profile.items() if key not in PRIVATE
+        }
+        self.browsing = normalize_browsing(profile.get("browsing"))
         self.env = profile["id"]
         self.mode = mode
         self.policy = policy(mode, setting)
@@ -117,6 +129,8 @@ class Session:
         options = {}
         if headed or full_browser or paths:
             options = browser_options(self.driver.executable, paths)
+        for name, flags in launch_options(self.browsing).items():
+            options.setdefault(name, []).extend(flags)
         options.setdefault("args", []).extend(
             ["--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1"]
         )
@@ -127,6 +141,16 @@ class Session:
         else:
             options["viewport"] = dict(zip(("width", "height"), self.size))
         route = await self._route(self.proxy)
+        startup = self.profile.get("startup", {})
+        saved = self.driver.store.data["profiles"].get(self.env, {})
+        if self.mode != "temporary":
+            if cache := startup.get("cache"):
+                from .cache import discard
+
+                await discard(self.driver.store.root, [self.env], cache == "all")
+            if startup.get("clearHistory"):
+                clear_history(directory)
+        prepare_browsing(directory, self.browsing)
         port_file = directory / "DevToolsActivePort"
         port_file.unlink(missing_ok=True)
         pending = self.driver.pw.chromium.launch_persistent_context(
@@ -168,17 +192,38 @@ class Session:
             )
         finally:
             await session.detach()
+        await configure_context(self.context, self.browsing)
+        if startup.get("clearCookies"):
+            await self.context.clear_cookies()
+        if pending_cookies := saved.get("startupCookies"):
+            try:
+                await self.context.add_cookies(pending_cookies)
+            except Exception:
+                raise Error("invalid_cookies") from None
         if paths:
             await verify_extensions(self.context, paths)
         if not self.context.pages:
             await self.context.new_page()
         if not ignore_urls:
-            for i, url in enumerate(self.profile["urls"]):
+            urls = self.profile["urls"]
+            if startup.get("restoreTabs") and self.mode != "temporary":
+                urls = list(dict.fromkeys([*urls, *saved.get("lastTabs", ())]))[:12]
+            for i, url in enumerate(urls):
                 page = await self.context.new_page() if i else self.context.pages[0]
                 await page.goto(url, wait_until="commit", timeout=30000)
+            if not urls and startup.get("showHome"):
+                await self.page.set_content(home_page(self.profile))
         self.phase = "running"
         self.browser.on("disconnected", lambda *_: self.driver.schedule(self.stop()))
         check(self.browser.is_connected(), "browser_disconnected", 503)
+
+    def _save_tabs(self):
+        from .startup import local_tabs
+
+        if self.browser.is_connected():
+            store_private(
+                self.driver.store, self.env, "lastTabs", local_tabs(self.context.pages)
+            )
 
     def info(self):
         return dict(
@@ -188,6 +233,7 @@ class Session:
             policy=self.policy,
             size=list(self.size),
             preferences=dict(self.preferences),
+            browsing=dict(self.browsing),
             state=self.phase,
             created=self.created,
             pid=getattr(self, "pid", None),
@@ -211,6 +257,11 @@ class Session:
                 **overrides,
             )
             context = await acquire_context(pending)
+            try:
+                await configure_context(context, self.browsing)
+            except BaseException as failure:
+                await rollback(context.close(), failure)
+                raise
         except BaseException as failure:
             if ident in self.routes:
                 await rollback(self.release_route(ident), failure)
@@ -439,7 +490,8 @@ class Driver:
         policy=None,
         proxy=None,
         preferences=None,
-        wait_ms=0,
+        browsing=None,
+        wait_ms=_INHERIT,
         ignore_urls=False,
         start_url=None,
         headed=False,
@@ -453,7 +505,6 @@ class Driver:
         paths must be absolute. They are never saved as environment settings.
         """
         check(self._entered, "driver_not_started")
-        check(type(wait_ms) is int and 0 <= wait_ms <= 3600000, "invalid_wait")
         check(
             type(headed) is bool
             and type(ignore_urls) is bool
@@ -469,6 +520,9 @@ class Driver:
             p = self.store.data["profiles"].get(key_id(env))
             check(p, "not_found", 404)
         env = p["id"]
+        if wait_ms is _INHERIT:
+            wait_ms = p.get("startup", {}).get("waitMs", 0)
+        check(type(wait_ms) is int and 0 <= wait_ms <= 3600000, "invalid_wait")
         mode = p["mode"] if mode is None else mode
         setting = p["policy"] if policy is None else policy
         chosen = proxy_config(p["proxy"] if proxy is None else proxy)
@@ -480,6 +534,12 @@ class Driver:
             launch_profile = validate_profile({**p, "urls": [start_url]})
             ignore_urls = False
         requested = normalize_preferences(p, preferences)
+        if browsing is not None:
+            normalize_browsing(browsing)
+            launch_profile = {
+                **launch_profile,
+                "browsing": normalize_browsing({**p.get("browsing", {}), **browsing}),
+            }
         deadline = time.monotonic() + wait_ms / 1000
         # The root lock excludes other processes. There is no await between
         # checking this registry and reserving a slot, even for anonymous tasks.
@@ -537,6 +597,14 @@ class Driver:
                 self._arm_idle()
             check(self._entered, "driver_not_started")
             check(not item.stopping, "task_ended", 409)
+            if p.get("startupCookies"):
+                store_private(self.store, env, "startupCookies", [])
+            if (
+                not ignore_urls
+                and p.get("startup", {}).get("restoreTabs")
+                and mode != "temporary"
+            ):
+                item.stack.callback(item._save_tabs)
             return item
         except BaseException as failure:
             await rollback(item.stop(), failure)
