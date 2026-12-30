@@ -61,6 +61,7 @@ def exercise_proxy_library(page, api, row, ident):
     manage = dialog.get_by_role("button", name="管理代理库")
     entry = prompt.locator(".library-list li").filter(has_text=name)
     remove = entry.get_by_role("button", name="删除代理")
+    replace = entry.get_by_role("button", name="替换代理", exact=True)
 
     with stage("save proxy independently of the profile draft"):
         row.get_by_title("编辑环境").click()
@@ -120,6 +121,7 @@ def exercise_proxy_library(page, api, row, ident):
             expect(dialog.locator(field)).to_have_attribute("placeholder", "已保存")
         manage.click()
         expect(remove).to_be_disabled()
+        expect(replace).to_be_disabled()
         page.keyboard.press("Escape")
         prompt.wait_for(state="detached")
         with page.expect_request(ADMIN + "/api/v1/environments/create") as creating:
@@ -133,11 +135,40 @@ def exercise_proxy_library(page, api, row, ident):
         (saved,) = post(api, "environments", name=profile_name)
         require(saved["proxy"] == proxy)
 
-    with stage("remove library entry without changing its saved copy"):
+    with stage("review and replace only the library route"):
         copy.get_by_title("编辑环境").click()
         dialog.get_by_role("button", name="代理设置").click()
+        dialog.locator("#server").fill("replacement.test")
         manage.click()
         search.fill(name)
+        replacement = "socks5://replacement.test:1080"
+        replace.click()
+        expect(prompt.locator(".comparison dd")).to_have_text(
+            [proxy["server"], replacement]
+        )
+        expect(prompt.get_by_role("button", name="取消", exact=True)).to_be_focused()
+        page.keyboard.press("Escape")
+        expect(replace).to_be_focused()
+        replace.click()
+        with page.expect_response(ADMIN + "/api/v1/proxies/update") as updated:
+            prompt.get_by_role("button", name="确认替换").click()
+        submitted = updated.value.request.post_data_json
+        require(submitted["id"] == record["id"])
+        route = submitted["proxy"]
+        require(route["server"] == replacement)
+        require(not route.get("username") and not route.get("password"))
+        changed = updated.value.json()["data"]
+        require(changed["id"] != record["id"])
+        record = {
+            **record,
+            "id": changed["id"],
+            "server": replacement,
+            "authenticated": False,
+        }
+        require(changed == record)
+        expect(entry).to_contain_text(replacement)
+
+    with stage("remove library entry without changing its saved copy"):
         # Repeated Escape must not close the underlying native dialog.
         for action in ("cancel", "escape", "escape", "escape", "back"):
             remove.click()
@@ -167,6 +198,7 @@ def exercise_proxy_library(page, api, row, ident):
         require(deleted.value.json()["data"] == record)
         expect(manage).to_have_count(1 if len(library) > 1 else 0)
         page.keyboard.press("Escape")
+        prompt.get_by_role("button", name="放弃更改").click()
         dialog.wait_for(state="hidden")
         require(post(api, "environments/detail", id=saved["id"])["proxy"] == proxy)
     with stage("refresh the profile list after a concurrent edit"):
@@ -183,6 +215,7 @@ def exercise_proxy_library(page, api, row, ident):
         with page.expect_response(ADMIN + "/api/v1/console/sync"):
             dialog.get_by_role("button", name="保存环境").click()
         expect(dialog).to_contain_text("环境已变更")
+        expect(dialog.get_by_role("button", name="保存环境")).to_be_disabled()
         expect(field).to_have_value(profile_name + "-unsaved")
         page.keyboard.press("Escape")
         prompt.get_by_role("button", name="放弃更改").click()
@@ -264,7 +297,8 @@ def exercise_organization(page, api, group_id, group_name, tag):
         page.get_by_role("button", name="刷新", exact=True).click()
         search.fill(prefix)
         expect(chosen).to_have_count(2)
-        page.get_by_role("checkbox", name="选择本页已停止的环境").click()
+        pick_page = page.get_by_role("checkbox", name="选择本页已停止的环境")
+        pick_page.click()
         page.get_by_role("button", name="批量清理缓存").click()
         expect(modal.locator(".cache-targets li")).to_have_count(2)
         with page.expect_response(ADMIN + "/api/v1/environments/cache-usage") as result:
@@ -300,10 +334,46 @@ def exercise_organization(page, api, group_id, group_name, tag):
         require(result.value.json()["data"] == {"updated": 2})
         modal.wait_for(state="hidden")
         expect(classes).to_have_count(0)
+        with stage("apply browsing settings only to the filtered selection"):
+            # Masking cleared the search. Restore it before selecting this page.
+            search.fill(prefix)
+            expect(chosen).to_have_count(2)
+            expect(
+                page.locator(".profiles tbody tr").filter(has_text=prefix)
+            ).to_have_count(2)
+            pick_page.click()
+            page.get_by_role("button", name="批量设置", exact=True).click()
+            expect(modal).to_have_accessible_name("批量设置")
+            save = modal.get_by_role("button", name="保存", exact=True)
+            expect(save).to_be_disabled()
+            for key, label in (("blockImages", "开启"), ("disableGpu", "停用")):
+                rule = modal.locator(".rule").filter(has=page.locator("#rule-" + key))
+                rule.locator("label").filter(has_text=label).click()
+            limit = modal.locator("#batch-image-limit")
+            limit.fill("2097152")
+            expect(save).to_be_disabled()
+            limit.fill("64")
+            preview = modal.locator(".review li")
+            expect(preview).to_have_count(2)
+            expect(preview.filter(has_text=prefix)).to_have_count(2)
+            with page.expect_response(ADMIN + "/api/v1/console/browsing") as result:
+                save.click()
+            body = result.value.request.post_data_json
+            require(sorted(item["id"] for item in body["items"]) == sorted(created))
+            patch = {"blockImages": True, "imageLimitKiB": 64, "disableGpu": True}
+            require(body["browsing"] == patch)
+            require(result.value.json()["data"] == {"updated": 2})
+            modal.wait_for(state="hidden")
+            expect(classes).to_have_count(0)
         changed = post(api, "environments", ids=created)
         require(
             len(changed) == 2
-            and all(p["groupId"] == group_id and p["tags"] == [tag] for p in changed)
+            and all(
+                p["groupId"] == group_id
+                and p["tags"] == [tag]
+                and p["browsing"] == patch
+                for p in changed
+            )
         )
     finally:
         for ident in created:
@@ -600,6 +670,11 @@ def exercise(page, api, password):
         expect(limit).to_have_value("32")
         expect(dialog).to_contain_text("已加密保存平台账号")
         expect(dialog).to_contain_text("待导入 1 条 Cookie")
+        dialog.get_by_role("button", name="替换账号").click()
+        dialog.get_by_role("button", name="保存环境").click()
+        expect(dialog.locator("#platform-user")).to_be_focused()
+        expect(dialog).to_contain_text("请填写新账号，或选择保留原账号。")
+        dialog.get_by_role("button", name="保留原账号").click()
         dialog.get_by_role("button", name="查看账号").click()
         prompt.locator("#verify-account").fill("wrong-for-test")
         prompt.get_by_role("button", name="查看账号").click()
@@ -615,6 +690,39 @@ def exercise(page, api, password):
         expect(page.locator("#saved-username")).to_have_count(0)
         page.keyboard.press("Escape")
         dialog.wait_for(state="hidden")
+
+    with stage("reuse browsing settings without account or pending cookies"):
+        reused = "Reuse-" + secrets.token_hex(5)
+        row.locator(".profile-link").click()
+        dialog.get_by_role("button", name="复用设置", exact=True).click()
+        expect(dialog).to_have_accessible_name("新建环境")
+        for field in (
+            "#env-name",
+            "#env-platform",
+            "#platform-user",
+            "#platform-password",
+            "#platform-totp",
+            "#urls",
+            ".cookie-row textarea",
+        ):
+            expect(dialog.locator(field)).to_have_value("")
+        dialog.locator("#env-name").fill(reused)
+        with page.expect_response(ADMIN + "/api/v1/environments/create") as result:
+            dialog.get_by_role("button", name="保存环境").click()
+        submitted = result.value.request.post_data_json
+        private = {"id", "revision", "proxyId", "account", "startupCookies"}
+        require(private.isdisjoint(submitted))
+        require(submitted["urls"] == [] and submitted["proxy"] is None)
+        saved = result.value.json()["data"]
+        require(saved["id"] != ident and saved["name"] == reused)
+        require(not saved["hasAccount"] and saved["pendingCookieCount"] == 0)
+        require(saved["browsing"] == browsing and saved["tags"] == profile["tags"])
+        duplicate = page.locator("tbody tr").filter(
+            has=page.get_by_text(reused, exact=True)
+        )
+        duplicate.get_by_title("删除环境").click()
+        dialog.get_by_role("button", name="确认删除").click()
+        duplicate.wait_for(state="detached")
 
     with stage("privacy and activity log"):
         group_search = page.locator(".bb-group-filter input")

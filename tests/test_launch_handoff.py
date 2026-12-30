@@ -327,3 +327,100 @@ async def test_confirmed_human_control_is_preserved_at_deadline(service, early_r
             waiting.cancel()
             await asyncio.gather(waiting, return_exceptions=True)
         await client.stop(info)
+
+
+@pytest.mark.parametrize("first_attached", [False, True])
+async def test_scoped_cleanup_ignores_another_claim_even_after_detach(
+    service, first_attached
+):
+    api, sock = service
+    api.relay._lifetime = 3
+    ident = api.driver.configure(mode="temporary")
+    async with gateway(sock) as client, ClientSession() as http:
+        start = await client.launch(ident, requireAttachment=True)
+        session = api.driver.running[ident]
+        ref = {"id": ident, "instanceId": session.id, "ifStartId": start["startId"]}
+        assert "startId" not in (await client.instances())[0]
+        if first_attached:
+            async with http.ws_connect(start["ws"]) as first:
+                await first.send_str("first")
+                assert await first.receive_str(timeout=2) == "first"
+            await until(lambda: not session.connections)
+        other = await client.connect(ident, instance_id=session.id)
+        assert "startId" not in other
+        async with http.ws_connect(other["ws"]) as ws:
+            await ws.send_str("other")
+            assert await ws.receive_str(timeout=2) == "other"
+            await client.call("/v1/stop", **ref)
+            await client.call("/v1/finish", **ref)
+            assert not session.stopping
+        await until(lambda: not session.connections)
+        await client.call("/v1/stop", **ref)
+        await client.call("/v1/finish", **ref)
+        assert not session.stopping
+        await client.stop(start)
+        assert session.closed.is_set()
+
+
+@pytest.mark.parametrize("connected", [False, True])
+async def test_scoped_rollback_ignores_discovery_and_rejected_guards(
+    service, connected
+):
+    api, sock = service
+    api.relay._lifetime = 3
+    ident = api.driver.configure(mode="resident")
+    async with gateway(sock) as client, ClientSession() as http:
+        start = await client.launch(ident, requireAttachment=True)
+        session = api.driver.running[ident]
+        ref = {"id": ident, "instanceId": session.id}
+        await client.connect(ident)
+        if connected:
+            async with http.ws_connect(start["ws"]) as first:
+                await first.send_str("first")
+                assert await first.receive_str(timeout=2) == "first"
+            await until(lambda: not session.connections)
+        for invalid in (None, 0, "missing"):
+            with pytest.raises(Error, match="invalid_request"):
+                await client.call("/v1/stop", **ref, ifStartId=invalid)
+        with pytest.raises(Error, match="invalid_request"):
+            await client.call("/v1/stop", id=ident, ifStartId=start["startId"])
+        await client.call("/v1/stop", **ref, ifStartId="f" * 32)
+        assert not session.stopping
+        await client.call("/v1/stop", **ref, ifStartId=start["startId"])
+        assert session.closed.is_set()
+
+
+@pytest.mark.parametrize("connected", [False, True])
+async def test_scoped_cleanup_respects_confirmed_control_and_release(
+    service, connected
+):
+    api, sock = service
+    api.relay._lifetime = 3
+    ident = api.driver.configure(mode="temporary")
+    async with gateway(sock) as client, ClientSession() as http:
+        start = await client.launch(ident, requireAttachment=True)
+        session = api.driver.running[ident]
+        ref = {"id": ident, "instanceId": session.id, "ifStartId": start["startId"]}
+        if connected:
+            async with http.ws_connect(start["ws"]) as first:
+                await first.send_str("first")
+                assert await first.receive_str(timeout=2) == "first"
+            await until(lambda: not session.connections)
+        ticket = await control(session, "request", {}, 8)
+        waiting = asyncio.create_task(session.checkpoint())
+        try:
+            await until(lambda: session.phase == "paused")
+            await client.call("/v1/stop", **ref)
+            await client.call("/v1/finish", **ref)
+            assert not session.stopping
+            await control(session, "release", ticket, 8)
+            await asyncio.wait_for(waiting, 2)
+            await client.call("/v1/stop", **ref)
+            assert not session.stopping
+            await client.call("/v1/finish", **ref)
+            assert session.closed.is_set() is connected
+            if not connected:
+                await client.stop(start)
+        finally:
+            waiting.cancel()
+            await asyncio.gather(waiting, return_exceptions=True)

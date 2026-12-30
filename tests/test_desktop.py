@@ -110,7 +110,7 @@ async def test_http_cannot_load_local_extensions(tmp_path, monkeypatch, route):
         session = SimpleNamespace(info=lambda: {})
         launch = AsyncMock(return_value=session)
         monkeypatch.setattr(driver, "launch", launch)
-        api = API(driver, SimpleNamespace(grant=lambda _: {}))
+        api = API(driver, SimpleNamespace(grant=lambda _, **kwargs: {}))
         options = {
             "id": env,
             "extensions": ["/local/extension"],

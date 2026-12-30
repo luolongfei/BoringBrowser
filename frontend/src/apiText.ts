@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 export const apiText: Record<string, string[]> = {
+  "创建状态已变化，请返回列表核对。": [
+    "Creation status changed. Check the profile list.",
+    "建立狀態已變更，請返回清單確認。",
+    "建立狀態有變，請返回列表確認。",
+    "作成状況が変わりました。一覧で確認してください。",
+    "생성 상태가 변경되었습니다. 목록으로 돌아가 확인하세요.",
+  ],
   切换语言: [
     "Switch language",
     "切換語言",

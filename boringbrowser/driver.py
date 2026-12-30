@@ -8,6 +8,7 @@ import shutil
 import tempfile
 import time
 from contextlib import AsyncExitStack, suppress
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from playwright.async_api import Error as PlaywrightError
@@ -119,6 +120,15 @@ async def _debug_endpoint(port_file: Path, timeout=5.0):
         await asyncio.sleep(0.02)
 
 
+@dataclass(slots=True, repr=False)
+class StartOwner:
+    """A scoped SDK may clean up its own launch until someone else takes it."""
+
+    ticket: str | None
+    id: str = field(default_factory=new_id)
+    handed_off: bool = False
+
+
 class Session:
     """Own a single browser process tree. New contexts share its lifetime."""
 
@@ -151,6 +161,7 @@ class Session:
         self.timeout_task = None
         self.connections = set()
         self.attachment_pending = False
+        self.start_owner: StartOwner | None = None
         self._probe = self._probe_id = self._pid_start = None
 
     async def release_route(self, ident, *, remote=False):
@@ -416,6 +427,10 @@ class Session:
             # A confirmed human handoff claims the task, even if it is
             # released before the initial connection ticket expires.
             self.attachment_pending = False
+            if self.start_owner is not None:
+                # The original task may finish after release, but a failed
+                # handshake must never stop a confirmed human handoff.
+                self.start_owner.handed_off = True
             self.phase = "paused"
             self.ready.clear()
         await self.ready.wait()

@@ -63,15 +63,28 @@ def save_maps(store, **changes):
         raise
 
 
+def stopped_profiles(db, running, items, revision):
+    """Check the entire reviewed batch before preparing any changes."""
+    check(isinstance(items, list) and 0 < len(items) <= 100)
+    selected = {}
+    for item in items:
+        check(isinstance(item, dict) and item.keys() == {"id", "revision"})
+        ident = key_id(item["id"])
+        check(ident not in selected)
+        p = db["profiles"].get(ident)
+        check(p, "not_found", 404)
+        check(ident not in running, "environment_busy", 409)
+        check(item["revision"] == revision(p), "profile_changed", 409)
+        selected[ident] = p
+    return selected
+
+
 def organize(db, running, data, revision):
-    """Validate the entire selection before touching the encrypted store."""
-    items = data.get("items")
     check(
         data.keys()
         <= {"items", "groupId", "addTagIds", "removeTagIds", "catalogRevision"}
-        and isinstance(items, list)
-        and 0 < len(items) <= 100
     )
+    selected = stopped_profiles(db, running, data.get("items"), revision)
     # A profile revision contains group/tag IDs. Their displayed names may
     # change independently while the operator is reviewing a batch.
     check(
@@ -92,20 +105,49 @@ def organize(db, running, data, revision):
         "invalid_tags",
     )
     changes = {}
-    seen = set()
-    for item in items:
-        check(isinstance(item, dict) and item.keys() == {"id", "revision"})
-        ident = key_id(item["id"])
-        check(ident not in seen)
-        seen.add(ident)
-        p = db["profiles"].get(ident)
-        check(p, "not_found", 404)
-        check(ident not in running, "environment_busy", 409)
-        check(item["revision"] == revision(p), "profile_changed", 409)
+    for ident, p in selected.items():
         tags = merge_tags(p["tags"], add, remove)
         group = data.get("groupId", p["groupId"])
         if group != p["groupId"] or tags != p["tags"]:
             changes[ident] = {**p, "groupId": group, "tags": tags}
+    return changes
+
+
+def batch_browsing(db, running, data, revision):
+    from .browsing import merge_browsing
+
+    check(data.keys() == {"items", "browsing"})
+    patch = data["browsing"]
+    check(
+        isinstance(patch, dict)
+        and patch
+        and patch.keys()
+        <= {
+            "muteAudio",
+            "limitAutoplay",
+            "blockMedia",
+            "blockNotifications",
+            "memorySaver",
+            "blockTranslation",
+            "blockPasswordPrompt",
+            "disableGpu",
+            "blockImages",
+            "imageLimitKiB",
+        }
+        and ("imageLimitKiB" not in patch or "blockImages" in patch),
+        "invalid_browsing",
+    )
+    # Choosing an image policy replaces any per-profile threshold. Unselected
+    # image settings stay untouched. merge_browsing validates types and bounds.
+    if "blockImages" in patch:
+        patch = {"imageLimitKiB": 0, **patch}
+    changes = {}
+    selected = stopped_profiles(db, running, data["items"], revision)
+    for ident, p in selected.items():
+        saved = p.get("browsing", {})
+        updated = merge_browsing(saved, patch)
+        if updated != saved:
+            changes[ident] = {**p, "browsing": updated}
     return changes
 
 
@@ -189,12 +231,38 @@ class API:
         self._checking_proxy = False
         self._next_check = 0.0
         self._revision_key = secrets.token_bytes(32)
+        self._creates: dict[str, tuple[str, str, str] | None] = {}
 
     def _revision(self, value):
         # Detect edits to hidden fields without publishing a guessable digest
         # of credentials. Tokens expire when the owning driver restarts.
         body = json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
         return hmac.digest(self._revision_key, body, "sha256").hex()
+
+    def _new_create_token(self):
+        # Only open create drawers allocate a receipt. Expired or evicted
+        # tokens fail closed, including after a driver restart.
+        if len(self._creates) >= 256:
+            del self._creates[next(iter(self._creates))]
+        token = secrets.token_hex(32)
+        self._creates[token] = None
+        return token
+
+    def _create_receipt(self, profiles, token, fingerprint):
+        check(isinstance(token, str) and token in self._creates, "create_conflict", 409)
+        receipt = self._creates[token]
+        if receipt is None:
+            return None
+        ident, expected, revision = receipt
+        saved = profiles.get(ident)
+        check(
+            saved is not None
+            and expected == fingerprint
+            and revision == self._revision(saved),
+            "create_conflict",
+            409,
+        )
+        return saved
 
     async def dispatch(self, path, d, scope, admin=False):
         check(isinstance(d, dict))
@@ -268,7 +336,8 @@ class API:
             check("account" not in params or admin, "forbidden", 403)
             for p in rows:
                 writable(p)
-            if compat:
+            # The dedicated proxy endpoint replaces the entire route.
+            if compat and path != "/browser/proxy/update":
                 if not params:
                     return [view(p) for p in rows]
                 updated = [
@@ -301,9 +370,10 @@ class API:
                 command, fields = tag_command(d, db, self._revision)
                 catalog(command, fields, drv.store, get, writable)
             return tag_list(db, self._revision)
-        if path == "/v1/console/organize":
+        if path in ("/v1/console/organize", "/v1/console/browsing"):
             check(admin and scope == "*", "forbidden", 403)
-            changes = organize(db, running, d, self._revision)
+            update = organize if path == "/v1/console/organize" else batch_browsing
+            changes = update(db, running, d, self._revision)
             if changes:
                 save_maps(drv.store, profiles={**profiles, **changes})
             return {"updated": len(changes)}
@@ -337,7 +407,15 @@ class API:
             from .proxy_check import available
 
             check(admin, "forbidden", 403)
+            check(type(d.get("newProfile", False)) is bool)
+            if d.get("newProfile"):
+                check(scope == "*", "forbidden", 403)
             return {
+                **(
+                    {"createToken": self._new_create_token()}
+                    if d.get("newProfile")
+                    else {}
+                ),
                 "system": platform.system(),
                 "arch": platform.machine(),
                 "tags": [tag.copy() for tag in db["tags"].values()],
@@ -346,15 +424,17 @@ class API:
                 ],
                 "canCheckProxy": available(),
             }
-        if path in ("/v1/proxies/create", "/v1/proxies/delete"):
+        if path in ("/v1/proxies/create", "/v1/proxies/update", "/v1/proxies/delete"):
             check(admin, "forbidden", 403)
-            updated = proxies.copy()
             if path == "/v1/proxies/create":
                 record = proxy_library.create_record(proxies, d, snapshot)
-                updated[record["id"]] = record
+                updated = {**proxies, record["id"]: record}
+            elif path == "/v1/proxies/update":
+                record, updated = proxy_library.update_record(proxies, d, snapshot)
             else:
                 check(d.keys() == {"id"})
                 record = proxy_library.lookup(proxies, d["id"])
+                updated = proxies.copy()
                 del updated[record["id"]]
             save_maps(drv.store, proxyLibrary=updated)
             return proxy_library.record_view(record)
@@ -415,6 +495,12 @@ class API:
             next_order = order.copy()
             if path in ("/group/edit", "/group/add"):
                 check(
+                    d.keys() <= {"id", "groupName", "sortNum", "catalogRevision"},
+                    "unsupported_field",
+                )
+                if path == "/group/add":
+                    check(g in (None, ""))
+                check(
                     isinstance(name, str)
                     and 0 < len(name.strip()) <= 100
                     and name.strip().isprintable()
@@ -445,6 +531,7 @@ class API:
                         next_order[g] = value
                 next_groups[g] = name.strip()
             elif path == "/group/delete":
+                check(d.keys() <= {"id", "catalogRevision"})
                 group_check(g)
                 check(
                     g != "default"
@@ -481,9 +568,17 @@ class API:
             if path == "/browser/add":
                 check(d.get("id") in (None, ""))
         if path in ("/v1/environments/create", "/browser/add") or (
-            path == "/browser/update" and not d.get("id")
+            path == "/browser/update" and d.get("id") in (None, "")
         ):
+            token = None
             if path == "/v1/environments/create":
+                if "createToken" in d:
+                    check(admin and scope == "*", "forbidden", 403)
+                    d = d.copy()
+                    token = d.pop("createToken")
+                    fingerprint = self._revision(d)
+                    if previous := self._create_receipt(profiles, token, fingerprint):
+                        return view(previous)
                 d = reviewed_fields(d, db, admin and scope == "*")
             params = (
                 proxy_library.resolve(d, proxies, admin)
@@ -492,7 +587,15 @@ class API:
             )
             group_check(params.get("groupId", "default"))
             check("account" not in params or admin, "forbidden", 403)
-            return view(drv.store.put(params))
+            # No await between checking the receipt and publishing the durable write.
+            profile = drv.store.put(params)
+            if token is not None:
+                self._creates[token] = (
+                    profile["id"],
+                    fingerprint,
+                    self._revision(profile),
+                )
+            return view(profile)
         if path in ("/v1/environments/edit", "/browser/update", "/browser/modify"):
             if admin and path == "/v1/environments/edit" and "revision" in d:
                 p = snapshot(d.get("id"))
@@ -655,10 +758,8 @@ class API:
             if headed:
                 opts["headed"] = True
             s = await drv.launch(p["id"], **opts)
-            connection = (
-                self.relay.grant(s, require_attachment=True)
-                if require_attachment
-                else self.relay.grant(s)
+            connection = self.relay.grant(
+                s, start=True, require_attachment=require_attachment
             )
             return {**s.info(), **connection}
         if path == "/v1/context-route":
@@ -685,22 +786,48 @@ class API:
             resume_resident(s)
             return {**s.info(), **self.relay.grant(s)}
         if path in ("/v1/stop", "/v1/finish", "/browser/close"):
+            if path == "/browser/close":
+                check(d.keys() in ({"id"}, {"id", "instanceId"}))
             p = get(d.get("id"))
             if path == "/browser/close" and p["id"] not in running:
                 return {}
             s = target(p)
+            if "ifStartId" in d:
+                start = d["ifStartId"]
+                check(
+                    d.get("instanceId") == s.id
+                    and isinstance(start, str)
+                    and re.fullmatch("[0-9a-f]{32}", start)
+                )
+                owner = s.start_owner
+                if owner is None or not hmac.compare_digest(start, owner.id):
+                    return {}
+                if path == "/v1/stop":
+                    if owner.handed_off or s.phase not in (
+                        "running",
+                        "pause_requested",
+                    ):
+                        return {}
+                elif owner.ticket is not None or s.phase not in (
+                    "running",
+                    "pause_requested",
+                ):
+                    return {}
             if path == "/v1/finish":
                 await s.finish()
             else:
                 await s.stop()
             return {}
         if path in ("/browser/close/all", "/browser/close/byseqs", "/v1/stop-all"):
-            rows = list(visible())
             if path == "/browser/close/byseqs":
-                seqs = d.get("seqs")
+                check(d.keys() == {"seqs"})
+                seqs = d["seqs"]
                 check(isinstance(seqs, list) and all(type(i) is int for i in seqs))
                 wanted = set(seqs)
-                rows = [s for s in rows if s.profile["seq"] in wanted]
+                rows = [s for s in visible() if s.profile["seq"] in wanted]
+            else:
+                check(not d)
+                rows = list(visible())
             await asyncio.gather(*(s.stop() for s in rows))
             return {"closed": len(rows)}
         if path == "/browser/closing/reset":
@@ -738,8 +865,15 @@ class API:
 
             return format_cookies(d.get("cookie"), d.get("hostname"))
         if path.startswith(("/browser/cookies/", "/v1/cookies/")):
+            action = path.split("/")[-1]
+            if path.startswith("/browser/"):
+                check(path.count("/") == 3 and len(d.keys() & {"id", "browserId"}) == 1)
+                fields = {"id", "browserId", "instanceId", "context"}
+                if action == "set":
+                    fields.add("cookies")
+                check(d.keys() <= fields)
             s = target(get(d.get("browserId", d.get("id"))))
-            return await cookies(s, path.split("/")[-1], d)
+            return await cookies(s, action, d)
         if path in ("/v1/preview", "/browser/fingerprint/random"):
             return {"size": choose_size()}
         if path.startswith(("/browserTag/", "/extralog/")):
@@ -764,15 +898,28 @@ def catalog(path, d, store, get, writable):
     if action == "detail" and not tags:
         check(ident in rows, "not_found", 404)
         return rows[ident].copy()
+    # Preserve the greatest issued ID even when deleting the last row of a
+    # legacy store. A delayed delete must never target a later insertion.
+    sequence = None
+    if not tags:
+        sequence = max(store.data.get("recordSeq", 0), max(map(int, rows), default=0))
     rows = rows.copy()
     if action in ("create" if tags else "add", "update"):
+        fields = ("tagName", "tagColor") if tags else LOG_FIELDS
         if action == "update":
             check(ident in rows, "not_found", 404)
-        else:
-            ident = (
-                new_id() if tags else str(max((int(i) for i in rows), default=0) + 1)
+            check(
+                d.keys() <= {"id", *fields} and d.keys() & set(fields),
+                "unsupported_field",
             )
-        fields = ("tagName", "tagColor") if tags else LOG_FIELDS
+        else:
+            check(d.keys() <= set(fields), "unsupported_field")
+            if tags:
+                ident = new_id()
+            else:
+                sequence += 1
+                check(sequence < 2**53)
+                ident = str(sequence)
         if not tags:
             check(all(isinstance(d[key], str) for key in fields if key in d))
             if action == "add":
@@ -781,8 +928,6 @@ def catalog(path, d, store, get, writable):
                         k in d for k in ("log_name", "log_key", "log_type", "log_value")
                     )
                 )
-            else:
-                check(d.keys() & set(fields), "unsupported_field")
         entry = {
             **rows.get(ident, {}),
             **{k: d[k] for k in fields if k in d},
@@ -798,7 +943,12 @@ def catalog(path, d, store, get, writable):
             )
         rows[ident] = entry
     elif action == "delete":
-        remove = set(selected_ids(d, limit=20)) if tags and "ids" in d else {ident}
+        if tags:
+            check(d.keys() in ({"id"}, {"ids"}))
+            remove = {key_id(d["id"])} if "id" in d else set(selected_ids(d, limit=20))
+        else:
+            check(d.keys() == {"id"})
+            remove = {ident}
         check(remove <= rows.keys(), "not_found", 404)
         if tags:
             check(
@@ -809,8 +959,14 @@ def catalog(path, d, store, get, writable):
         for key in remove:
             del rows[key]
     elif action == "clear" and not tags:
+        check(not d)
         rows.clear()
     elif action == "updateRelation" and tags:
+        changes = {"addTagIds", "removeTagIds"}
+        check(
+            d.keys() <= changes | {"browserId"} and d.keys() & changes,
+            "unsupported_field",
+        )
         p = get(d.get("browserId"))
         writable(p)
         add, remove = (
@@ -829,5 +985,8 @@ def catalog(path, d, store, get, writable):
         return {}
     else:
         raise Error("unsupported", 501)
-    save_maps(store, **{table: rows})
+    if tags:
+        save_maps(store, tags=rows)
+    else:
+        save_maps(store, records=rows, recordSeq=sequence)
     return rows.get(ident, {}).copy()

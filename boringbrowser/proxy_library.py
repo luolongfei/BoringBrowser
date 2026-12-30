@@ -20,7 +20,9 @@ def lookup(records, ident):
     return item
 
 
-def create_record(records, data, get_profile):
+def create_record(records, data, get_profile, *, previous=None):
+    if previous is not None and data.keys() == {"name"}:
+        data = {**data, "proxy": previous["proxy"]}
     check(data.keys() in ({"name", "proxy"}, {"name", "profileId", "revision"}))
     name = data["name"]
     check(
@@ -28,21 +30,39 @@ def create_record(records, data, get_profile):
         "invalid_proxy_name",
     )
     name = name.strip()
+    folded = name.casefold()
     check(
         not any(
-            entry["name"].casefold() == name.casefold() for entry in records.values()
+            entry is not previous and entry["name"].casefold() == folded
+            for entry in records.values()
         ),
         "proxy_name_taken",
         409,
     )
-    check(len(records) < 1000, "proxy_library_full", 409)
+    check(previous is not None or len(records) < 1000, "proxy_library_full", 409)
     route = proxy_config(
         get_profile(data["profileId"])["proxy"]
         if "profileId" in data
         else data["proxy"]
     )
     check(route, "invalid_proxy")
-    return {"id": new_id(), "name": name, "proxy": route}
+    ident = new_id()
+    check(ident not in records, "operation_failed", 502)
+    return {"id": ident, "name": name, "proxy": route}
+
+
+def update_record(records, data, get_profile):
+    # Drafts refer to an immutable snapshot. Rotate its ID even for a rename,
+    # retaining the display position and all other snapshots.
+    check("id" in data)
+    fields = data.copy()
+    previous = lookup(records, fields.pop("id"))
+    record = create_record(records, fields, get_profile, previous=previous)
+    updated = dict(
+        (record["id"], record) if item is previous else (ident, item)
+        for ident, item in records.items()
+    )
+    return record, updated
 
 
 def resolve(data, records, admin):

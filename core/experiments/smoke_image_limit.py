@@ -3,6 +3,7 @@
 
 import argparse
 import gzip
+import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
@@ -69,6 +70,9 @@ def probe(ctx, origin, executable_path, limit, patched):
         executable_path=executable_path, chromium_sandbox=True, **options
     )
     try:
+        version = os.environ.get("BB_EXPECTED_VERSION")
+        if version and browser.version != version:
+            raise RuntimeError("Unexpected Chromium version")
         page = browser.new_page()
         page.goto(origin)
         results = page.evaluate(

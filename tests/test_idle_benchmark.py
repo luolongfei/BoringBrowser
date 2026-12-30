@@ -20,6 +20,7 @@ async def test_reject_invalid_parameters(rounds, seconds):
         await bench.run(rounds, seconds)
 
 
+@pytest.mark.measure
 async def test_real_release_and_relaunch(capsys):
     assert await bench.main(["--rounds", "1", "--idle-seconds", "0.1"]) == 0
     result = json.loads(capsys.readouterr().out)

@@ -44,7 +44,7 @@ The partitioned build can include `image_limit` at link time. To reproduce it lo
 
 A [separate job](../.github/workflows/chromium-verify.yml) builds a portable archive with Chromium, runtime resources, notices, matching project source and upstream pins. It tests the archive in a network-isolated container. The intermediate Debian package contains upstream repository maintenance scripts. Do not install it.
 
-To repeat only packaging and tests, open **Check packaged Chromium** on `main`. Set `candidate_run` to the completed build ID. The candidate must still be retained. `origin.txt` records the build and verification revisions.
+To repeat only packaging and tests, open **Check packaged Chromium** on `main`. Set `candidate_run` to the completed build ID. The candidate must still be retained. Enable `measure` for image and browser resource benchmarks after functional verification. `origin.txt` records the build and verification revisions.
 
 ## Run a verified candidate
 

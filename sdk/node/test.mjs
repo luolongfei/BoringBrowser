@@ -410,6 +410,7 @@ try {
 }
 await assert.rejects(unavailable.launch("test"), /driver_disconnected/);
 await checkClosingAttachments();
+await import("./test-connection.mjs");
 assert(!require.cache[playwrightEntry]);
 
 // A local test may inherit the developer's desktop configuration.

@@ -3,11 +3,12 @@
 
 import os
 import re
+from ipaddress import IPv6Address
 from urllib.parse import urlsplit
 
 from .browsing import MAX_IMAGE_KIB, merge_browsing
 from .preferences import normalize_preferences
-from .settings import Error, check, key_id, validate_profile
+from .settings import Error, check, key_id, proxy_config, validate_profile
 from .startup import normalize_startup
 
 _BROWSING_FIELDS = {
@@ -71,9 +72,32 @@ _WINDOW_FIELDS = {
 }
 
 
+def _proxy_endpoint(proxy):
+    address = urlsplit(proxy_config(proxy)["server"])
+    host = address.hostname
+    if ":" in host:
+        try:
+            host = IPv6Address(host)
+        except ValueError:
+            raise Error("invalid_proxy") from None
+    return address.scheme, host, address.port
+
+
 def merge_window_fields(profile, params, data):
     """Apply a BitBrowser patch to one profile, preserving unspecified settings."""
     result = {**profile, **params}
+    # Detail and list omit credentials. Reuse only this profile's original
+    # route, never copy its secrets into a new address or the shared patch.
+    saved = profile.get("proxy")
+    if (
+        params.get("proxy")
+        and saved
+        and saved.get("username")
+        and "proxyUserName" not in data
+        and "proxyPassword" not in data
+        and _proxy_endpoint(saved) == _proxy_endpoint(params["proxy"])
+    ):
+        result["proxy"] = saved.copy()
     # A URL can itself contain ",https://". Only the original array tells us
     # where its entries end, and each window in a batch can differ.
     if "urls" in params and data["url"] == ",".join(profile["urls"]):

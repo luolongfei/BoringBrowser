@@ -1,5 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-only
 export const organizeText: Record<string, string[]> = {
+  批量设置: ["Bulk settings", "批次設定", "批量設定", "一括設定", "일괄 설정"],
+  不变: ["Keep", "不變", "不變", "変更なし", "유지"],
+  开启: ["On", "開啟", "開啟", "オン", "켜기"],
+  停用: ["Off", "停用", "停用", "オフ", "끄기"],
+  拦截全部: [
+    "Block all",
+    "全部封鎖",
+    "全部封鎖",
+    "すべてブロック",
+    "모두 차단",
+  ],
+  "请刷新列表确认结果。": [
+    "Refresh the list to verify the changes.",
+    "請重新整理清單以確認結果。",
+    "請重新整理列表以確認結果。",
+    "一覧を更新して結果を確認してください。",
+    "목록을 새로 고쳐 결과를 확인하세요.",
+  ],
   "驱动数据卷可用 {free} / {total}": [
     "Driver volume · {free} free of {total}",
     "驅動程式資料磁碟區可用 {free} / {total}",

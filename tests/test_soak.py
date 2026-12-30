@@ -71,6 +71,7 @@ async def test_failed_launch_is_sanitized(monkeypatch, capsys):
     assert result["temporary"][0]["leftovers"]["processes"] is None
 
 
+@pytest.mark.measure
 async def test_live_temporary_cycles_and_resident_reuse(capsys):
     assert await soak.main(["--count", "1", "--rounds", "2", "--seconds", "1"]) == 0
     result = json.loads(capsys.readouterr().out)

@@ -6,6 +6,8 @@
 - 同时检查 HTTP 状态和 `success`。成功读取 `data`。业务错误可能返回 HTTP 200 和 `success: false`，详见 `code`、`msg`。
 - `id` 指环境，`instanceId` 指本次启动。密钥按组授权，运行中禁止编辑或删除环境。
 - 分页从 0 开始，默认 10 条，上限 100 条。
+- 通用编辑回写相同的代理协议、主机和端口时，同时省略 `proxyUserName` 和 `proxyPassword` 会保留各窗口自己的认证。两项都传空字符串可清除。切换地址不沿用旧凭据。
+- 分组和标签写入拒绝冲突目标与未知字段。更新标签关系需传 `addTagIds` 或 `removeTagIds`。
 
 ## 窗口和辅助功能 · 35 条
 
@@ -26,10 +28,10 @@
 | `/windowbounds` | 部分 | [本机 X11](desktop.md) 宫格或斜排。`ids` 优先于 `seqlist`。仅授权范围内的可见窗口。 |
 | `/windowbounds/flexable` | 部分 | 按屏幕工作区自适应排列。省略 `seqlist` 或传 `[]` 选中全部授权窗口。 |
 | `/browser/group/update` | 基础实现 | 按 `browserIds` 移动到 `groupId`，源和目标分组都需授权。 |
-| `/browser/proxy/update` | 部分 | 支持直连和自定义 HTTP、HTTPS、SOCKS5 认证。传 `isIpv6` 时须与主机地址一致。接受 `ipCheckService` 字符串，但不查询 IP。拒绝动态提取。 |
+| `/browser/proxy/update` | 部分 | 替换整条连接配置。支持直连和自定义 HTTP、HTTPS、SOCKS5 认证。传 `isIpv6` 时须与主机地址一致。接受 `ipCheckService` 字符串，但不查询 IP。拒绝动态提取。 |
 | `/browser/remark/update` | 基础实现 | 按 `browserIds` 批量保存 `remark`。 |
 | `/browser/close/byseqs` | 基础实现 | 接收整数数组 `seqs`，仅关闭授权范围内匹配的可见实例。 |
-| `/browser/close/all` | 部分 | 关闭授权组内所有可见实例，含人工打开的窗口。返回关闭数量。 |
+| `/browser/close/all` | 部分 | 只接受 `{}`。关闭授权组内所有可见实例，含人工打开的窗口。返回关闭数量。 |
 | `/browser/pids` | 基础实现 | 返回所选可见窗口 ID 到浏览器进程号的映射。 |
 | `/browser/pids/all` | 基础实现 | 返回 CDP 仍连接且通过进程探活的授权窗口 PID。 |
 | `/browser/pids/alive` | 基础实现 | 按 `ids` 筛选并探活，空数组返回空映射。 |
@@ -51,7 +53,7 @@
 
 ### 窗口设置
 
-同一写请求只能使用一种目标字段（`id`、`ids` 或 `browserIds`）。混用时整批拒绝。
+关闭窗口、删除标签和 Cookie 读写遇到多余字段或冲突目标会拒绝请求。Cookie 读写只选 `id` 或 `browserId`，可加 `instanceId` 和 `context`。仅 `set` 接收 `cookies`。窗口写入只选 `id`、`ids` 或 `browserIds`。
 
 新增、修改和批量修改共用以下字段。只提交要改的字段。布尔开关传 `true` 或 `false`，省略时保留各窗口原值。列表和详情返回保存的设置。
 
@@ -109,7 +111,7 @@
 | `/browserTag/list` | 基础实现 | 返回本地标签数组。 |
 | `/browserTag/create` | 基础实现 | 名称 1–50 字符，颜色为 `#RRGGBB`，标签上限 20 个。 |
 | `/browserTag/update` | 基础实现 | 按 ID 更新标签名称或颜色。 |
-| `/browserTag/delete` | 基础实现 | 接受 `ids` 或单个 `id`。任一标签仍被使用或不存在，整批拒绝。 |
+| `/browserTag/delete` | 基础实现 | 接受 1–20 项的 `ids` 或单个 `id`。任一标签仍被使用或不存在，整批拒绝。 |
 | `/browserTag/updateRelation` | 基础实现 | 按 `browserId` 增删标签。保留旧顺序，按传入顺序追加。拒绝未知 ID 和增删冲突。最多 3 个，历史超限允许删减。 |
 
 ## 本地库 · 6 条
@@ -121,9 +123,9 @@
 | `/extralog/list` | 基础实现 | 支持 `page_size`、`search_key`、`search_value` 模糊查询和 `order_by`。默认 ID 降序。 |
 | `/extralog/add` | 基础实现 | 必填 `log_name`、`log_key`、`log_type`、`log_value`，可含描述、备注和附加信息。 |
 | `/extralog/update` | 基础实现 | 按记录 ID 修改所传字段。 |
-| `/extralog/delete` | 基础实现 | 按记录 ID 删除单条本地记录。 |
+| `/extralog/delete` | 基础实现 | 按记录 ID 删除单条本地记录。升级后，删除或清空不再重用旧 ID。 |
 | `/extralog/detail` | 部分 | 返回已保存字段和 UTC 创建时间，旧记录可能无时间。不提供平台用户身份。 |
-| `/extralog/clear` | 基础实现 | 清空本地库全部记录，无法撤销。 |
+| `/extralog/clear` | 基础实现 | 只接受 `{}`。清空本地库全部记录，无法撤销。 |
 
 ## 旧版与调用方扩展 · 2 条
 
@@ -131,7 +133,7 @@
 
 | POST 路径 | 状态 | 行为与差异 |
 | --- | --- | --- |
-| `/browser/update` | 部分 | 兼容旧版合并入口。有 ID 时修改，未提供 ID 时创建。字段限制同新增及修改接口。 |
+| `/browser/update` | 部分 | 兼容旧版合并入口。指定有效 ID 时修改。仅省略 ID、传 `null` 或空字符串时创建。字段限制同新增及修改接口。 |
 | `/browser/opened/ids` | 基础实现 | 调用方扩展，返回授权范围内可见的窗口 ID 数组。未计入当前四页官方路径。 |
 
 [接口实现](../boringbrowser/api.py) · [字段映射](../boringbrowser/compat.py) · [基础测试](../tests/test_compat.py) · [兼容性测试](../tests/test_compat_extra.py)

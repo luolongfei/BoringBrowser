@@ -1,4 +1,4 @@
-"""Remote SDK. HTTP manages instances and Playwright controls pages.
+"""Remote SDK. HTTP manages instances. Use Playwright or direct CDP for pages.
 
 Use "async with Client(url, key) as client" to pool HTTP connections.
 The original one-shot methods still return the server's JSON data::
@@ -13,6 +13,7 @@ client.connect(env["id"])) to reconnect without changing its lifetime.
 """
 
 import asyncio
+import re
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from copy import deepcopy
 from urllib.parse import urlsplit
@@ -25,6 +26,7 @@ from aiohttp import (
     DummyCookieJar,
 )
 
+from ._cdp import CDPConnection
 from ._lifecycle import acquire_context, protected, rollback
 from .preferences import context_options
 from .settings import Error, check, proxy_config
@@ -39,7 +41,7 @@ _WAITS = {
 
 
 def _ref(session):
-    if isinstance(session, (RemoteSession, _Snapshot)):
+    if isinstance(session, (RemoteSession, CDPConnection, _Snapshot)):
         return session._identity.copy()
     return {"id": session["id"], "instanceId": session["instanceId"]}
 
@@ -49,6 +51,7 @@ class _Snapshot(dict):
 
     def __init__(self, info):
         super().__init__(deepcopy(info))
+        self.pop("startId", None)
         self._identity = _ref(info)
 
 
@@ -90,6 +93,7 @@ class Client:
         self._http = None
         self._wait_pools = None
         self._one_shots = set()
+        self._opening_cdp = {}
         self._closing = None
         self._generation = object()
 
@@ -118,11 +122,21 @@ class Client:
         """Withdraw pending work and keep already delivered CDP sessions alive."""
         # Even a one-shot start may have left HTTP and still be attaching.
         self._generation = object()
-        if self._http is not None or self._one_shots:
+        if self._http is not None or self._one_shots or self._opening_cdp:
             stack = AsyncExitStack()
             if self._closing is not None:
                 # A new one-shot request may start while a previous close drains.
                 stack.push_async_callback(protected, self._closing)
+            if self._opening_cdp:
+                pending, self._opening_cdp = self._opening_cdp, {}
+                # A transport callback cannot join its own handshake.
+                pending.pop(asyncio.current_task(), None)
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    stack.push_async_callback(
+                        protected, asyncio.gather(*pending.values())
+                    )
             if self._http is not None:
                 for pool in (self._http, *self._wait_pools.values()):
                     stack.push_async_callback(pool.close)
@@ -372,8 +386,30 @@ class Client:
             await protected(stack.aclose())
 
     @asynccontextmanager
-    async def task(self, env, **options):
+    async def attach_cdp(self, session):
+        """Borrow one ticket for direct CDP commands, disconnect on exit."""
+        generation = self._generation
+        link = CDPConnection(self, _Snapshot(_check_instance(session)))
+        try:
+            await link._open()
+            self._check_opening(generation)
+            yield link
+        except BaseException as primary:
+            await rollback(link._close(), primary)
+            raise
+        else:
+            await protected(link._close())
+
+    def task(self, env, **options):
         """Launch and finish automatically. Release a failed new attachment."""
+        return self._task(env, options, self.attach)
+
+    def cdp_task(self, env, **options):
+        """Launch a command-only task without a Playwright helper process."""
+        return self._task(env, options, self.attach_cdp)
+
+    @asynccontextmanager
+    async def _task(self, env, options, attach):
         check(isinstance(env, str) and env)
         # Allow cancellation to withdraw a busy-environment wait. Once the
         # driver replies, cleanup must be joined even on a second cancellation.
@@ -382,19 +418,33 @@ class Client:
         generation = self._generation
         info = _check_instance(await self.launch(env, **options), env)
         identity = _ref(info)
+        start = info.get("startId")
+        if "startId" in info:
+            check(
+                isinstance(start, str) and re.fullmatch("[0-9a-f]{32}", start),
+                "invalid_response",
+                502,
+            )
+
+        def release(delivered):
+            if start is not None:
+                path = "/v1/finish" if delivered else "/v1/stop"
+                return self.call(path, **identity, ifStartId=start)
+            # Drivers before 0.3.6 only support generation-pinned cleanup.
+            return (self.finish if delivered else self.stop)(identity)
+
         attached = False
         try:
             self._check_opening(generation)
-            async with self.attach(info) as session:
+            async with attach(info) as session:
                 self._check_opening(generation)
                 attached = True
                 yield session
         except BaseException as primary:
-            cleanup = self.finish if attached else self.stop
-            await rollback(cleanup(identity), primary)
+            await rollback(release(attached), primary)
             raise
         else:
-            await protected(self.finish(identity))
+            await protected(release(True))
 
 
 class RemoteSession:

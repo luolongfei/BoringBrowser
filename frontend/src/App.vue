@@ -49,11 +49,15 @@ import ToastHost from "./ToastHost.vue";
 import ThemeButton from "./ThemeButton.vue";
 import LanguageSwitcher from "./LanguageSwitcher.vue";
 import EnvironmentList from "./EnvironmentList.vue";
+import { reusableSettings, type ReusableSettings } from "./reusableSettings";
 const Workspace = defineAsyncComponent(() => import("./Workspace.vue"));
 const ResourceDrawer = defineAsyncComponent(
   () => import("./ResourceDrawer.vue"),
 );
 const TagManager = defineAsyncComponent(() => import("./TagManager.vue"));
+const BrowsingDrawer = defineAsyncComponent(
+  () => import("./BrowsingDrawer.vue"),
+);
 const OrganizeDrawer = defineAsyncComponent(
   () => import("./OrganizeDrawer.vue"),
 );
@@ -112,10 +116,18 @@ const groups = ref<Group[]>([]),
   query = ref("");
 
 const search = ref<HTMLInputElement>();
+const preset = shallowRef<ReusableSettings>();
 type Action =
   "details" | "view" | "cookies" | "stop" | "cache" | "delete" | "edit" | "id";
 const modal = ref<
-    Action | "resources" | "tags" | "organize" | "group" | "deleteGroup" | ""
+    | Action
+    | "resources"
+    | "tags"
+    | "browsing"
+    | "organize"
+    | "group"
+    | "deleteGroup"
+    | ""
   >(""),
   selected = ref<Env>(),
   groupName = ref(""),
@@ -251,6 +263,7 @@ const heading = computed(() =>
           delete: "删除环境",
           cookies: "管理 Cookie",
           organize: "批量整理",
+          browsing: "批量设置",
           tags: "标签管理",
           resources: "资源用量",
           edit: "",
@@ -276,6 +289,7 @@ function close() {
   modal.value = "";
   error.value = "";
   selected.value = undefined;
+  preset.value = undefined;
   selection.value = [];
   measuredProfiles.value = [];
   selectedCatalog.value = "";
@@ -296,7 +310,12 @@ function show(e: Env | undefined, key: Action) {
   modal.value = key;
   context.value = "default";
 }
-function openBatch(rows: Env[], kind: "organize" | "cache") {
+function reuseSettings(env: Env) {
+  if (!allowDetails() || loading.value) return;
+  show(undefined, "edit");
+  preset.value = reusableSettings(env);
+}
+function openBatch(rows: Env[], kind: "organize" | "cache" | "browsing") {
   if (!allowDetails() || loading.value || !rows.length) return;
   if (kind === "organize" && !catalogRevision) {
     void run(refresh, false);
@@ -307,11 +326,11 @@ function openBatch(rows: Env[], kind: "organize" | "cache") {
   selectedCatalog.value = catalogRevision;
   modal.value = kind;
 }
-function organized(updated: number) {
-  if (!auth.value || modal.value !== "organize") return;
+function batchSaved(kind: "organize" | "browsing", updated: number) {
+  if (!auth.value || modal.value !== kind) return;
   envList.value?.clearSelection();
   close();
-  record("批量整理");
+  record(kind === "organize" ? "批量整理" : "批量设置");
   notify(t("已更新 {n} 个环境", { n: updated }));
   void run(refresh, false);
 }
@@ -874,6 +893,7 @@ const blankTitle = computed(() =>
           :rows="rows"
           :masked="masked"
           @organize="openBatch($event, 'organize')"
+          @browsing="openBatch($event, 'browsing')"
           @caches="openBatch($event, 'cache')"
           :loading="loading"
           :starting="starting"
@@ -900,6 +920,7 @@ const blankTitle = computed(() =>
         v-if="modal === 'edit'"
         v-model:masked="masked"
         :profiles="envs"
+        :preset="preset"
         :selected="selected"
         :groups="groups"
         :group="group"
@@ -927,7 +948,14 @@ const blankTitle = computed(() =>
         :catalog-revision="selectedCatalog"
         :groups="displayGroups"
         @dismiss="close"
-        @saved="organized"
+        @saved="batchSaved('organize', $event)"
+      />
+      <BrowsingDrawer
+        v-else-if="modal === 'browsing'"
+        v-model:masked="masked"
+        :rows="selection"
+        @dismiss="close"
+        @saved="batchSaved('browsing', $event)"
       />
       <PanelDrawer
         v-else-if="
@@ -981,6 +1009,9 @@ const blankTitle = computed(() =>
         <template v-if="modal !== 'view'" #footer="{ dismiss }">
           <div v-if="modal === 'details'" class="actions">
             <AButton @click="dismiss">{{ t("关闭") }}</AButton>
+            <AButton :disabled="loading" @click="reuseSettings(selected)">{{
+              t("复用设置")
+            }}</AButton>
             <AButton
               type="primary"
               @click="show(selected, selected?.instance ? 'view' : 'edit')"

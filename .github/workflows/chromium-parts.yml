@@ -152,7 +152,7 @@ jobs:
           git apply --check "$patch"
           git apply "$patch"
           git diff --check -- third_party/blink/renderer/platform/loader/fetch/resource_loader.cc
-          (cd "$(dirname "$patch")" && sha256sum "$(basename "$patch")") > "$BB_BUILD_ROOT/report/experiment.sha256"
+          (cd "$(dirname "$patch")" && sha256sum "$(basename "$patch")") > "$BB_BUILD_ROOT/report/image-limit-applied.sha256"
       - name: Check restored caches against an initial subset of the full build
         run: |
           ccache --zero-stats

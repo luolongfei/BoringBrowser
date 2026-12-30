@@ -14,6 +14,8 @@ import {
   PhArrowLineUp,
   PhArrowsClockwise,
   PhCursorClick,
+  PhCaretLeft,
+  PhCaretRight,
   PhHandPalm,
   PhMonitor,
   PhPaperPlaneTilt,
@@ -40,6 +42,89 @@ const unavailable = ref(false),
   visible = ref(false),
   verified = ref(false),
   sending = ref(false);
+interface ViewerTab {
+  id: string;
+  position: number;
+  count: number;
+  previous: string | null;
+  next: string | null;
+}
+const tab = shallowRef<ViewerTab>();
+const missingTab = ref(false);
+let targetTab: string | undefined;
+const viewer = ref<HTMLElement>();
+const tabStatus = ref<HTMLElement>();
+let returnDirection: "previous" | "next" | undefined;
+
+// Switching temporarily unmounts the navigation buttons and the input surface.
+function parkTabFocus() {
+  const focused = document.activeElement;
+  if (
+    !focused ||
+    !viewer.value?.contains(focused) ||
+    !focused.closest("[data-tab-focus], .screen, .viewer-controls")
+  )
+    return;
+  returnDirection =
+    focused.getAttribute("data-tab-focus") === "previous" ? "previous" : "next";
+  tabStatus.value?.focus({ preventScroll: true });
+}
+watch(
+  [tab, missingTab, frameError, sending],
+  () => {
+    if (
+      !returnDirection ||
+      sending.value ||
+      (!tab.value && !missingTab.value && !frameError.value)
+    )
+      return;
+    const direction = returnDirection;
+    returnDirection = undefined;
+    // A slow frame must never take focus back from another control.
+    if (
+      !active() ||
+      !tabStatus.value ||
+      document.activeElement !== tabStatus.value
+    )
+      return;
+    const find = (selector: string) =>
+      viewer.value?.querySelector<HTMLButtonElement>(selector);
+    (
+      find(`[data-tab-focus="${direction}"]:enabled`) ??
+      find("[data-tab-focus]:enabled")
+    )?.focus();
+  },
+  { flush: "post" },
+);
+
+function loseTab() {
+  // A replacement at the same position is a different input target.
+  parkTabFocus();
+  frames.stop();
+  cancelWheel();
+  image.value = text.value = frameError.value = "";
+  tab.value = undefined;
+  missingTab.value = true;
+}
+function switchTab(id: string | null) {
+  if (!active() || sending.value) return;
+  if (
+    id === null
+      ? !missingTab.value
+      : !id || ![tab.value?.previous, tab.value?.next].includes(id)
+  )
+    return;
+  parkTabFocus();
+  frames.stop();
+  cancelWheel();
+  image.value = text.value = frameError.value = "";
+  tab.value = undefined;
+  missingTab.value = false;
+  targetTab = id ?? undefined;
+  lastFrame = retryDelay = 0;
+  void frames.start();
+}
+
 // Only a successful user action can resolve a failed input. A fresh screenshot
 // also says nothing about whether the control lease was renewed.
 const warning = computed(
@@ -53,10 +138,12 @@ const canRequest = computed(
   () =>
     !sending.value &&
     !token.value &&
+    !missingTab.value &&
     state.value === "running" &&
     !lease.value.requesting.value,
 );
 const status = computed(() => {
+  if (missingTab.value) return t("原标签页已关闭。");
   if (interactive.value)
     return seconds.value
       ? t("可滚动或用方向键 · 断线重连时限 {seconds} 秒", {
@@ -120,6 +207,7 @@ function stopped(e: unknown) {
 }
 function failed(e: unknown, issue = commandError) {
   if (signal.aborted || unavailable.value) return;
+  if (e instanceof ApiError && e.code === "tab_missing") return loseTab();
   if (stopped(e)) {
     unavailable.value = true;
     suspend();
@@ -172,15 +260,43 @@ const renewal = viewerPoll(
 );
 const frames = viewerPoll(
   (controller) =>
-    action<{ image: string; state: string }>("snapshot", {}, controller),
+    action<{
+      image: string;
+      state: string;
+      tab?: ViewerTab;
+      pendingControl?: boolean;
+    }>(
+      "snapshot",
+      { tabs: true, ...(targetTab ? { tabId: targetTab } : {}) },
+      controller,
+    ),
   (snap) => {
-    if (token.value && ["running", "ended", "expiring"].includes(snap.state)) {
+    const selected = snap.tab;
+    if (
+      (targetTab && selected?.id !== targetTab) ||
+      (selected !== undefined &&
+        (!selected ||
+          typeof selected.id !== "string" ||
+          !selected.id ||
+          !Number.isSafeInteger(selected.position) ||
+          !Number.isSafeInteger(selected.count) ||
+          selected.position < 1 ||
+          selected.position > selected.count))
+    )
+      return loseTab();
+    tab.value = selected;
+    targetTab = selected?.id;
+    if (
+      token.value &&
+      !snap.pendingControl &&
+      ["running", "ended", "expiring"].includes(snap.state)
+    ) {
       // Automation has resumed. Keep this frame as the first read-only snapshot.
       lease.value.clear(token.value);
       frames.schedule();
     }
     lastFrame = performance.now();
-    state.value = snap.state;
+    state.value = snap.pendingControl ? "pause_requested" : snap.state;
     image.value = "data:image/jpeg;base64," + snap.image;
     retryDelay = 0;
     frameError.value = "";
@@ -191,7 +307,7 @@ const frames = viewerPoll(
     failed(error, frameError);
   },
   () =>
-    active() && !sending.value
+    active() && !sending.value && !missingTab.value
       ? retryDelay || (token.value ? 800 : 1500)
       : undefined,
 );
@@ -240,11 +356,12 @@ async function send(op: string, body: Record<string, unknown> = {}) {
   if (op === "request" || op === "release") frames.stop();
   try {
     if (op === "request") {
-      const grant = await owner.request(() => action<ControlGrant>(op));
+      const grant = await owner.request(() =>
+        action<ControlGrant>(op, { deferUntilHeartbeat: true }),
+      );
       if (!grant || grant.ticket !== owner.token.value || turn !== generation)
         return;
-      verified.value = true;
-      state.value = "pause_requested";
+      if (!verified.value) state.value = "pause_requested";
     } else if (op === "release") {
       // Keep renewing until the driver receives the release, even on slow links.
       releasing = true;
@@ -254,7 +371,11 @@ async function send(op: string, body: Record<string, unknown> = {}) {
     } else {
       frames.invalidate();
       input = command = new AbortController();
-      await action(op, body, command);
+      await action(
+        op,
+        { ...body, ...(tab.value ? { tabId: tab.value.id } : {}) },
+        command,
+      );
       if (ticket !== token.value || turn !== generation) return;
       if (op === "text" && body.text === text.value) text.value = "";
     }
@@ -293,16 +414,43 @@ function point(ev: MouseEvent) {
   };
 }
 function click(ev: MouseEvent) {
-  if (interactive.value) void send("click", point(ev));
+  if (!interactive.value || ev.defaultPrevented) return;
+  // Only a complete stationary touch can authorize its native compatibility
+  // click. A cancelled drag stays blocked until the next real pointerdown.
+  if (touchPointer || ("pointerType" in ev && ev.pointerType === "touch")) {
+    const tap = allowedTap;
+    allowedTap = undefined;
+    if (
+      !tap ||
+      !matchesTouch(tap, ev) ||
+      performance.now() > tap.expires ||
+      Math.hypot(ev.clientX - tap.x, ev.clientY - tap.y) > touchSlop
+    )
+      return;
+    void send("click", tap.point);
+  } else void send("click", point(ev));
 }
 let pending:
-    { x: number; y: number; deltaX: number; deltaY: number } | undefined,
+    | { x: number; y: number; deltaX: number; deltaY: number; tabId?: string }
+    | undefined,
   wheelTimer = 0;
-function cancelWheel() {
+function clearWheel() {
   clearTimeout(wheelTimer);
   wheelTimer = 0;
   pending = undefined;
 }
+function cancelWheel() {
+  clearWheel();
+  endGesture();
+  allowedTap = undefined;
+}
+watch(
+  interactive,
+  (enabled) => {
+    if (!enabled) cancelWheel();
+  },
+  { flush: "sync" },
+);
 function cancelInput() {
   cancelWheel();
   if (input) {
@@ -312,47 +460,155 @@ function cancelInput() {
   }
 }
 function flushWheel() {
-  if (!interactive.value || !pending) return cancelWheel();
+  if (
+    !interactive.value ||
+    !pending ||
+    pending.tabId !== tab.value?.id ||
+    releasing
+  )
+    return cancelWheel();
   if (sending.value) {
     wheelTimer = window.setTimeout(flushWheel, 50);
     return;
   }
   const motion = pending;
-  cancelWheel();
+  clearWheel();
   if (motion.deltaX || motion.deltaY) void send("wheel", motion);
 }
+function queueWheel(at: { x: number; y: number }, dx: number, dy: number) {
+  if (pending && pending.tabId !== tab.value?.id) clearWheel();
+  const delta = (a: number, b: number) =>
+    Math.max(-1200, Math.min(a + b, 1200));
+  pending = {
+    ...at,
+    tabId: tab.value?.id,
+    deltaX: delta(pending?.deltaX ?? 0, dx),
+    deltaY: delta(pending?.deltaY ?? 0, dy),
+  };
+  if (!wheelTimer) wheelTimer = window.setTimeout(flushWheel, 50);
+}
 function wheel(ev: WheelEvent) {
-  if (!interactive.value || ev.ctrlKey || ev.metaKey) return;
+  if (!interactive.value || releasing || ev.ctrlKey || ev.metaKey) return;
   ev.preventDefault();
   const img = ev.currentTarget as HTMLImageElement;
   const mode = ev.deltaMode;
-  const delta = (
-    previous: number,
-    value: number,
-    size: number,
-    displayed: number,
-  ) => {
-    const unit =
-      mode === WheelEvent.DOM_DELTA_PAGE
-        ? size
-        : ((mode === WheelEvent.DOM_DELTA_LINE ? 16 : 1) * size) / displayed;
-    return Math.max(-1200, Math.min(previous + value * unit, 1200));
+  const unit = (size: number, displayed: number) =>
+    mode === WheelEvent.DOM_DELTA_PAGE
+      ? size
+      : ((mode === WheelEvent.DOM_DELTA_LINE ? 16 : 1) * size) / displayed;
+  queueWheel(
+    point(ev),
+    ev.deltaX * unit(img.naturalWidth, img.width),
+    ev.deltaY * unit(img.naturalHeight, img.height),
+  );
+}
+
+const touchSlop = 8;
+const zoomed = ref((window.visualViewport?.scale ?? 1) > 1);
+function viewportChanged() {
+  zoomed.value = (window.visualViewport?.scale ?? 1) > 1;
+  cancelWheel();
+}
+type Contact = {
+  id: number;
+  element: HTMLImageElement;
+  tabId?: string;
+  x: number;
+  y: number;
+  point: { x: number; y: number };
+};
+let touchPointer = false;
+let swipe:
+  (Contact & { lastY: number; scale: number; scrolling: boolean }) | undefined;
+let allowedTap: (Contact & { expires: number }) | undefined;
+function matchesTouch(touch: Contact, ev: MouseEvent) {
+  return (
+    interactive.value &&
+    !releasing &&
+    !ev.defaultPrevented &&
+    touch.element === ev.currentTarget &&
+    touch.tabId === tab.value?.id &&
+    (!("pointerType" in ev) ||
+      ev.pointerType !== "touch" ||
+      (ev as PointerEvent).pointerId === touch.id)
+  );
+}
+function moreTouches(ev: PointerEvent) {
+  if (ev.pointerType === "touch" && ev.pointerId !== swipe?.id) cancelWheel();
+}
+function endGesture() {
+  if (!swipe) return;
+  document.removeEventListener("pointerdown", moreTouches, { capture: true });
+  swipe = undefined;
+}
+function startTouch(ev: PointerEvent) {
+  touchPointer = ev.pointerType === "touch";
+  allowedTap = undefined;
+  if (!touchPointer) {
+    if (swipe) cancelWheel();
+    return;
+  }
+  if (
+    !ev.isPrimary ||
+    ev.button !== 0 ||
+    !interactive.value ||
+    sending.value ||
+    ev.defaultPrevented
+  )
+    return cancelWheel();
+  const element = ev.currentTarget as HTMLImageElement;
+  const area = element.getBoundingClientRect();
+  if (!area.height || !area.width || !element.naturalHeight) return;
+  swipe = {
+    id: ev.pointerId,
+    element,
+    tabId: tab.value?.id,
+    x: ev.clientX,
+    y: ev.clientY,
+    lastY: ev.clientY,
+    point: point(ev),
+    scale: element.naturalHeight / area.height,
+    scrolling: false,
   };
-  pending = {
-    ...point(ev),
-    deltaX: delta(pending?.deltaX ?? 0, ev.deltaX, img.naturalWidth, img.width),
-    deltaY: delta(
-      pending?.deltaY ?? 0,
-      ev.deltaY,
-      img.naturalHeight,
-      img.height,
-    ),
-  };
-  if (!wheelTimer) wheelTimer = window.setTimeout(flushWheel, 50);
+  // A second finger can land outside the screen. Never capture it or block zoom.
+  document.addEventListener("pointerdown", moreTouches, {
+    capture: true,
+    passive: true,
+  });
+}
+function moveTouch(ev: PointerEvent) {
+  const s = swipe;
+  if (!s || ev.pointerType !== "touch") return;
+  if (!ev.isPrimary || !matchesTouch(s, ev)) return cancelWheel();
+  if (!s.scrolling) {
+    const dx = Math.abs(ev.clientX - s.x),
+      dy = Math.abs(ev.clientY - s.y);
+    if (Math.hypot(dx, dy) < touchSlop) return;
+    if (dy <= dx || zoomed.value || !s.tabId) return cancelWheel();
+    s.scrolling = true;
+  }
+  // Scroll the element under the original contact even if the finger moves outside it.
+  const delta = (s.lastY - ev.clientY) * s.scale;
+  s.lastY = ev.clientY;
+  if (delta) queueWheel(s.point, 0, delta);
+}
+function finishTouch(ev: PointerEvent) {
+  if (ev.pointerType !== "touch") return;
+  moveTouch(ev);
+  const s = swipe;
+  if (!s) return;
+  endGesture();
+  if (!s.scrolling) allowedTap = { ...s, expires: performance.now() + 700 };
+}
+function lostTouch(ev: PointerEvent) {
+  if (swipe?.id === ev.pointerId) cancelWheel();
 }
 function keydown(ev: KeyboardEvent) {
   if (
     !interactive.value ||
+    ev.defaultPrevented ||
+    ev.isComposing ||
+    ev.keyCode === 229 ||
     ev.ctrlKey ||
     ev.altKey ||
     ev.metaKey ||
@@ -379,6 +635,7 @@ function keydown(ev: KeyboardEvent) {
 }
 function suspend() {
   generation++;
+  returnDirection = undefined;
   visible.value = false;
   renewal.stop();
   frames.stop();
@@ -402,6 +659,9 @@ watch(
   ([, instanceId]) => {
     suspend();
     sending.value = releasing = false;
+    targetTab = undefined;
+    missingTab.value = false;
+    tab.value = undefined;
     unavailable.value = !instanceId;
     commandError.value = instanceId ? "" : t("实例已停止。");
     text.value = "";
@@ -413,20 +673,26 @@ watch(
 );
 onMounted(() => {
   window.addEventListener("online", online);
+  window.addEventListener("offline", cancelWheel);
+  window.addEventListener("blur", cancelWheel);
+  window.visualViewport?.addEventListener("resize", viewportChanged);
   document.addEventListener("visibilitychange", visibilityChanged);
   visibilityChanged();
 });
 onBeforeUnmount(() => {
   window.removeEventListener("online", online);
+  window.removeEventListener("offline", cancelWheel);
+  window.removeEventListener("blur", cancelWheel);
+  window.visualViewport?.removeEventListener("resize", viewportChanged);
   document.removeEventListener("visibilitychange", visibilityChanged);
   suspend();
 });
 </script>
 
 <template>
-  <section class="co-viewer">
+  <section ref="viewer" class="co-viewer">
     <div v-if="!unavailable" class="viewer-bar">
-      <p class="viewer-status" role="status">
+      <p ref="tabStatus" class="viewer-status" role="status" tabindex="-1">
         <span
           class="co-status-dot"
           :class="
@@ -441,7 +707,38 @@ onBeforeUnmount(() => {
         {{ status }}
       </p>
       <div class="viewer-actions">
+        <div v-if="tab && tab.count > 1" class="viewer-tabs">
+          <AButton
+            type="text"
+            :disabled="sending || !tab.previous"
+            data-tab-focus="previous"
+            :title="t('上一标签页')"
+            :aria-label="t('上一标签页')"
+            @click="switchTab(tab.previous)"
+          >
+            <template #icon
+              ><PhCaretLeft :size="16" aria-hidden="true"
+            /></template>
+          </AButton>
+          <span aria-live="polite">{{
+            t("标签页 {i} / {n}", { i: tab.position, n: tab.count })
+          }}</span>
+          <AButton
+            type="text"
+            :disabled="sending || !tab.next"
+            data-tab-focus="next"
+            :title="t('下一标签页')"
+            :aria-label="t('下一标签页')"
+            @click="switchTab(tab.next)"
+          >
+            <template #icon
+              ><PhCaretRight :size="16" aria-hidden="true"
+            /></template>
+          </AButton>
+        </div>
         <AButton
+          v-if="!missingTab"
+          data-tab-focus="refresh"
           :title="t('刷新画面')"
           :aria-label="t('刷新画面')"
           :disabled="sending"
@@ -483,15 +780,30 @@ onBeforeUnmount(() => {
     <div v-if="!unavailable" class="screen" data-co-no-drawer-swipe="true">
       <img
         v-if="image"
+        :key="tab?.id"
         :src="image"
-        :class="{ interactive }"
+        :class="{ interactive, swipe: interactive && !!tab && !zoomed }"
         :tabindex="interactive ? 0 : undefined"
         :alt="t('实时浏览器画面')"
         draggable="false"
         @click="click"
         @wheel="wheel"
+        @pointerdown="startTouch"
+        @pointermove="moveTouch"
+        @pointerup="finishTouch"
+        @pointercancel="cancelWheel"
+        @lostpointercapture="lostTouch"
+        @contextmenu="cancelWheel"
         @keydown="keydown"
       />
+      <div v-else-if="missingTab" class="viewer-loading">
+        <AButton
+          data-tab-focus="recover"
+          @click="switchTab(null)"
+          :disabled="sending"
+          >{{ t("查看首个可用标签页") }}</AButton
+        >
+      </div>
       <p v-else class="viewer-loading">
         <PhMonitor :size="22" aria-hidden="true" />
         {{ t("正在获取画面…") }}
@@ -593,6 +905,15 @@ onBeforeUnmount(() => {
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
+.viewer-tabs {
+  display: flex;
+  align-items: center;
+  border-radius: var(--co-radius);
+  background: var(--co-track);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  gap: 4px;
+}
 .viewer-status {
   gap: 10px;
   padding-inline-start: 3px;
@@ -634,6 +955,9 @@ onBeforeUnmount(() => {
 .interactive {
   cursor: crosshair;
   touch-action: manipulation;
+}
+.interactive.swipe {
+  touch-action: pan-x pinch-zoom;
 }
 .interactive:focus-visible {
   outline: 2px solid var(--co-focus);

@@ -21,6 +21,7 @@ async def test_positive_parameters_required(flag):
     assert exc.value.code == 2
 
 
+@pytest.mark.measure
 async def test_real_offline_pair(monkeypatch, capsys):
     monkeypatch.delenv(bench.SWITCH, raising=False)
     monkeypatch.setattr(bench, "REFRESHES", 2)

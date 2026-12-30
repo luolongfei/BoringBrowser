@@ -26,6 +26,21 @@ asyncio.run(main())
 
 Linux 下，`await task.resources()` 或 `await api.resources(instance)` 测量约 0.5 秒，返回进程数 `processes`、总内存 `pssMiB`、单核百分比 `cpuPercent` 和采样时长 `sampleMs`。缺测返回 `null`。其他系统返回 `resources_unavailable`。
 
+## 直接 CDP
+
+只发命令时用 `cdp_task`。客户端不启动 Playwright 子进程。需要定位器、事件订阅、自动等待或新建带代理的上下文时，用 `task`。
+
+```python
+async with api.cdp_task(env_id, wait_ms=5000) as link:
+    await link.checkpoint()
+    targets = await link.send("Target.getTargets")
+    pages = [p["targetId"] for p in targets["targetInfos"] if p["type"] == "page"]
+```
+
+重连常驻实例用 `async with api.attach_cdp(await api.connect(env_id, instance_id=instance_id)) as link`。退出只断开本次连接。操作指定页面时，向 `Target.attachToTarget` 传 `targetId` 和 `flatten=True`，后续 `send` 传 `session_id`。
+
+同一连接串行，忽略事件。默认 `timeout=30` 秒，包含排队。命令发出后取消或超时会断开连接，结果未知，不自动重试。用新票据重连并核对页面状态后再决定是否重试。
+
 ## 分组与标签
 
 仅调用 HTTP 管理接口时，客户端不加载 Playwright。分组写入和标签管理需要全范围密钥。
@@ -58,7 +73,7 @@ await api.update_tags(env_id, add=[tag["id"]])
 | `/v1/connect` | 为运行中实例签发新连接票据 |
 | `/v1/checkpoint` | 在安全位置确认人工接管请求 |
 | `/v1/finish`、`/v1/stop` | 前者结束任务，常驻实例保留。后者关闭实例 |
-| `/v1/stop-all` | 关闭授权组内的活动实例，含人工打开的窗口 |
+| `/v1/stop-all` | 仅接受 `{}`，拒绝筛选字段。关闭授权组内的活动实例，含人工打开的窗口 |
 | `/v1/cookies/get`、`/v1/cookies/set`、`/v1/cookies/clear` | 读取、设置、清空 Cookie。传 `context` 选择上下文，设置时附 `cookies` 数组 |
 | `/v1/preview` | 随机选择一次视口，不写入环境 |
 
@@ -68,7 +83,9 @@ Cookie 接口仅接受 `/v1/instances` 列出的 `context`。CDP 创建的上下
 
 操作运行中的任务时同时传 `id` 和 `instanceId`，防止误操作新实例。`data.ws` 仅可用一次，60 秒内连接。重连前先断开已有连接。禁止记录连接地址和凭据。
 
-`/v1/start` 默认允许独立运行。Python 和 Node.js 的 `client.task` 自动传 `requireAttachment: true`。启动后 60 秒内没有成功连接 CDP，也没有确认人工接管时，驱动回收该实例。已接管的任务按[接管规则](#人工接管)处理。关闭远程客户端会取消本客户端的等待，已提交的操作不会自动重试。SDK 只返回已知错误码，其他错误码统一显示 `request_failed`。
+`/v1/start` 默认允许独立运行。两种 SDK 的 `client.task` 和 Python 的 `client.cdp_task` 自动传 `requireAttachment: true`。启动后 60 秒内没有成功连接 CDP，也没有确认人工接管时，驱动回收该实例。已接管的任务按[接管规则](#人工接管)处理。关闭远程客户端会取消本客户端的等待，已提交的操作不会自动重试。SDK 只返回已知错误码，其他错误码统一显示 `request_failed`。
+
+从 0.3.6 起，SDK 和驱动配套使用时，自动清理会把启动响应的 `startId` 作为 `ifStartId` 随 `id`、`instanceId` 一起传回。其他连接已接手或人工已确认接管时，启动失败回滚不再关闭实例。手动关闭保持原行为。
 
 ## 配置
 
@@ -106,6 +123,8 @@ async with api.task(env_id, preferences=prefs) as task:
 
 ## 人工接管
 
+后台先领取接管票据，收到票据后才用首次心跳请求暂停。未确认的票据最多保留 10 秒，脚本继续运行。
+
 在可暂停的步骤前调用 `checkpoint()`。交还后重新读取页面。已确认接管的任务断线超过 `BB_RECONNECT_SECONDS`（默认 300 秒）后结束，仅常驻实例保留页面，可用 `connect` 接回。
 
-脚本确认暂停后，可用滚轮、触控板、翻页键和方向键滚动。
+脚本确认暂停后，可用滚轮、触控板、翻页键和方向键滚动。触屏可在画面上单指上下滑动。

@@ -146,6 +146,7 @@ export type InstanceInfo = Readonly<
   }
 >;
 type InstanceRef = Pick<InstanceInfo, "id" | "instanceId">;
+type LaunchOwner = InstanceRef & { readonly ifStartId?: string };
 export type CacheUsage = {
   profiles: number;
   directories: number;
@@ -291,6 +292,31 @@ function checkInstance(info: Instance, id: string, expected?: string) {
     throw new Error("instance_changed");
 }
 
+function launchOwner(info: Instance, id: string): LaunchOwner {
+  checkInstance(info, id);
+  const owner = { id, instanceId: info.instanceId };
+  if (!("startId" in info)) return Object.freeze(owner); // Older drivers.
+  const { startId } = info;
+  if (typeof startId !== "string" || !/^[0-9a-f]{32}$/.test(startId))
+    throw new Error("invalid_response");
+  return Object.freeze({ ...owner, ifStartId: startId });
+}
+
+async function endSession(
+  client: Client,
+  session: Session,
+  path: "/v1/stop" | "/v1/finish",
+  owner: LaunchOwner,
+) {
+  try {
+    await client.call(path, owner);
+  } catch (error) {
+    if (!(error instanceof Error && error.message === "not_running"))
+      throw error;
+  }
+  await session.disconnect();
+}
+
 // Session.attach is also public. Keep the client's closed flag private while
 // checking it on both sides of a CDP handshake.
 let disconnected: (client: Client) => boolean;
@@ -299,8 +325,8 @@ export class Client {
   #child?: ChildProcessWithoutNullStreams;
   #remote?: { url: string; apiKey: string; pending: Set<AbortController> };
   #jobs = new Map<number, Job>();
-  #starting = new Set<InstanceRef>();
-  #taskOwners = new WeakMap<Session, InstanceRef>();
+  #starting = new Set<LaunchOwner>();
+  #taskOwners = new WeakMap<Session, LaunchOwner>();
   #nextId = 0;
   private closed = false;
   static {
@@ -635,7 +661,7 @@ export class Client {
     if (this.closed) throw new Error("driver_disconnected");
     loadChromium();
   }
-  async #releaseOwned(owner: InstanceRef, path: "/v1/stop" | "/v1/finish") {
+  async #releaseOwned(owner: LaunchOwner, path: "/v1/stop" | "/v1/finish") {
     // A closed transport cannot stop a newly launched remote generation.
     // Give rollback its own bounded request, independent of close() cancellation.
     if (!this.#remote) {
@@ -663,8 +689,7 @@ export class Client {
       ...(waitMs === undefined ? {} : { wait_ms: waitMs }),
       ...(ignoreUrls === undefined ? {} : { ignore_urls: ignoreUrls }),
     });
-    checkInstance(info, id);
-    const owner = Object.freeze({ id, instanceId: info.instanceId });
+    const owner = launchOwner(info, id);
     this.#starting.add(owner);
     try {
       const session = await Session.attach(this, info);
@@ -712,7 +737,9 @@ export class Client {
           await this.#releaseOwned(owner, "/v1/finish");
           throw new Error("driver_disconnected");
         }
-        await session.finish();
+        if (owner?.ifStartId)
+          await endSession(this, session, "/v1/finish", owner);
+        else await session.finish();
       } catch (error) {
         // A failed finish request can leave the CDP transport attached.
         // Release it locally without replaying a request or masking the task.
@@ -736,6 +763,29 @@ export class Client {
       throw new Error("driver_disconnected");
     }
     return session;
+  }
+  /** Borrow an existing instance. Release only the CDP connection on exit. */
+  async withConnection<T>(
+    id: string,
+    callback: (session: Session) => T | PromiseLike<T>,
+    options?: { instanceId?: string },
+  ): Promise<Awaited<T>> {
+    if (typeof callback !== "function") throw new TypeError("invalid_callback");
+    const session = await this.connect(id, options);
+    let completed = false;
+    try {
+      // close() may run after connect resolves but before callback delivery.
+      if (this.closed) throw new Error("driver_disconnected");
+      const result = await callback(session);
+      completed = true;
+      return result;
+    } finally {
+      try {
+        await session.disconnect();
+      } catch (error) {
+        if (completed) throw error;
+      }
+    }
   }
   #disconnect() {
     this.closed = true;
@@ -800,9 +850,11 @@ export class Session {
       preferences: Preferences;
       http?: string;
       httpUrl?: string;
+      startId?: string;
     } = { ...info, preferences: { ...defaults, ...info.preferences }, ws: "" };
     delete snapshot.http;
     delete snapshot.httpUrl;
+    delete snapshot.startId;
     if (Array.isArray(info.size)) snapshot.size = [...info.size];
     if (info.browsing) snapshot.browsing = { ...info.browsing };
     let browser: Browser;
@@ -882,19 +934,10 @@ export class Session {
   async disconnect() {
     if (this.browser.isConnected()) await this.browser.close();
   }
-  private async end(path: string) {
-    try {
-      await this.client.call(path, this.#identity);
-    } catch (error) {
-      if (!(error instanceof Error && error.message === "not_running"))
-        throw error;
-    }
-    await this.disconnect();
-  }
   async finish() {
-    await this.end("/v1/finish");
+    await endSession(this.client, this, "/v1/finish", this.#identity);
   }
   async stop() {
-    await this.end("/v1/stop");
+    await endSession(this.client, this, "/v1/stop", this.#identity);
   }
 }

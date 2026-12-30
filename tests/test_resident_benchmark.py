@@ -38,6 +38,7 @@ async def test_reject_unbounded_work_before_launch(monkeypatch, args):
     driver.assert_not_called()
 
 
+@pytest.mark.measure
 async def test_live_offline_reuse(monkeypatch, capsys):
     monkeypatch.setenv(bench.SWITCH, "1")
     args = ["--count", "2", "--cycles", "2", "--iterations", "2", "--interval", "0"]
@@ -61,6 +62,7 @@ async def test_live_offline_reuse(monkeypatch, capsys):
             assert row["retained"]["pss_mib"] is row["retained"]["node_pss_mib"] is None
 
 
+@pytest.mark.measure
 async def test_partial_run_closes_resident_and_redacts_errors(monkeypatch, capsys):
     launch = bench.launch
     owners = []

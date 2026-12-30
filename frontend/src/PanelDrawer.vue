@@ -33,6 +33,7 @@ const icons = {
   cookies: PhCookie,
   view: PhMonitor,
   organize: PhFolders,
+  browsing: PhSlidersHorizontal,
   tags: PhTag,
   resources: PhChartBar,
 };

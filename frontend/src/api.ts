@@ -117,6 +117,7 @@ export const messages: Record<string, string> = {
   invalid_platform: "平台名称格式无效。",
   invalid_wait: "等待时间应为 0 至 3600 秒。",
   history_unavailable: "浏览历史无法安全清理。",
+  create_conflict: "创建状态已变化，请返回列表核对。",
   profile_changed: "环境已变更。请重新打开后再操作。",
   proxy_missing: "代理已删除，请重新选择。",
   invalid_proxy_name: "请输入有效的代理名称。",
@@ -137,6 +138,7 @@ export const messages: Record<string, string> = {
   not_found: "找不到该环境，请刷新列表后重试。",
   invalid_cookies: "请检查 Cookie 数组中的域名和路径。",
   not_running: "实例已停止。",
+  tab_missing: "原标签页已关闭。",
   group_not_empty: "请先移走组内环境。",
   control_expired: "接管已过期，请重新申请。",
   operation_failed: "操作未完成，请检查浏览器与代理配置。",
@@ -161,6 +163,7 @@ export async function api<T = unknown>(
   const cancelled = () => new DOMException(t("请求已取消"), "AbortError");
   const response = await fetch("/api/" + path, {
     method: "POST",
+    redirect: "error",
     headers: { "X-BB-Request": "1", "Content-Type": "application/json" },
     signal,
     body: JSON.stringify(data),
@@ -182,12 +185,16 @@ export async function api<T = unknown>(
     throw new Error(t("服务暂不可用。"));
   const body = await response.json().catch(() => null);
   if (signal?.aborted) throw cancelled();
-  if (!response.ok || body?.success !== true) {
-    if (body?.code === "profile_changed")
-      window.dispatchEvent(new Event("profile-changed"));
-    throw new ApiError(
-      typeof body?.code === "string" ? body.code : "request_failed",
-    );
-  }
-  return body.data;
+  if (response.ok && body?.success === true && Object.hasOwn(body, "data"))
+    return body.data;
+  // A truncated response cannot establish whether a write took effect.
+  if (
+    body?.success !== false ||
+    typeof body.code !== "string" ||
+    !/^[a-z][a-z0-9_]{0,79}$/.test(body.code)
+  )
+    throw new Error(t("服务暂不可用。"));
+  if (body.code === "profile_changed")
+    window.dispatchEvent(new Event("profile-changed"));
+  throw new ApiError(body.code);
 }

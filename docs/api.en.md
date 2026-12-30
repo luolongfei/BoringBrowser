@@ -26,6 +26,21 @@ Estimate cache with `await api.cache_usage(env_id)`. Clear it with `await api.cl
 
 On Linux, `await task.resources()` or `await api.resources(instance)` samples for about 0.5 s. Read `processes`, `pssMiB`, `cpuPercent` (100% per core) and `sampleMs`. Missing measurements are `null`. Other platforms return `resources_unavailable`.
 
+## Direct CDP
+
+Use `cdp_task` for commands without a client-side Playwright process. Use `task` for locators, events, automatic waits and new contexts with proxies.
+
+```python
+async with api.cdp_task(env_id, wait_ms=5000) as link:
+    await link.checkpoint()
+    targets = await link.send("Target.getTargets")
+    pages = [p["targetId"] for p in targets["targetInfos"] if p["type"] == "page"]
+```
+
+Reconnect with `async with api.attach_cdp(await api.connect(env_id, instance_id=instance_id)) as link`. Exit disconnects only this client. For page commands, send `Target.attachToTarget` with `targetId` and `flatten=True`, then pass the returned session ID as `session_id` to `send`.
+
+Commands run serially. Events are discarded. The default `timeout=30` seconds includes queue time. Cancellation or timeout after sending closes that connection. The outcome is unknown. Obtain a new ticket and check page state before repeating the command.
+
 ## Groups and tags
 
 HTTP management calls leave Playwright unloaded. Group writes and tag management require a full-scope key.
@@ -58,7 +73,7 @@ Send JSON POST requests with `Content-Type: application/json` and `X-Api-Key`. S
 | `/v1/connect` | Obtain a fresh CDP ticket for a running instance |
 | `/v1/checkpoint` | Pause at a safe boundary if an operator requested control |
 | `/v1/finish`, `/v1/stop` | Finish a task or close the browser, including a resident browser |
-| `/v1/stop-all` | Close every active instance in scope, including manually opened ones |
+| `/v1/stop-all` | Send `{}` to close every active instance in scope, including manually opened ones. Filters are rejected. |
 | `/v1/cookies/get`, `/v1/cookies/set`, `/v1/cookies/clear` | Read, set or clear cookies. Use `cookies` for the array and `context` for the target. |
 | `/v1/preview` | Sample a viewport without changing the profile |
 
@@ -68,7 +83,9 @@ For Cookie operations use a `context` from `/v1/instances`. For CDP-created cont
 
 Pass `id` and `instanceId` for running tasks. The latter protects against stale handles. Use `data.ws` once within 60 seconds. Disconnect before reconnecting. Never log the URL or credentials.
 
-`/v1/start` allows standalone use by default. Python and Node.js `client.task` set `requireAttachment: true`. The driver closes the new instance after 60 seconds unless CDP connects or a human handoff is acknowledged. Closing a remote client withdraws its pending waits. Requests are never replayed automatically. The SDKs map unknown error codes to `request_failed`.
+`/v1/start` allows standalone use by default. Both SDKs’ `client.task` and Python’s `client.cdp_task` set `requireAttachment: true`. The driver closes the new instance after 60 seconds unless CDP connects or a human handoff is acknowledged. Closing a remote client withdraws its pending waits. Requests are never replayed automatically. The SDKs map unknown error codes to `request_failed`.
+
+With SDK and driver 0.3.6 or later, automatic cleanup sends the launch response’s `startId` as `ifStartId` alongside `id` and `instanceId`. A failed attachment cannot stop a session after another connection takes over or an operator confirms a handoff. Explicit stops remain available.
 
 ## Profiles
 
@@ -106,6 +123,8 @@ The API driver and local Node client use a [private Playwright dispatcher](../bo
 
 ## Handoff
 
+The console requests a pause on its first heartbeat after receiving the control ticket. An unconfirmed reservation expires within 10 seconds without interrupting the script.
+
 Call `checkpoint()` before each operation that can safely pause. After control returns, read the page again. A confirmed handoff expires after `BB_RECONNECT_SECONDS` (default 300 seconds) without a heartbeat. Expiry stops the task. Resident pages remain available through `connect`.
 
-After a script pauses, the operator can scroll with the mouse, trackpad, Page Up/Down or arrow keys.
+After a script pauses, the operator can scroll with the mouse, trackpad, Page Up/Down, arrow keys or a vertical one-finger swipe.

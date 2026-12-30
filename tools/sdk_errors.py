@@ -13,7 +13,7 @@ def wire_codes():
     # The desktop manifest error is passed through a local variable.
     codes = {"invalid_extension_manifest", "invalid_request"}
     for path in (ROOT / "boringbrowser").glob("*.py"):
-        if path.name in {"client.py", "_wire_codes.py"}:
+        if path.name in {"client.py", "_cdp.py", "_wire_codes.py"}:
             continue
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Assign) and any(

@@ -84,7 +84,9 @@ List with `groups()` and `tags()`. Update with `editGroup()` and `editTag()`. Mo
 
 - `groups()`, `environments({ groupId, name, ids })` and `instances()` list authorized groups, profiles and active instances. All filters are optional.
 - `create`, `detail` and `edit` return one profile. Its `proxy` is `null` or `{ server, authenticated }`. Instance summaries omit CDP tickets.
+- `await client.withConnection(id, session => session.page.title(), { instanceId })` borrows a running browser and disconnects when the callback ends, including on failure. Omit `instanceId` to use the current instance. With manual `connect()`, call `disconnect()` in `finally`.
 - `task(id, callback, options)` returns the callback result and calls `finish()` on success or failure. A callback error takes priority over cleanup errors. Temporary and persistent browsers stop. Resident browsers stay open. The driver reclaims a task after 60 seconds if neither CDP nor a human operator took control.
+- Automatic cleanup skips instances claimed by another client or operator. This protection requires both SDK and driver 0.3.6 or later. Manual `stop()` and `finish()` still target the selected instance.
 - `delete(id)` permanently removes a stopped profile and its data directory. Active profiles return `environment_busy`.
 - `await session.resources()` or `await client.resources(instance)` samples the Linux process tree for about 0.5 s. Missing `pssMiB` or `cpuPercent` values are `null`. Other driver platforms return `resources_unavailable`.
 - `Client.local({ maxInstances: 8, maxStarting: 2 })` allows eight instances and two simultaneous starts. Both limits default to unlimited. Set `waitMs` to wait for capacity or receive `instance_limit` or `startup_limit` immediately. The local driver starts Playwright on the first launch and releases it after `BB_IDLE_SECONDS` of inactivity (default 60).

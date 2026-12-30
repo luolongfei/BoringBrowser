@@ -1,5 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0-only
 export const viewText: Record<string, string[]> = {
+  上一标签页: [
+    "Previous tab",
+    "上一個分頁",
+    "上一個分頁",
+    "前のタブ",
+    "이전 탭",
+  ],
+  下一标签页: ["Next tab", "下一個分頁", "下一個分頁", "次のタブ", "다음 탭"],
+  "标签页 {i} / {n}": [
+    "Tab {i} of {n}",
+    "分頁 {i} / {n}",
+    "分頁 {i} / {n}",
+    "タブ {i} / {n}",
+    "탭 {i} / {n}",
+  ],
+  "原标签页已关闭。": [
+    "This tab has closed.",
+    "原分頁已關閉。",
+    "原分頁已關閉。",
+    "このタブは閉じられました。",
+    "이 탭이 닫혔습니다.",
+  ],
+  查看首个可用标签页: [
+    "View first available tab",
+    "查看第一個可用分頁",
+    "查看第一個可用分頁",
+    "最初の利用可能なタブを表示",
+    "사용 가능한 첫 번째 탭 보기",
+  ],
   "只读查看 · 自动化继续运行": [
     "View only · Automation is running",
     "唯讀檢視 · 自動化繼續執行",

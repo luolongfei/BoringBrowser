@@ -7,11 +7,11 @@ Create and edit use the same right drawer. Select a section or scroll. Back, swi
 | Section | Controls | Limits |
 | --- | --- | --- |
 | Basics | Name, group, tags, platform, notes, lifecycle, wait time, start URLs, copy ID | New groups and tags persist even if you discard the profile draft. Select up to three tags and 12 HTTP(S) URLs. One instance per profile. Wait 0–3,600 s with millisecond precision. |
-| Account | Store, replace or remove a username, password and 2FA secret | Viewing requires the admin password. Hidden after 60 seconds or on tab switch. No automated login, code generation or sync. |
+| Account | Store, replace or remove a username, password and 2FA secret | Replacement clears omitted fields. Use Remove to clear all. Viewing requires the admin password. Hidden after 60 seconds or on tab switch. No automated login, code generation or sync. |
 | Cookies | Paste, group, validate, back up draft entries, discard pending entries | Clear on request, import before navigation, consume on successful launch. Manage running contexts separately. |
 | Proxy | Direct, HTTP(S), SOCKS5, IPv4/IPv6, authentication, paste, copy address, library and checks | Copy an address from a profile or a complete route from the encrypted library. Checks require [your endpoint](deployment.en.md). |
 | Launch check | Stop on connection failure | Send HEAD over the selected route to your endpoint. A timeout, TLS failure or non-2xx response blocks cookie import and start pages. |
-| Proxy library | Save, find, select and delete named routes | Admin only. Changes apply immediately. Deletion leaves existing profiles intact. Address changes discard credentials. |
+| Proxy library | Save, find, select, rename, replace or delete a route | Renaming retains credentials. Check both addresses before replacing the whole entry. Changes take effect immediately. Existing profiles keep their own copies. |
 | Browsing | Local start page, block images, mute, deny notifications, clipboard permissions, restore tabs, clean up on launch | Block clipboard reads or both reads and writes. |
 | Images | Block all or set a KiB threshold | Only HTTP(S) image responses with a declared size at or above the threshold are blocked. Unknown sizes pass. Bytes may already have been sent. |
 | Media | Limit autoplay with sound or block media requests | The first allows muted autoplay and preloading. The second blocks requests classified as media and preserves HTTP caching for other resources. |
@@ -19,13 +19,19 @@ Create and edit use the same right drawer. Select a section or scroll. Back, swi
 | Performance | Hardware acceleration, Memory Saver, suppress translation and password prompts | The last three require full Chromium. Savings depend on workload and idle time. |
 | Browser settings | System info, viewport, language, time zone, appearance, motion, permissions and DNT | Only the test viewport can be randomized. Browser, hardware, graphics, media and automation identifiers remain native. |
 
+Choose **Reuse settings** in the profile details to copy the group, tags, browser preferences and window settings. Names, accounts, cookies, URLs, proxy routes, startup cleanup and browsing data stay separate. For a proxied source, select a new route or explicitly switch to direct.
+
+After a create timeout, retry the original draft in the same drawer. A matching receipt returns the original profile. Check the list after a driver restart or an expired receipt.
+
 Tab enters the selected section. Paste one URL per line, or preview comma splitting. In the list, remove duplicates or reorder with Alt + ↑ / ↓.
 
 In **Groups**, lower sort values appear first. Blank counts as zero. Open **Tag management** to search, rename, recolor and check usage. Remove all references before deleting a tag. If a selected group or tag was renamed elsewhere, saving keeps your draft open.
 
-Select up to 100 stopped profiles across pages. Preview group and tag changes before saving the whole batch. Preview cache size and free space on the driver volume. Below 10% free space, the console warns you. It never clears data automatically.
+Select up to 100 stopped profiles across pages. Adjust groups and tags or open **Bulk settings** for images, media, audio, notifications, performance and prompts. Settings default to **Keep**. Review changes before saving. A started or modified profile blocks the entire batch. Preview cache size and free space on the driver volume. Below 10% free space, the console warns you. It never clears data automatically.
 
 Open **Running → Resource usage** for Linux browser tree PSS, CPU and process count. Each page measures up to 12 instances once. Subtotals exclude missing values. For one profile, select **Measure** in its details.
+
+During handoff, switch tabs in the default context. If a tab closes, input and frames stop. Use **View first available tab** to continue. Switching tabs leaves the script’s target unchanged.
 
 ## Data
 

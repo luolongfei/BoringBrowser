@@ -168,6 +168,27 @@ class PortableTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Incomplete"):
             portable.read_runtime(self.payload(), self.root / "missing")
 
+    def test_runtime_requires_a_complete_ui_resource_pair(self):
+        bundled = ("chrome_100_percent.pak", "chrome_200_percent.pak")
+        split = ("theme_resources_100_percent.pak", "ui_resources_100_percent.pak")
+        for name in bundled:
+            (self.engine / name).unlink()
+        incomplete = [(), (bundled[0], split[1])] + [(n,) for n in bundled + split]
+        for i, names in enumerate(incomplete):
+            with self.subTest(names=names):
+                for name in names:
+                    (self.engine / name).write_bytes(b"fixture")
+                with self.assertRaisesRegex(ValueError, "Incomplete"):
+                    portable.read_runtime(self.payload(), self.root / f"missing-ui-{i}")
+                for name in names:
+                    (self.engine / name).unlink()
+        for name in split:
+            (self.engine / name).write_bytes(b"fixture")
+        dest = self.root / "split"
+        portable.read_runtime(self.payload(), dest)
+        for name in split:
+            self.assertTrue((dest / portable.PREFIX / name).is_file())
+
     def test_tampered_or_linked_sources_block_output(self):
         path = self.source / "LICENSE.chromium"
         with patch(

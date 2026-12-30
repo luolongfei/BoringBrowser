@@ -141,3 +141,51 @@ async def test_expiry_revokes_old_cdp_and_retains_resident_page(tmp_path):
         )
         await s.checkpoint()
         await browser.close()
+
+
+async def test_no_pause_without_receipt_and_expiry_cannot_interrupt_automation():
+    s = session("temporary")
+    before = asyncio.get_running_loop().time()
+    grant = await control(s, "request", {"deferUntilHeartbeat": True}, 300)
+    assert s.phase == "running" and grant["reconnectSeconds"] == 300
+    assert before < s.paused_until <= asyncio.get_running_loop().time() + 10
+    await asyncio.wait_for(s.checkpoint(), 1)
+    with pytest.raises(Error, match="control_expired"):
+        await control(s, "heartbeat", {"ticket": "another"}, 300)
+    assert s.phase == "running"
+    s.paused_until = before
+    with pytest.raises(Error, match="control_expired"):
+        await control(s, "heartbeat", grant, 300)
+    assert s.phase == "running" and s.control is None and not s.stopping
+    await asyncio.wait_for(s.checkpoint(), 1)
+
+
+async def test_first_heartbeat_activates_reservation_then_checkpoint_pauses():
+    s = session("resident")
+    data = {"deferUntilHeartbeat": True}
+    ticket = await control(s, "request", data, 30)
+    with pytest.raises(Error, match="control_busy"):
+        await control(s, "request", data, 30)
+    with pytest.raises(Error, match="pause_not_confirmed"):
+        await control(s, "text", {**ticket, "text": "example"}, 30)
+    response = await control(s, "heartbeat", ticket, 30)
+    assert response == {"state": "pause_requested", "reconnectSeconds": 30}
+    job = asyncio.create_task(s.checkpoint())
+    await asyncio.sleep(0)
+    assert s.phase == "paused" and not job.done()
+    await control(s, "release", ticket, 30)
+    await asyncio.wait_for(job, 1)
+    assert s.phase == "running" and not s.control
+
+
+async def test_unused_reservation_can_be_cancelled_without_pausing():
+    s = session("persistent")
+    with pytest.raises(Error, match="invalid_request"):
+        await control(s, "request", {"deferUntilHeartbeat": 1}, 30)
+    ticket = await control(s, "request", {"deferUntilHeartbeat": True}, 2)
+    assert s.paused_until <= asyncio.get_running_loop().time() + 2
+    await control(s, "release", ticket, 2)
+    assert s.phase == "running" and not s.control
+    with pytest.raises(Error, match="control_expired"):
+        await control(s, "heartbeat", ticket, 2)
+    await asyncio.wait_for(s.checkpoint(), 1)

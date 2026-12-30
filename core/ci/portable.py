@@ -101,8 +101,15 @@ def read_runtime(stream, root):
             # In Docker the namespace sandbox runs as the unprivileged user.
             # Preserve the helper binary without installing a setuid executable.
             path.chmod(0o755 if rel in PROGRAMS else 0o644)
+    # Match the installer's choice of bundled or split UI resources.
+    ui = (
+        {"chrome_100_percent.pak", "chrome_200_percent.pak"}
+        if "chrome_100_percent.pak" in seen
+        else {"theme_resources_100_percent.pak", "ui_resources_100_percent.pak"}
+    )
     if (
         not REQUIRED <= seen
+        or not ui <= seen
         or not {"snapshot_blob.bin", "v8_context_snapshot.bin"} & seen
     ):
         raise ValueError("Incomplete Chromium runtime")

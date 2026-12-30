@@ -13,6 +13,11 @@ on:
   pull_request:
     paths-ignore: *non_runtime
   workflow_dispatch:
+    inputs:
+      measure:
+        description: "Also run the hosted Linux resource benchmarks"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -74,12 +79,13 @@ jobs:
       - name: Run Python tests
         run: python -m pytest -q
       - name: Exercise independent browser processes on the hosted runner
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'workflow_dispatch' && inputs.measure
         run: |
           set -o pipefail
+          python -m pytest -q -m measure
           python -m tools.benchmark --counts 1 4 8 --seconds 5 | tee benchmark.jsonl
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'workflow_dispatch' && inputs.measure
         with:
           name: linux-x64-smoke-metrics
           path: benchmark.jsonl
@@ -98,9 +104,20 @@ jobs:
           python -m pip wheel --no-deps --wheel-dir "$bundle" .
           python -m venv --system-site-packages "$RUNNER_TEMP/check"
           "$RUNNER_TEMP/check/bin/python" -m pip install --ignore-installed --no-deps "$bundle"/*.whl
-          (cd "$RUNNER_TEMP" && check/bin/python -I -c 'import sys, boringbrowser._socks5 as native; assert native.__file__.startswith(sys.prefix + "/")')
+          (cd "$RUNNER_TEMP" && check/bin/python -I -c 'import sys, boringbrowser._socks5 as native; from boringbrowser import Client; assert native.__file__.startswith(sys.prefix + "/") and callable(Client.cdp_task) and callable(Client.attach_cdp)')
           cp LICENSE sdk/node/LICENSE
           (cd sdk/node && npm pack --ignore-scripts --pack-destination "$bundle")
+          mkdir "$RUNNER_TEMP/node-check"
+          tar -xzf "$bundle"/*.tgz -C "$RUNNER_TEMP/node-check"
+          (
+            cd "$RUNNER_TEMP/node-check/package"
+            test -s LICENSE
+            for part in index browsing wireCodes; do
+              test -s "dist/$part.d.ts"
+              test -s "dist/$part.js"
+            done
+            node --input-type=module -e 'import { Client } from "./dist/index.js"; if (typeof Client.prototype.withConnection !== "function") process.exit(1)'
+          )
           cp LICENSE deploy/constraints.txt "$bundle/"
           git archive --format=zip --prefix=BoringBrowser/ -o "$bundle/BoringBrowser-source.zip" HEAD
           (cd "$bundle" && sha256sum *.whl *.tgz *.zip LICENSE constraints.txt > SHA256SUMS)
@@ -117,7 +134,6 @@ jobs:
     timeout-minutes: 10
     outputs:
       docker: ${{ steps.changes.outputs.docker }}
-      windows: ${{ steps.changes.outputs.windows }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -147,25 +163,14 @@ jobs:
             docker=false
           fi
           echo "docker=$docker" >> "$GITHUB_OUTPUT"
-          # Replay the full-browser comparison only when its inputs change.
-          windows="$docker"
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            windows=false
-          elif [[ "$known" == true ]] &&
-              git diff --quiet "$BASE" HEAD -- \
-                Dockerfile deploy/constraints.txt deploy/seccomp_profile.json \
-                boringbrowser/{driver,browsing,controller,desktop,resources,startup,window_layout,settings,preferences}.py \
-                tools/{benchmark,headed_benchmark,tab_benchmark,window_summary,xvfb_metrics}.py \
-                .github/workflows/{ci,docker}.yml; then
-            windows=false
-          fi
-          echo "windows=$windows" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         with:
           node-version: '24'
           package-manager-cache: false
       - name: Validate Docker Compose with optional admin
-        run: docker compose --profile admin config --quiet
+        run: |
+          docker compose --profile admin config --quiet
+          BB_ENGINE_ROOT="$RUNNER_TEMP/engine" docker compose -f compose.yaml -f compose.candidate.yaml --profile admin config --quiet
       - name: Build admin frontend
         working-directory: frontend
         run: |
@@ -178,4 +183,4 @@ jobs:
     if: needs.admin.outputs.docker == 'true'
     uses: ./.github/workflows/docker.yml
     with:
-      measure_windows: ${{ needs.admin.outputs.windows == 'true' }}
+      measure: ${{ github.event_name == 'workflow_dispatch' && inputs.measure }}

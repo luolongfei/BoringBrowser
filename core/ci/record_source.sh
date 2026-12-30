@@ -21,9 +21,12 @@ git archive --format=zip --prefix=BoringBrowser/ -o "$out/BoringBrowser-source.z
   echo "Chromium $(git -C "$root/src" rev-parse HEAD)"
   echo "depot_tools $(git -C "$root/depot_tools" rev-parse HEAD)"
   echo "Build instructions: BoringBrowser/core/README.md"
-  if [[ -f "$root/report/experiment.sha256" ]]; then
-    cp core/experiments/0002-image-response-limit.patch "$out/"
-    (cd "$out" && sha256sum -c "$root/report/experiment.sha256")
+  # A rollback probe leaves experiment.sha256 with object hashes.
+  marker="$root/report/image-limit-applied.sha256"
+  if [[ -f "$marker" ]]; then
+    patch=0002-image-response-limit.patch
+    cp "core/experiments/$patch" "$out/"
+    (cd "$out" && sha256sum "$patch" | cmp - "$marker") >&2
     echo "ImageResponseLimit: included, disabled by default"
   else
     echo "ImageResponseLimit: not included"

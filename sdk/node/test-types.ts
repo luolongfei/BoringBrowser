@@ -39,13 +39,30 @@ async function checkTypes(env: NodeJS.ProcessEnv) {
   const instances: InstanceInfo[] = await client.instances();
   const live: InstanceInfo | null = detail.instance;
   const sample: InstanceResources = await client.resources(instances[0]);
+  const title: Promise<string> = client.withConnection(
+    created.id,
+    (session) => session.page.title(),
+    { instanceId: instances[0].instanceId },
+  );
+  const width: number = await client.withConnection(
+    created.id,
+    (session) => session.info.size[0],
+  );
   const session = await client.launch(created.id);
   const current: InstanceResources = await session.resources();
   const pss: number | null = sample.pssMiB;
   const cpu: number | null = current.cpuPercent;
 
+  // @ts-expect-error Automatic cleanup keeps the launch ID private.
+  session.info.startId;
+  // @ts-expect-error Manual finish does not accept an ownership override.
+  await session.finish({ ifStartId: "other" });
   // @ts-expect-error A profile ID alone does not identify a running instance.
   await client.resources({ id: created.id });
+  // @ts-expect-error Reconnecting cannot change launch options.
+  await client.withConnection(created.id, () => {}, { mode: "resident" });
+  // @ts-expect-error An instance ID must be a string.
+  await client.withConnection(created.id, () => {}, { instanceId: 1 });
   // @ts-expect-error A group mutation only returns its ID.
   added.groupName;
   // @ts-expect-error Tag relations use IDs, not tag objects.

@@ -20,6 +20,7 @@ import {
   PhCookie,
   PhCopy,
   PhBroom,
+  PhSlidersHorizontal,
   PhCaretLeft,
   PhCaretRight,
   PhArrowDown,
@@ -42,6 +43,7 @@ const emit = defineEmits<{
   start: [env: Env];
   copy: [env: Env];
   organize: [rows: Env[]];
+  browsing: [rows: Env[]];
   caches: [rows: Env[]];
 }>();
 const perPage = 50;
@@ -156,6 +158,14 @@ function state(e: Env) {
       :disabled="loading"
       ><template #icon><PhBroom aria-hidden="true" /></template
     ></AButton>
+    <AButton
+      :aria-label="t('批量设置')"
+      :title="t('批量设置')"
+      @click="emit('browsing', current)"
+      :disabled="loading"
+      ><template #icon><PhSlidersHorizontal aria-hidden="true" /></template
+      ><span class="batch-label">{{ t("批量设置") }}</span></AButton
+    >
     <AButton
       type="primary"
       @click="emit('organize', current)"
@@ -403,6 +413,11 @@ function state(e: Env) {
   }
   .profiles tr.chosen {
     background: var(--co-selected);
+  }
+}
+@container workspace (max-width:720px) {
+  .batch-label {
+    display: none;
   }
 }
 @container workspace (max-width:520px) {

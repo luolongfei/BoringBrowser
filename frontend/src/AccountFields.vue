@@ -163,7 +163,9 @@ async function unlock() {
         v-model:value="draft.account.totpSecret"
       />
       <small>{{
-        t("本地加密保存，仅管理员验证后可查看。不会自动登录。")
+        draft.accountMode === "replace"
+          ? t("替换整个账号。留空的字段不会保留原值。")
+          : t("本地加密保存，仅管理员验证后可查看。不会自动登录。")
       }}</small>
       <AButton v-if="selected?.hasAccount" size="small" @click="edit('keep')">{{
         t("保留原账号")

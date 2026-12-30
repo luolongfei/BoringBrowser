@@ -41,6 +41,7 @@ import {
   type Startup,
   type WebPreferences,
 } from "./api";
+import type { ReusableSettings } from "./reusableSettings";
 import { themeOptions } from "./appearance";
 import { t } from "./i18n";
 import { submitOnEnter } from "./keyboard";
@@ -55,6 +56,7 @@ import StartUrlFields from "./StartUrlFields.vue";
 import CommonFields from "./CommonFields.vue";
 import {
   newProxyDraft,
+  editProxyDraft,
   proxySelection,
   selectedProxyId,
   validateProxyDraft,
@@ -74,6 +76,7 @@ import {
 
 const props = defineProps<{
   selected?: Env;
+  preset?: ReusableSettings;
   groups: Group[];
   group: string;
   profiles: Env[];
@@ -98,12 +101,15 @@ const creatingGroup = ref(false);
 const proxyFields = ref<InstanceType<typeof ProxyFields>>();
 const cookieFields = ref<InstanceType<typeof CookieFields>>();
 const metaReady = ref(false);
+const saveBlocked = ref(false);
+let createToken: string | undefined;
 const meta = ref<{
   tags: Tag[];
   proxies: NamedProxy[];
   system: string;
   arch: string;
   canCheckProxy: boolean;
+  createToken?: string;
 }>({ tags: [], proxies: [], system: "", arch: "", canCheckProxy: false });
 function tagCreated(tag: Tag) {
   meta.value.tags.push(tag);
@@ -128,7 +134,10 @@ const metaError = ref("");
 async function loadMeta() {
   metaError.value = "";
   try {
-    const data = await editorRequest<typeof meta.value>("v1/editor", {});
+    const data = await editorRequest<typeof meta.value>(
+      "v1/editor",
+      props.selected || createToken ? {} : { newProfile: true },
+    );
     // Missing metadata cannot tell us which saved tag IDs are unregistered.
     if (
       !Array.isArray(data?.tags) ||
@@ -137,6 +146,13 @@ async function loadMeta() {
       )
     )
       throw new Error(t("请求失败"));
+    if (
+      !props.selected &&
+      !createToken &&
+      typeof data.createToken === "string" &&
+      data.createToken
+    )
+      createToken = data.createToken;
     meta.value = { ...data, proxies: data.proxies ?? [] };
     metaReady.value = true;
   } catch (e) {
@@ -192,6 +208,16 @@ function makeDraft(e?: Env) {
   };
 }
 const draft = ref(makeDraft(props.selected));
+if (props.preset && !props.selected) {
+  const { protocol, fields } = props.preset;
+  // Start in create mode. Keep the original profile and draft independent.
+  Object.assign(draft.value, structuredClone(fields));
+  if (protocol !== "direct")
+    Object.assign(
+      draft.value,
+      editProxyDraft({ protocol, host: "", port: "" }),
+    );
+}
 // Privacy mode remounts CommonFields. Retain inactive edits only in this drawer.
 const rememberedWindow = ref<[string, string]>();
 function groupLabel({ id, groupName }: Group) {
@@ -215,7 +241,10 @@ const unlisted = computed(() =>
     : [],
 );
 const saveDisabled = computed(
-  () => loading.value || (draft.value.tags.length > 0 && !metaReady.value),
+  () =>
+    saveBlocked.value ||
+    loading.value ||
+    ((!props.selected || draft.value.tags.length > 0) && !metaReady.value),
 );
 const groupOptions = computed(() =>
   editorGroups.value.map((g) => ({ value: g.id, label: groupLabel(g) })),
@@ -531,7 +560,8 @@ async function report(message: string, index?: number, field?: string) {
     document.getElementById("editor-error")?.focus();
 }
 function clearError() {
-  error.value = invalid.value = proxyResult.value = "";
+  if (!saveBlocked.value) error.value = "";
+  invalid.value = proxyResult.value = "";
 }
 function resetPreferences() {
   Object.assign(draft.value, preferences());
@@ -721,6 +751,9 @@ async function save() {
   } = draft.value;
   const addresses = startUrls(urls);
   if (!name.trim()) return report(t("请填写环境名称。"), 0, "env-name");
+  const hasAccountInput = Object.values(account).some(Boolean);
+  if (accountMode === "replace" && !hasAccountInput)
+    return report(t("请填写新账号，或选择保留原账号。"), 0, "platform-user");
   const invalidNumbers = draft.value.invalidNumbers;
   const waitMs = startup.waitMs ?? 0;
   if (
@@ -790,13 +823,13 @@ async function save() {
   if (accountMode === "clear") fields.account = {};
   else if (
     accountMode === "replace" ||
-    (!props.selected?.hasAccount && Object.values(account).some(Boolean))
+    (!props.selected?.hasAccount && hasAccountInput)
   )
     fields.account = account;
   if (props.selected) {
     fields.id = props.selected.id;
     fields.revision = props.selected.revision;
-  }
+  } else if (createToken) fields.createToken = createToken;
   const saved = preferences(props.selected);
   for (const key of Object.keys(saved) as (keyof WebPreferences)[]) {
     const value = draft.value[key].trim();
@@ -814,11 +847,22 @@ async function save() {
   } catch (err) {
     operation.value = undefined;
     if (controller.signal.aborted) return;
-    if ((err as Error).name === "AbortError") {
+    if (!(err instanceof ApiError)) {
+      saveBlocked.value = !createToken;
       window.dispatchEvent(new Event("profile-changed"));
-      return report(t("保存超时，请刷新列表确认结果。"));
+      return report(
+        (err as Error).name === "AbortError"
+          ? t("保存超时，请刷新列表确认结果。")
+          : t("请刷新列表确认结果。"),
+      );
     }
     if (err instanceof ApiError) {
+      if (err.code === "create_conflict" || err.code === "profile_changed") {
+        saveBlocked.value = true;
+        if (err.code === "create_conflict")
+          window.dispatchEvent(new Event("profile-changed"));
+        return report(err.message);
+      }
       if (preferenceErrors[err.code])
         return report(err.message, 4, preferenceErrors[err.code]);
       if (err.code === "proxy_missing") {
@@ -923,6 +967,28 @@ async function save() {
           <fieldset :disabled="loading">
             <section id="section-0" data-section="0" aria-labelledby="basic-h">
               <h3 id="basic-h">{{ t("基础设置") }}</h3>
+              <div v-if="preset" class="reuse-note" role="status">
+                <PhInfo aria-hidden="true" :size="16" />
+                <div>
+                  {{
+                    t(
+                      "已沿用分组、标签、窗口和浏览设置。请重新填写名称、网址和账号。",
+                    )
+                  }}
+                  <button
+                    v-if="
+                      preset.protocol !== 'direct' &&
+                      draft.proxyFields.address.protocol !== 'direct' &&
+                      !draft.server
+                    "
+                    type="button"
+                    class="reuse-proxy"
+                    @click="jump(2)"
+                  >
+                    {{ t("原代理未复制。请选择代理或手动切换为直连。") }}
+                  </button>
+                </div>
+              </div>
               <div class="editor-card fields">
                 <div class="preference">
                   <label for="env-name"
@@ -1638,6 +1704,36 @@ async function save() {
 }
 .editor-tags {
   min-width: 0;
+}
+.reuse-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  background: var(--co-selected);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  color: var(--co-secondary-text);
+  line-height: 1.6;
+  font-size: 13px;
+}
+.reuse-note > svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--co-accent);
+}
+.reuse-proxy {
+  display: block;
+  border: 0;
+  background: none;
+  text-align: start;
+  padding: 0;
+  line-height: inherit;
+  color: var(--co-accent-strong);
+  cursor: pointer;
+}
+.reuse-proxy:hover {
+  text-decoration: underline;
 }
 .editor-tags .note {
   margin-top: 6px;

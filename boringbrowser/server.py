@@ -21,7 +21,7 @@ from aiohttp import (
 from . import context_proxy
 from ._lifecycle import protected
 from .api import API
-from .driver import Driver
+from .driver import Driver, StartOwner
 from .gateway import api_error, desktop_mode, envelope, json_errors
 from .gateway import frontend as frontend
 from .gateway import secret as secret
@@ -112,7 +112,7 @@ class Relay:
     def _url(self, token):
         return f"{self.url.rstrip('/')}/connect/{token}"
 
-    def grant(self, s, *, require_attachment=False):
+    def grant(self, s, *, require_attachment=False, start=False):
         token = secrets.token_urlsafe(32)
         loop = asyncio.get_running_loop()
         binding = self._binding(s)
@@ -136,7 +136,11 @@ class Relay:
             self._unclaimed[binding] = self.tickets[token]
         if self._expiry is None:
             self._expire()
-        return {"ws": self._url(token)}
+        result = {"ws": self._url(token)}
+        if start:
+            s.start_owner = StartOwner(token)
+            result["startId"] = s.start_owner.id
+        return result
 
     async def __aenter__(self):
         async def protect(request, response):
@@ -242,6 +246,14 @@ class Relay:
                     asyncio.create_task(pipe(upstream, downstream)),
                 ]
                 s.connections.add(downstream)
+                owner = getattr(s, "start_owner", None)
+                if owner is not None:
+                    # Issuing a second ticket or looking up its URL is not a
+                    # transfer. Only an independently upgraded socket claims it.
+                    if owner.ticket != request.match_info["ticket"]:
+                        s.start_owner = None
+                    else:
+                        owner.ticket = None
                 if getattr(s, "attachment_pending", False):
                     s.attachment_pending = False
                     self._unclaimed.pop(entry[2], None)
@@ -303,6 +315,7 @@ def unix_app(api, keys):
             "/browser/open",
             "/v1/checkpoint",
             "/v1/ack-pause",
+            "/v1/window/request",
             "/v1/window/snapshot",
             "/v1/environments/cache-usage",
             "/v1/instances/resources",
