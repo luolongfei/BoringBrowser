@@ -27,7 +27,7 @@ run_check "$image" /tests/test_desktop_linux.py /tests/test_browsing.py \
 variant=--executable
 if [[ "${BB_IMAGE_EXPERIMENT:-false}" == true ]]; then
   variant=--patched
-  run_check -e BB_TEST_NATIVE_IMAGES=1 "$image" /tests/test_candidate_images.py \
+  run_check -e BB_TEST_NATIVE_IMAGES=1 "$image" /tests/test_candidate_images.py -rA --show-capture=no \
     | tee "$report/driver-images.log"
 fi
 run_check --entrypoint python "$image" /experiments/smoke_image_limit.py \

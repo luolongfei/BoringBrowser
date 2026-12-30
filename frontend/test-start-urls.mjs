@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+import { Script } from "node:vm";
+import ts from "typescript";
+import * as vue from "vue";
+import { compileScript, parse } from "vue/compiler-sfc";
 import {
   editStartUrl,
   maxStartUrls,
@@ -14,6 +19,132 @@ import {
 const one = "https://a.test/path,a?tag=red,blue#one";
 const two = "http://b.test/next";
 const csv = one + "," + two;
+
+// The details drawer must emit only a one-off destination, never a profile edit.
+function launchPanel(t) {
+  const source = readFileSync(
+    new URL("src/ProfileDetails.vue", import.meta.url),
+    "utf8",
+  );
+  const { content } = compileScript(parse(source).descriptor, {
+    id: "details",
+  });
+  const script = new Script(
+    ts.transpileModule(content, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+      },
+    }).outputText,
+  );
+  const modules = { vue, "./i18n": { t: (key) => key } };
+  const exports = {};
+  script.runInNewContext({
+    exports,
+    require: (name) => modules[name] ?? {},
+    URL,
+  });
+  const props = vue.shallowReactive({
+    env: Object.freeze({
+      id: "qa",
+      revision: "r1",
+      urls: Object.freeze([one]),
+      instance: null,
+    }),
+    masked: false,
+    busy: false,
+  });
+  const calls = [];
+  const scope = vue.effectScope();
+  const panel = scope.run(() =>
+    exports.default.setup(props, {
+      expose() {},
+      emit: (...args) => calls.push(args),
+    }),
+  );
+  t.after(() => scope.stop());
+  const expand = (open) => panel.toggleOnce({ currentTarget: { open } });
+  return { panel, props, calls, expand };
+}
+
+test("one-off launch requires an explicit choice and preserves a single valid URL", (t) => {
+  const { panel, calls, expand } = launchPanel(t);
+  panel.startOnce();
+  assert.deepEqual(calls, []);
+  expand(true);
+  panel.startOnce();
+  panel.destination.value = "url";
+  for (const invalid of [
+    "",
+    "file:///tmp",
+    "javascript:void(0)",
+    "https://",
+    "https:///test",
+    "http://u:p@host.test",
+    "https://@host.test",
+    "https://:@host.test",
+    "http://host.test:0",
+    "http://host.test:70000",
+    one + "\n" + two,
+    one + " ",
+    one + "\\",
+    one + "\u0000",
+    one + "\u200b",
+    two + "a".repeat(4097),
+  ]) {
+    panel.address.value = invalid;
+    assert.equal(panel.canStartOnce.value, false);
+    if (invalid) assert.ok(panel.addressError.value);
+    panel.startOnce();
+  }
+  assert.deepEqual(calls, [["startOnce", ""]]);
+  for (const url of [
+    one,
+    two,
+    "https://[::1]:8080/?q=@home",
+    two + "页".repeat(4096 - two.length),
+  ]) {
+    panel.address.value = url;
+    assert.equal(panel.canStartOnce.value, true);
+    panel.startOnce();
+    assert.deepEqual(calls.at(-1), ["startOnce", url]);
+    assert.equal(panel.address.value, "");
+  }
+});
+
+test("one-off URLs never carry over to collapsed, masked, changed or busy details", (t) => {
+  const { panel, props, calls, expand } = launchPanel(t);
+  const profile = props.env;
+  for (const state of [
+    "collapse",
+    "masked",
+    "active",
+    "version",
+    "new",
+    "missing",
+  ]) {
+    props.masked = false;
+    props.env = profile;
+    expand(true);
+    panel.destination.value = "url";
+    panel.address.value = two;
+    props.busy = true;
+    panel.startOnce();
+    props.busy = false;
+    if (state === "collapse") expand(false);
+    if (state === "masked") props.masked = true;
+    if (state === "active")
+      props.env = { ...profile, instance: { instanceId: "running" } };
+    if (state === "version") props.env = { ...profile, revision: "updated" };
+    if (state === "new") props.env = { ...profile, id: "other" };
+    if (state === "missing") props.env = { ...profile, revision: undefined };
+    panel.startOnce();
+    assert.equal(panel.address.value, "");
+    assert.equal(panel.canStartOnce.value, false);
+  }
+  assert.deepEqual(calls, []);
+  assert.deepEqual(profile.urls, [one]);
+});
 
 test("saved URLs keep commas, even before a nested URL", () => {
   const saved = [one, csv, two, two];

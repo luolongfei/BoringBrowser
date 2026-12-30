@@ -25,7 +25,14 @@ async def api(tmp_path):
 async def snapshot(api, previous=None):
     body = {"revision": previous["revision"]} if previous else {}
     result = await api.dispatch(SYNC, body, "*", True)
-    assert set(result) == {"revision", "catalogRevision", "groups", "environments"}
+    assert set(result) == {
+        "revision",
+        "profilesRevision",
+        "catalogRevision",
+        "groups",
+        "environments",
+    }
+    assert re.fullmatch("[0-9a-f]{64}", result["profilesRevision"])
     assert re.fullmatch("[0-9a-f]{64}", result["catalogRevision"])
     assert re.fullmatch("[0-9a-f]{64}", result["revision"])
     assert result["revision"] != body.get("revision")
@@ -50,6 +57,9 @@ async def test_only_unrestricted_admin_may_sync(api, scope, admin):
 @pytest.mark.parametrize(
     "body",
     [
+        {"profilesRevision": "a" * 64},
+        {"revision": "a" * 64, "profilesRevision": None},
+        {"revision": "a" * 64, "profilesRevision": "f" * 63},
         {"revision": None},
         {"revision": ["a" * 64]},
         {"revision": "0" * 63},
@@ -178,3 +188,111 @@ async def test_failed_write_keeps_revision_and_previous_data(api, monkeypatch):
             "/v1/environments/edit", {"id": ident, "name": "rejected"}, "*"
         )
     assert await snapshot(api) == state
+
+
+def incremental(state):
+    return {k: state[k] for k in ("revision", "profilesRevision")}
+
+
+async def test_session_updates_never_enumerate_saved_profiles(api, monkeypatch):
+    class NoScan(dict):
+        def __iter__(self):
+            pytest.fail("A live update scanned saved profiles")
+
+        keys = items = values = __iter__
+
+    driver = api.driver
+    ident = driver.configure(
+        mode="resident",
+        account={"username": "synthetic-secret"},
+        proxy={
+            "server": "http://proxy.test:8080",
+            "username": "synthetic-secret",
+            "password": "synthetic-secret",
+        },
+    )
+    driver.configure(name="unrelated profile")
+    db = driver.store.data
+    body = incremental(await snapshot(api))
+    monkeypatch.setitem(db, "profiles", NoScan(db["profiles"]))
+    session = Session(driver, db["profiles"][ident], "resident", "auto", None)
+    driver.running[ident] = session
+
+    async def read(expected):
+        update = await api.dispatch(SYNC, body, "*", True)
+        assert set(update) == {"revision", "instances"}
+        assert update["instances"] == expected
+        assert "synthetic-secret" not in json.dumps(update)
+        assert body["revision"] != update["revision"]
+        body["revision"] = update["revision"]
+        assert await api.dispatch(SYNC, body, "*", True) == {
+            "revision": update["revision"]
+        }
+
+    try:
+        for phase in ("starting", "running", "paused", "running"):
+            session.phase = phase
+            await read([session.info()])
+        session.contexts["synthetic-context"] = object()
+        await read([session.info()])
+        del session.contexts["synthetic-context"]
+        await read([session.info()])
+    finally:
+        await session.stop()
+    await read([])
+
+
+async def test_live_sync_resets_after_hidden_edits_or_restart(api):
+    driver = api.driver
+    ident = driver.configure(name="before")
+    previous = incremental(await snapshot(api))
+    await api.dispatch(
+        "/v1/environments/edit",
+        {"id": ident, "account": {"username": "synthetic-hidden"}},
+        "*",
+        True,
+    )
+    current = await api.dispatch(SYNC, previous, "*", True)
+    assert current["environments"][0]["hasAccount"]
+    assert "synthetic-hidden" not in json.dumps(current)
+    assert current["profilesRevision"] != previous["profilesRevision"]
+    # A mismatched pair must repair the client's base even when live state matches.
+    mixed = {**previous, "revision": current["revision"]}
+    assert await api.dispatch(SYNC, mixed, "*", True) == current
+    restarted = await API(driver, None).dispatch(SYNC, incremental(current), "*", True)
+    assert restarted["profilesRevision"] != current["profilesRevision"]
+    assert restarted["environments"][0]["name"] == "before"
+    for scope, admin in (("*", False), (["default"], True)):
+        with pytest.raises(Error) as denied:
+            await api.dispatch(SYNC, incremental(current), scope, admin)
+        assert denied.value.status == 403
+
+
+async def test_unsaved_driver_sessions_stay_out_of_both_snapshots(api):
+    driver = api.driver
+    ident = driver.configure()
+    saved = driver.store.data["profiles"][ident]
+    base = await snapshot(api)
+
+    class Probe:
+        def info(self):
+            pytest.fail("Console exposed an unsaved connection probe")
+
+    driver.running["unsaved"] = Probe()
+    try:
+        assert await api.dispatch(SYNC, {}, "*", True) == base
+        body = incremental(base)
+        assert await api.dispatch(SYNC, body, "*", True) == {
+            "revision": base["revision"]
+        }
+        session = Session(driver, saved, "temporary", "auto", None)
+        driver.running[ident] = session
+        try:
+            live = await api.dispatch(SYNC, body, "*", True)
+            assert live["instances"] == [session.info()]
+            legacy = await api.dispatch(SYNC, {"revision": body["revision"]}, "*", True)
+            assert legacy["environments"][0]["instance"] == session.info()
+        finally:
+            await session.stop()
+    finally:
+        del driver.running["unsaved"]

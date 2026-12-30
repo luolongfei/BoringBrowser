@@ -415,11 +415,30 @@ function groupForm(g?: Group, remove = false) {
   modal.value = remove ? "deleteGroup" : "group";
 }
 
-type ConsoleSync = { revision: string } & (
-  | { groups: Group[]; environments: Env[]; catalogRevision: string }
-  | { groups?: never; environments?: never }
-);
-let revision: string | undefined;
+type LiveInstance = NonNullable<Env["instance"]> & { id: string };
+type SyncCursor = { revision: string; profilesRevision?: string };
+type ConsoleSync = SyncCursor &
+  (
+    | { groups: Group[]; environments: Env[]; catalogRevision: string }
+    | { groups?: never; instances?: LiveInstance[] }
+  );
+let cursor: SyncCursor | undefined;
+function mergeInstances(rows: Env[], instances: LiveInstance[]) {
+  const live = new Map<string, LiveInstance>();
+  for (const instance of instances) {
+    if (!instance?.id || !instance.instanceId || live.has(instance.id))
+      throw new Error(t("服务暂不可用。"));
+    live.set(instance.id, instance);
+  }
+  const updated = rows.map((row) => {
+    const instance = live.get(row.id) ?? null;
+    if (instance) live.delete(row.id);
+    // Don't mutate snapshots held by the drawer or an in-flight operation.
+    return instance === row.instance ? row : { ...row, instance };
+  });
+  if (live.size) throw new Error(t("服务暂不可用。"));
+  return updated;
+}
 let catalogRevision = "";
 const selectedCatalog = ref("");
 let refreshController: AbortController | undefined;
@@ -438,26 +457,39 @@ async function refresh(probe = false, incremental = false) {
       await api("v1/health", {}, read.signal);
       return;
     }
+    const previous = incremental && catalogRevision ? cursor : undefined;
     const next = await api<ConsoleSync>(
       "v1/console/sync",
-      incremental && revision ? { revision } : {},
+      previous ?? {},
       read.signal,
     );
     if (read !== refreshController) return;
     read.signal.throwIfAborted();
     if (next.groups) {
+      cursor = { revision: next.revision };
+      if (next.profilesRevision)
+        cursor.profilesRevision = next.profilesRevision;
       catalogRevision = next.catalogRevision;
       groups.value = next.groups;
       envs.value = next.environments;
       if (group.value && !next.groups.some((g) => g.id === group.value))
         navigate("all");
+    } else if (previous?.profilesRevision && next.instances) {
+      envs.value = mergeInstances(envs.value, next.instances);
+      cursor = { ...previous, revision: next.revision };
+    } else if (
+      !previous ||
+      next.instances ||
+      previous.revision !== next.revision
+    ) {
+      throw new Error(t("服务暂不可用。"));
     }
-    revision = next.revision;
     auth.value = true;
     stale.value = false;
     return true;
   } catch (e) {
     if (read === refreshController) {
+      cursor = undefined;
       stale.value = true;
       throw e;
     }
@@ -478,7 +510,7 @@ function signOut() {
   cancelRefresh();
   close();
   auth.value = stale.value = false;
-  revision = undefined;
+  cursor = undefined;
   catalogRevision = "";
   envs.value = [];
   groups.value = [];
@@ -497,7 +529,7 @@ async function run(task: () => Promise<unknown>, reload = true, success = "") {
   try {
     await task();
     if (success && auth.value) feedback(success);
-    if (reload) await refresh();
+    if (reload) await refresh(false, true);
   } catch (e) {
     if (signedIn && !auth.value) return;
     if (auth.value) record("操作失败", true);
@@ -565,11 +597,37 @@ onBeforeUnmount(() => {
   window.removeEventListener("keydown", shortcut);
   document.removeEventListener("visibilitychange", sync);
 });
-async function start(e: Env) {
-  if (loading.value) return;
+async function start(e: Env, once?: string) {
+  if (loading.value || !auth.value) return;
+  const single = once !== undefined;
+  if (
+    single &&
+    (masked.value ||
+      modal.value !== "details" ||
+      selected.value?.id !== e.id ||
+      e.instance ||
+      !e.revision)
+  )
+    return;
   starting.value = e.id;
   try {
-    await run(() => api("v1/console/start", { id: e.id }), true, "已启动环境");
+    await run(
+      async () => {
+        const body = single
+          ? {
+              id: e.id,
+              revision: e.revision,
+              ignore_urls: true,
+              ...(once ? { start_url: once } : {}),
+            }
+          : { id: e.id };
+        await api("v1/console/start", body);
+        if (single && modal.value === "details" && selected.value?.id === e.id)
+          close();
+      },
+      true,
+      "已启动环境",
+    );
   } finally {
     starting.value = "";
   }
@@ -595,6 +653,7 @@ function saved() {
 function catalogChanged() {
   // Groups and tags persist even if the operator discards the profile.
   cancelRefresh();
+  cursor = undefined;
   catalogRevision = "";
 }
 async function dismissEditor() {
@@ -1049,7 +1108,13 @@ const blankTitle = computed(() =>
         <p v-if="error" role="alert" class="alert">
           <PhWarningCircle />{{ error }}
         </p>
-        <ProfileDetails v-if="modal === 'details'" :env="selected" />
+        <ProfileDetails
+          v-if="modal === 'details'"
+          :env="selected"
+          :busy="loading"
+          :masked="masked"
+          @start-once="start(selected, $event)"
+        />
         <Viewer v-else-if="modal === 'view'" :env="selected" />
         <div v-else class="cookie-panel">
           <label for="cookie-context">{{ t("目标上下文") }}</label>

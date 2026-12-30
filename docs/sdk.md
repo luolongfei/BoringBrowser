@@ -2,9 +2,11 @@
 
 [English](sdk.en.md) · **简体中文**
 
-使用 0.3.9 SDK 和[共享驱动](deployment.md)。设置 `BB_API_KEY`，服务地址 `BB_API_URL` 默认是 `http://127.0.0.1:8831`。无需 Web 后台。
+使用 0.3.10 SDK 和[共享驱动](deployment.md)。设置 `BB_API_KEY`，服务地址 `BB_API_URL` 默认是 `http://127.0.0.1:8831`。无需 Web 后台。
 
 查询环境时，省略 `ids` 返回所有匹配项。`client.environments(ids=[])` 和 `client.environments({ ids: [] })` 均返回空列表。Node.js 传入 `ids: undefined` 会报错。
+
+仅本次启动打开指定网址时，Python 传 `ignore_urls=True, start_url="https://example.test/"`，Node.js 传 `{ ignoreUrls: true, startUrl: "https://example.test/" }`，重连时不可传。
 
 先不带参数运行脚本。每行显示环境 `id` 和本次启动的 `instanceId`。从同一行复制两项，分别填入下方命令的 `ID` 和 `INSTANCE_ID`。
 
@@ -13,7 +15,9 @@
 | `pages` | 用 Playwright 统计默认上下文的页面数，退出只断开连接 |
 | `cdp` | Python 直接统计 CDP 页面目标，范围可能包含其他上下文 |
 | `finish` | 结束任务，临时和持久化实例停止，常驻实例保留 |
-| `stop` | 关闭指定实例，含常驻实例，无需连接 CDP |
+| `stop` | 关闭指定实例，含常驻实例 |
+
+两套 SDK 的 `finish` 和 `stop` 都只传两个 ID，无需连接 CDP。常驻实例在 `finish` 后仍占用环境，重启前请先调用 `stop`。
 
 正常交还保留 `instanceId`。重启实例或常驻自动化任务[接管超时](api.md#人工接管)会更换 ID。遇到 `instance_changed` 时重新查询列表，确认目标后再重连、结束任务或关闭实例。
 
@@ -84,13 +88,12 @@ try {
     }
   } else if (process.argv.length !== 5 || !id || !instanceId) {
     throw new Error("Pass an action, id and instanceId");
-  } else if (action === "stop") {
-    await client.stop({ id, instanceId });
-  } else if (action === "pages" || action === "finish") {
+  } else if (action === "finish" || action === "stop") {
+    await client[action]({ id, instanceId });
+  } else if (action === "pages") {
     await client.withConnection(
       id,
       async (session) => {
-        if (action === "finish") return session.finish();
         await session.checkpoint();
         console.log(session.context.pages().length);
       },
@@ -104,8 +107,8 @@ try {
 }
 ```
 
-Node 的 `finish` 通过借用的会话执行。每个实例同时只允许一个 CDP 连接。先断开原连接，再借用。退出借用或任务后再关闭客户端。
+每个实例同时只允许一个 CDP 连接。先断开原连接，再借用。退出借用或任务后再关闭客户端。
 
-在 `client.task` 回调里，同一客户端对原实例成功执行 `session.stop()`、`session.finish()` 或 `client.stop(row)` 后，退出时不会重复结束任务。常驻实例在 `finish` 后仍占用环境，重启前请先调用 `stop`。
+在 `client.task` 回调里，同一客户端对原实例成功执行 `session.stop()`、`session.finish()`、`client.stop(row)` 或 `client.finish(row)` 后，退出时不会重复结束任务。
 
 参见[启动与自动清理](api.md#http)。

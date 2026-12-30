@@ -166,6 +166,8 @@ async def duplex(a, b, c, d):
             if writer.transport.get_write_buffer_size():
                 async with asyncio.timeout(WRITE_TIMEOUT):
                     await writer.drain()
+            # Either peer may remain idle indefinitely before the next read.
+            del chunk
             if idle.when() is not None and not idle.expired():
                 idle.reschedule(loop.time() + HALF_CLOSE_IDLE)
         writer.write_eof()

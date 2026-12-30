@@ -1,5 +1,57 @@
 // SPDX-License-Identifier: GPL-3.0-only
 export const profileText: Record<string, string[]> = {
+  仅本次启动: [
+    "This launch only",
+    "僅限本次啟動",
+    "僅限本次啟動",
+    "今回の起動のみ",
+    "이번 실행에만 적용",
+  ],
+  "跳过启动网址和上次标签页，不修改已保存的设置。清理和 Cookie 导入仍按原设置执行。":
+    [
+      "Skip start URLs and previous tabs. Saved settings stay unchanged. Cleanup and cookie imports still run as configured.",
+      "略過啟動網址和上次的分頁，不變更已儲存的設定。清理和 Cookie 匯入仍依原設定執行。",
+      "略過啟動網址和上次的分頁，不更改已儲存的設定。清理和 Cookie 匯入仍按原設定執行。",
+      "起動 URL と前回のタブを開きません。保存済みの設定は変更せず、クリーンアップと Cookie の読み込みは設定どおりに実行します。",
+      "시작 URL과 이전 탭을 건너뜁니다. 저장된 설정은 그대로 유지되며 정리와 쿠키 가져오기는 기존 설정대로 실행됩니다.",
+    ],
+  空白页: ["Blank page", "空白頁", "空白頁", "空白ページ", "빈 페이지"],
+  指定网址: ["Custom URL", "指定網址", "指定網址", "URL を指定", "URL 지정"],
+  本次网址: [
+    "URL for this launch",
+    "本次網址",
+    "本次網址",
+    "今回の URL",
+    "이번 실행 URL",
+  ],
+  以空白页启动: [
+    "Open a blank page",
+    "以空白頁啟動",
+    "以空白頁啟動",
+    "空白ページで起動",
+    "빈 페이지로 시작",
+  ],
+  用此网址启动: [
+    "Open this URL",
+    "以此網址啟動",
+    "以此網址啟動",
+    "この URL で起動",
+    "이 URL로 시작",
+  ],
+  "网址最多 4096 个字符。": [
+    "Use a URL of up to 4096 characters.",
+    "網址最多 4096 個字元。",
+    "網址最多 4096 個字元。",
+    "URL は 4096 文字以内で入力してください。",
+    "URL은 4096자까지 입력할 수 있습니다.",
+  ],
+  "请输入一个有效的 HTTP(S) 网址，不含空格或登录凭据。": [
+    "Enter one valid HTTP or HTTPS URL without spaces or credentials.",
+    "請輸入一個有效的 HTTP(S) 網址，不含空格或登入憑證。",
+    "請輸入一個有效的 HTTP(S) 網址，不含空格或登入資料。",
+    "空白や認証情報を含まない有効な HTTP(S) URL を 1 件入力してください。",
+    "공백이나 로그인 정보가 없는 올바른 HTTP(S) URL 하나를 입력하세요.",
+  ],
   估算大小: [
     "Estimate size",
     "估算大小",
@@ -72,6 +124,20 @@ export const profileText: Record<string, string[]> = {
   ],
   批量整理: ["Organize", "批次整理", "批次整理", "一括整理", "일괄 정리"],
   取消选择: ["Deselect all", "取消選取", "取消選擇", "選択解除", "선택 해제"],
+  只看已选: [
+    "Selected only",
+    "只看已選",
+    "只看已選",
+    "選択済みのみ",
+    "선택 항목만",
+  ],
+  "其他页已选 {n}": [
+    "{n} selected on other pages",
+    "其他頁已選 {n}",
+    "其他頁已選 {n}",
+    "他のページで {n} 件選択",
+    "다른 페이지에서 {n}개 선택",
+  ],
   "已选 {n} / {limit}": [
     "Selected {n} / {limit}",
     "已選 {n} / {limit}",

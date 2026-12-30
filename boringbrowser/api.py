@@ -47,6 +47,8 @@ from .settings import (
     public,
     valid_remark,
     validate_profile,
+    validate_start_override,
+    validate_start_url,
 )
 
 
@@ -396,20 +398,29 @@ class API:
             check(
                 not d
                 or (
-                    d.keys() == {"revision"}
-                    and isinstance(previous, str)
-                    and re.fullmatch(r"[0-9a-f]{64}", previous)
+                    "revision" in d
+                    and d.keys() <= {"revision", "profilesRevision"}
+                    and all(
+                        isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v)
+                        for v in d.values()
+                    )
                 )
             )
-            # Profile writes change the store counter. Only running sessions
-            # can change independently (launch, handoff, context close, etc.).
-            revision = self._revision(
-                [drv.store.revision, [s.info() for s in running.values()]]
-            )
-            if previous == revision:
-                return {"revision": revision}
+            # Only saved profiles appear in the console. An independent, unsaved
+            # Driver.launch() must not be exposed by a live update.
+            instances = [s.info() for ident, s in running.items() if ident in profiles]
+            revision = self._revision([drv.store.revision, instances])
+            base = self._revision(["profiles", drv.store.revision])
+            if d.get("profilesRevision", base) == base:
+                if previous == revision:
+                    return {"revision": revision}
+                if "profilesRevision" in d:
+                    # A complete live set also describes stops, even if the
+                    # console missed a poll. No history is kept on the driver.
+                    return {"revision": revision, "instances": instances}
             return {
                 "revision": revision,
+                "profilesRevision": base,
                 "catalogRevision": catalog_revision(db, self._revision),
                 "groups": group_list(),
                 "environments": [view(p) for p in profiles.values()],
@@ -730,8 +741,8 @@ class API:
                 windows, d, flexible=path.endswith("/flexable")
             )
         if path == "/browser/open":
-            p = get(d.get("id"))
-            opts = open_options(p, d)
+            get(d.get("id"))
+            opts = open_options(d)
             if self.desktop and not any(
                 arg.startswith("--headless") for arg in d.get("args", [])
             ):
@@ -758,8 +769,17 @@ class API:
             operator = path == "/v1/console/start"
             if operator:
                 check(admin and scope == "*", "forbidden", 403)
-                check(d.keys() == {"id"})
-            p = get(d.get("id"))
+                if d.keys() != {"id"}:
+                    check(
+                        {"id", "revision", "ignore_urls"}
+                        <= d.keys()
+                        <= {"id", "revision", "ignore_urls", "start_url"}
+                        and d["ignore_urls"] is True
+                    )
+            p = snapshot(d["id"]) if operator and "revision" in d else get(d.get("id"))
+            validate_start_override(d)
+            if "start_url" in d:
+                validate_start_url(d["start_url"])
             headed = d.get("headed", self.desktop)
             require_attachment = d.get("requireAttachment", False)
             check(type(require_attachment) is bool)
@@ -773,6 +793,7 @@ class API:
                     "proxy",
                     "wait_ms",
                     "ignore_urls",
+                    "start_url",
                     "preferences",
                     "browsing",
                 )
@@ -809,6 +830,7 @@ class API:
             await s.release_route(key_id(d.get("routeId")), remote=True)
             return {}
         if path == "/v1/connect":
+            validate_start_override(d, reconnect=True)
             s = target(get(d.get("id")))
             check(not d.get("proxy") or d["proxy"] == s.proxy, "proxy_conflict", 409)
             resume_resident(s)

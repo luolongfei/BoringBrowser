@@ -233,12 +233,12 @@ class Session:
             # Validate the installation before any startup cleanup or navigation.
             await enable_native_limit(self.driver.executable, options, limit)
             limit = 0
-        route = await self._route(self.proxy)
         if startup.get("requireNetwork"):
             from .proxy_check import endpoint, require_network
 
-            # Reject missing configuration before any per-launch cleanup.
+            # Validate before opening a SOCKS listener or clearing profile data.
             check_url = endpoint()
+        route = await self._route(self.proxy)
         saved = self.driver.store.data["profiles"].get(self.env, {})
         if self.mode != "temporary":
             if cache := startup.get("cache"):

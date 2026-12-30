@@ -29,7 +29,7 @@ from aiohttp import (
 from ._cdp import CDPConnection
 from ._lifecycle import acquire_context, exit_scope, protected, rollback
 from .preferences import context_options
-from .settings import Error, check, key_id, proxy_config
+from .settings import Error, check, key_id, proxy_config, validate_start_override
 
 _MAX_WAIT_MS = 3_600_000
 _WAITS = {
@@ -325,6 +325,7 @@ class Client:
     async def launch(self, env, **options):
         """Inherit desktop mode and startup.waitMs. Use headed=False or wait_ms=0 to override."""
         check(type(options.get("headed", False)) is bool)
+        validate_start_override(options)
         if "waitMs" in options:
             check("wait_ms" not in options, "invalid_wait")
             options["wait_ms"] = options.pop("waitMs")

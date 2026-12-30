@@ -72,13 +72,15 @@ The API defaults to `http://127.0.0.1:8831`. Send JSON POST requests with `Conte
 | `/v1/environments/clear-cache` | Pass `ids` (1–100 stopped profiles). Set `includeExtensionCache` to also clear downloaded extension packages. Keeps cookies, site storage and extension settings. |
 | `/v1/instances` | List visible processes and their `instanceId` values |
 | `/v1/instances/resources` | Pass `id` and `instanceId` for a single Linux browser tree sample |
-| `/v1/start` | Pass `id`, optional `mode`, `policy`, `proxy`, `preferences`, `browsing`, `wait_ms`, `ignore_urls`, `requireAttachment`, [desktop](desktop.md) `headed` |
+| `/v1/start` | Pass `id`, optional `mode`, `policy`, `proxy`, `preferences`, `browsing`, `wait_ms`, `ignore_urls`, `start_url`, `requireAttachment`, [desktop](desktop.md) `headed` |
 | `/v1/connect` | Obtain a fresh CDP ticket for a running instance |
 | `/v1/checkpoint` | Pause at a safe boundary if an operator requested control |
 | `/v1/finish`, `/v1/stop` | Finish keeps resident browsers open. Stop closes any selected instance. |
 | `/v1/stop-all` | Send `{}` to close every active instance in scope, including manually opened ones. Filters are rejected. |
 | `/v1/cookies/get`, `/v1/cookies/set`, `/v1/cookies/clear` | Read, set or clear cookies. Use `cookies` for the array and `context` for the target. |
 | `/v1/preview` | Sample a viewport without changing the profile |
+
+For a blank page, send `ignore_urls: true` to `/v1/start`. With driver 0.3.10 or later, add `start_url` to open one HTTP(S) URL without credentials. This skips configured URLs and leaves the tab restore list untouched. Cleanup and pending cookies still apply. Reconnect accepts neither field.
 
 `/v1/instances/resources` returns `processes`, `pssMiB`, `cpuPercent` and `sampleMs`. One busy core is 100%. Missing readings are `null`. Refresh the instance ID after a restart. Batch readings and volume space require an admin console session.
 

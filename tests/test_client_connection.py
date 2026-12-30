@@ -47,6 +47,44 @@ def peer(request, monkeypatch):
     )
 
 
+async def test_single_launch_url_has_no_effect_on_later_launches_or_ownership(peer):
+    api = peer.api
+    guard = "1a" * 16
+    start = {"ignore_urls": True, "start_url": "https://example.test/read?a=b"}
+    api.call.side_effect = [{**INFO, "startId": guard}, {}, INFO]
+    task = api.cdp_task if peer.attach == "attach_cdp" else api.task
+    async with task("sample", **start):
+        pass
+    await api.launch("sample")
+    assert api.call.await_args_list == [
+        call("/v1/start", id="sample", **start, requireAttachment=True),
+        call("/v1/finish", **OWNER, ifStartId=guard),
+        call("/v1/start", id="sample"),
+    ]
+
+
+async def test_single_launch_url_requires_an_explicit_override(peer):
+    start = {"start_url": "https://example.test/"}
+    for options in (
+        start,
+        {**start, "ignore_urls": False},
+        {**start, "ignore_urls": 1},
+        {"start_url": None, "ignore_urls": True},
+        {"start_url": [], "ignore_urls": True},
+        {"startUrl": "https://example.test/", "ignore_urls": True},
+        {**start, "ignoreUrls": True},
+        {"newPageUrl": "https://example.test/", "ignoreDefaultUrls": True},
+    ):
+        with pytest.raises(Error, match="^invalid_url_override$"):
+            await peer.api.launch("sample", **options)
+    with pytest.raises(TypeError):
+        await peer.api.connect("sample", ignore_urls=True, **start)
+    with pytest.raises(TypeError):
+        peer.borrow("sample", ignore_urls=True, **start)
+    peer.api.call.assert_not_awaited()
+    peer.handshake.assert_not_awaited()
+
+
 async def test_borrow_listed_instance_without_changing_ownership(peer):
     api = peer.api
     api.call.side_effect = [[OWNER], INFO, {}]

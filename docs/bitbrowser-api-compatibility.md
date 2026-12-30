@@ -86,7 +86,7 @@
 - 窗口列表和详情只返回本地自建窗口。`belongToMe` 为 `true`，`isShare`、`isDelete`、`isRemove` 为 `0`。`ownedByMe` 不改变密钥授权范围。
 - 窗口按 `seq` 精确查找，或按 `minSeq`、`maxSeq` 闭区间过滤。两种方式互斥。`sort` 接受 `asc`（默认）和 `desc`。启动和停止中的窗口不计为已打开。
 - `queue=true` 串行处理排队启动，轮到时复核权限。启动继承 `startup.waitMs`。环境被占用时默认立即返回 `environment_busy`，设置等待后超时返回 `wait_timeout`。
-- `ignoreDefaultUrls=true` 时可传仅本次生效的 HTTP(S) `newPageUrl`，不恢复或替换上次标签页。
+- `ignoreDefaultUrls=true` 时可传仅本次生效的 HTTP(S) `newPageUrl`，不恢复或替换上次标签页。对应[原生接口](api.md)的 `ignore_urls=true` 和 `start_url`。
 - `args` 只接受 `--headless`、`--headless=new` 和映射为临时模式的 `--incognito`，不透传命令行。
 - CDP 客户端可直接连接 `ws`，也可将完整的 `httpUrl` 传给 Playwright。明文连接另返回不含协议的 `http`，需保留票据路径。WSS 对应 HTTPS，仅返回 `ws` 和 `httpUrl` 两种地址。
 - 所有地址共用一张 60 秒票据。`GET {httpUrl}/json/version` 返回 `webSocketDebuggerUrl`，不消耗票据。WebSocket 握手时消耗一次，同一实例同时只允许一个连接。重连用 `/v1/connect` 换取新 `ws`。禁止记录连接地址、凭据和 Cookie。

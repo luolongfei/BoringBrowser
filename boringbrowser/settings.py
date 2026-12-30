@@ -116,6 +116,39 @@ def valid_remark(value):
     )
 
 
+def validate_start_override(options, *, reconnect=False):
+    """Do not silently navigate to saved URLs after a misspelled override."""
+    check(
+        not {"startUrl", "ignoreUrls", "newPageUrl", "ignoreDefaultUrls"}
+        & options.keys(),
+        "invalid_url_override",
+    )
+    if reconnect:
+        check(not {"start_url", "ignore_urls"} & options.keys(), "invalid_url_override")
+    elif "start_url" in options:
+        check(
+            options.get("ignore_urls") is True
+            and isinstance(options["start_url"], str),
+            "invalid_url_override",
+        )
+
+
+def validate_start_url(url):
+    check(
+        isinstance(url, str)
+        and len(url) <= 4096
+        and url.startswith(("http://", "https://"))
+        and "\\" not in url
+        and all(c.isprintable() and not c.isspace() for c in url),
+        "invalid_url",
+    )
+    try:
+        u = urlsplit(url)
+        check(u.hostname and u.username is None and u.port != 0, "invalid_url")
+    except ValueError:
+        raise Error("invalid_url") from None
+
+
 def validate_profile(raw):
     from .browsing import normalize_browsing
     from .startup import PRIVATE, account_fields, normalize_startup, pending_cookies
@@ -192,19 +225,7 @@ def validate_profile(raw):
     check(isinstance(p["urls"], list) and len(p["urls"]) <= 12)
     check(isinstance(p.get("lastTabs", []), list) and len(p.get("lastTabs", [])) <= 12)
     for url in p["urls"] + p.get("lastTabs", []):
-        check(
-            isinstance(url, str)
-            and len(url) <= 4096
-            and url.startswith(("http://", "https://"))
-            and "\\" not in url
-            and all(c.isprintable() and not c.isspace() for c in url),
-            "invalid_url",
-        )
-        try:
-            u = urlsplit(url)
-            check(u.hostname and u.username is None and u.port != 0, "invalid_url")
-        except ValueError:
-            raise Error("invalid_url") from None
+        validate_start_url(url)
     # An application may reuse and later edit the lists passed to configure().
     for field in ("size", "urls", "tags", "lastTabs"):
         if field in p:

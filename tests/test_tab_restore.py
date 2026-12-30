@@ -33,7 +33,7 @@ async def site():
         yield str(server.make_url("/")).rstrip("/"), requests
 
 
-async def test_compat_one_off_url_neither_reads_nor_replaces_saved_tabs(tmp_path, site):
+async def test_one_off_url_neither_reads_nor_replaces_saved_tabs(tmp_path, site):
     base, requests = site
     async with Driver(tmp_path) as driver:
         env = driver.configure(
@@ -42,17 +42,26 @@ async def test_compat_one_off_url_neither_reads_nor_replaces_saved_tabs(tmp_path
         async with await driver.launch(env) as session:
             await session.page.goto(base + "/history?session=1")
 
-        api = API(driver, SimpleNamespace(grant=lambda _: {}))
-        requests.clear()
+        api = API(driver, SimpleNamespace(grant=lambda *args, **kwargs: {}))
         once = base + "/once?mode=test#section"
-        await api.dispatch(
-            "/browser/open",
-            {"id": env, "ignoreDefaultUrls": True, "newPageUrl": once},
-            "*",
-        )
-        async with driver.running[env] as session:
-            assert [page.url for page in session.context.pages] == [once]
-            assert requests == ["/once?mode=test"]
+        profile = await api.dispatch("/v1/environments/detail", {"id": env}, "*", True)
+        options = {"ignore_urls": True, "start_url": once}
+        for route, extra in (
+            ("/browser/open", {"ignoreDefaultUrls": True, "newPageUrl": once}),
+            ("/v1/start", options),
+            ("/v1/console/start", {**options, "revision": profile["revision"]}),
+        ):
+            requests.clear()
+            await api.dispatch(
+                route, {"id": env, **extra}, "*", route == "/v1/console/start"
+            )
+            async with driver.running[env] as session:
+                assert [page.url for page in session.context.pages] == [once]
+                assert requests == ["/once?mode=test"]
+            saved = await api.dispatch(
+                "/v1/environments/detail", {"id": env}, "*", True
+            )
+            assert saved == profile
 
         requests.clear()
         async with await driver.launch(env, ignore_urls=True) as session:

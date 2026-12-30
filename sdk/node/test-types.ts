@@ -41,6 +41,8 @@ async function checkTypes(env: NodeJS.ProcessEnv) {
   const instances: InstanceInfo[] = await client.instances();
   const live: InstanceInfo | null = detail.instance;
   const sample: InstanceResources = await client.resources(instances[0]);
+  const finished: Record<string, never> = await client.finish(instances[0]);
+  await client.finish({ id: created.id, instanceId: instances[0].instanceId });
   const stopped: Record<string, never> = await client.stop(instances[0]);
   await client.stop({ id: created.id, instanceId: instances[0].instanceId });
   const title: Promise<string> = client.withConnection(
@@ -55,6 +57,16 @@ async function checkTypes(env: NodeJS.ProcessEnv) {
   const session = await client.launch(created.id, {
     browsing: { diskCacheMiB: 0 },
   });
+  const startUrl = "https://example.test/";
+  await client.launch(created.id, { startUrl, ignoreUrls: true });
+  await client.task(created.id, () => {}, { startUrl, ignoreUrls: true });
+  await client.launch(created.id, { ignoreUrls: Boolean(env.SKIP_URLS) });
+  // @ts-expect-error A one-time URL requires explicit replacement.
+  await client.launch(created.id, { startUrl });
+  // @ts-expect-error Saved pages cannot be requested with a one-time URL.
+  await client.task(created.id, () => {}, { startUrl, ignoreUrls: false });
+  // @ts-expect-error Reconnecting cannot navigate an existing instance.
+  await client.connect(created.id, { startUrl, ignoreUrls: true });
   const cache: number | undefined = session.info.browsing?.diskCacheMiB;
   // @ts-expect-error The disk cache hint is numeric.
   await client.edit(created.id, { browsing: { diskCacheMiB: true } });
@@ -78,6 +90,10 @@ async function checkTypes(env: NodeJS.ProcessEnv) {
   await client.stop({ id: created.id, instanceId: 1 });
   // @ts-expect-error Explicit stops do not accept automatic cleanup guards.
   await client.stop({ id: created.id, instanceId: "x", ifStartId: "y" });
+  // @ts-expect-error Finishing requires the exact instance generation.
+  await client.finish({ id: created.id });
+  // @ts-expect-error Manual finish does not accept an ownership override.
+  await client.finish({ id: created.id, instanceId: "x", ifStartId: "y" });
   // @ts-expect-error Reconnecting cannot change launch options.
   await client.withConnection(created.id, () => {}, { mode: "resident" });
   // @ts-expect-error An instance ID must be a string.

@@ -104,7 +104,7 @@ jobs:
           python -m pip wheel --no-deps --wheel-dir "$bundle" .
           python -m venv --system-site-packages "$RUNNER_TEMP/check"
           "$RUNNER_TEMP/check/bin/python" -m pip install --ignore-installed --no-deps "$bundle"/*.whl
-          (cd "$RUNNER_TEMP" && check/bin/python -I -c 'import sys, boringbrowser._socks5 as native; from boringbrowser import Client; assert native.__file__.startswith(sys.prefix + "/") and callable(Client.cdp_task) and callable(Client.attach_cdp)')
+          (cd "$RUNNER_TEMP" && check/bin/python -I -c 'import sys, boringbrowser._socks5 as native; from boringbrowser import Client; assert native.__file__.startswith(sys.prefix + "/") and all(callable(getattr(Client, name, None)) for name in ("cdp_task", "attach_cdp", "finish"))')
           cp LICENSE sdk/node/LICENSE
           (cd sdk/node && npm pack --ignore-scripts --pack-destination "$bundle")
           mkdir "$RUNNER_TEMP/node-check"
@@ -116,7 +116,7 @@ jobs:
               test -s "dist/$part.d.ts"
               test -s "dist/$part.js"
             done
-            node --input-type=module -e 'import { Client } from "./dist/index.js"; if (typeof Client.prototype.withConnection !== "function") process.exit(1)'
+            node --input-type=module -e 'import { Client } from "@boringbrowser/sdk"; for (const name of ["withConnection", "finish"]) if (typeof Client.prototype[name] !== "function") process.exit(1)'
           )
           cp LICENSE deploy/constraints.txt "$bundle/"
           git archive --format=zip --prefix=BoringBrowser/ -o "$bundle/BoringBrowser-source.zip" HEAD

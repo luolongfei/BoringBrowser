@@ -33,16 +33,20 @@ export type ContextOptions = {
   proxy?: Proxy;
   preferences?: Partial<Preferences>;
 };
-export type Options = ContextOptions & {
-  mode?: Mode;
-  policy?: Policy;
-  browsing?: Browsing;
-  ignoreUrls?: boolean;
-  /** Omit to inherit the driver's desktop mode. */
-  headed?: boolean;
-  /** Omit to inherit startup.waitMs. Zero fails immediately when busy. */
-  waitMs?: number;
-};
+/** A one-time URL requires explicitly skipping the profile's startup pages. */
+type StartupPages =
+  | { ignoreUrls?: boolean; startUrl?: never }
+  | { ignoreUrls: true; startUrl: string };
+export type Options = ContextOptions &
+  StartupPages & {
+    mode?: Mode;
+    policy?: Policy;
+    browsing?: Browsing;
+    /** Omit to inherit the driver's desktop mode. */
+    headed?: boolean;
+    /** Omit to inherit startup.waitMs. Zero fails immediately when busy. */
+    waitMs?: number;
+  };
 type Size = { width: number; height: number };
 type Rect = Size & { x: number; y: number };
 export type Display = {
@@ -176,6 +180,16 @@ const defaults: Preferences = {
 };
 const maxWaitMs = 3_600_000;
 
+// Mixing HTTP or compatibility spellings into SDK options can drop a URL.
+function hasRawUrlOptions(options: object) {
+  return (
+    "start_url" in options ||
+    "ignore_urls" in options ||
+    "newPageUrl" in options ||
+    "ignoreDefaultUrls" in options
+  );
+}
+
 function contextPreferences(
   base: Preferences,
   changes: Partial<Preferences> = {},
@@ -296,6 +310,10 @@ function checkInstance(info: Instance, id: string, expected?: string) {
 function instanceKey({ id, instanceId }: InstanceRef) {
   return JSON.stringify([id, instanceId]);
 }
+
+// Like Session methods, direct commands on session.info keep targeting the
+// original generation. Plain rows and user-created references use their fields.
+const snapshotRefs = new WeakMap<InstanceRef, InstanceRef>();
 
 function launchOwner(info: Instance, id: string): LaunchOwner {
   checkInstance(info, id);
@@ -649,8 +667,16 @@ export class Client {
   async instances() {
     return this.call<InstanceInfo[]>("/v1/instances");
   }
-  /** Explicitly stop the listed generation without attaching to CDP. */
-  async stop(instance: InstanceRef) {
+  /** Stop the listed generation, including a resident browser, without CDP. */
+  stop(instance: InstanceRef) {
+    return this.#endInstance("/v1/stop", instance);
+  }
+  /** Finish without attaching to CDP. A resident browser stays open. */
+  finish(instance: InstanceRef) {
+    return this.#endInstance("/v1/finish", instance);
+  }
+  async #endInstance(path: "/v1/stop" | "/v1/finish", instance: InstanceRef) {
+    instance = snapshotRefs.get(instance) ?? instance;
     if (
       !instance ||
       typeof instance !== "object" ||
@@ -668,11 +694,12 @@ export class Client {
     )
       throw new Error("invalid_request");
     const ref = { id, instanceId };
-    const result = await this.call<Record<string, never>>("/v1/stop", ref);
+    const result = await this.call<Record<string, never>>(path, ref);
     markExplicitEnd(this, ref);
     return result;
   }
-  async resources({ id, instanceId }: InstanceRef) {
+  async resources(instance: InstanceRef) {
+    const { id, instanceId } = snapshotRefs.get(instance) ?? instance;
     return this.call<InstanceResources>("/v1/instances/resources", {
       id,
       instanceId,
@@ -742,13 +769,20 @@ export class Client {
   async launch(id: string, options: Options = {}) {
     if (options.headed !== undefined && typeof options.headed !== "boolean")
       throw new Error("invalid_request");
+    const { waitMs, ignoreUrls, startUrl, ...rest } = options;
+    if (
+      hasRawUrlOptions(options) ||
+      ("startUrl" in options &&
+        (ignoreUrls !== true || typeof startUrl !== "string"))
+    )
+      throw new Error("invalid_url_override");
     this.#prepareAttachment();
-    const { waitMs, ignoreUrls, ...rest } = options;
     const info = await this.call<Instance>("/v1/start", {
       ...rest,
       id,
       ...(waitMs === undefined ? {} : { wait_ms: waitMs }),
       ...(ignoreUrls === undefined ? {} : { ignore_urls: ignoreUrls }),
+      ...(startUrl === undefined ? {} : { start_url: startUrl }),
     });
     const owner = launchOwner(info, id);
     this.#starting.add(owner);
@@ -816,7 +850,16 @@ export class Client {
       }
     }
   }
-  async connect(id: string, { instanceId }: { instanceId?: string } = {}) {
+  async connect(id: string, options: { instanceId?: string } = {}) {
+    if (!options || typeof options !== "object" || Array.isArray(options))
+      throw new Error("invalid_request");
+    if (
+      hasRawUrlOptions(options) ||
+      "startUrl" in options ||
+      "ignoreUrls" in options
+    )
+      throw new Error("invalid_url_override");
+    const { instanceId } = options;
     if (
       instanceId !== undefined &&
       (typeof instanceId !== "string" || !instanceId)
@@ -908,6 +951,7 @@ export class Session {
       id: info.id,
       instanceId: info.instanceId,
     });
+    snapshotRefs.set(info, this.#identity);
     this.#size = [...info.size];
     this.#preferences = { ...info.preferences };
     this.#browsing = info.browsing && { ...info.browsing };

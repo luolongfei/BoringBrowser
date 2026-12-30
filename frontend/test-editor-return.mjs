@@ -86,7 +86,8 @@ async function mount(t) {
       selector === ".co-page-header button.ant-btn" ? header : null,
   });
   let start, stop, reply;
-  const reads = [];
+  const reads = [],
+    starts = [];
   const nothing = () => {};
   const modules = {
     vue: {
@@ -102,6 +103,10 @@ async function mount(t) {
     "./reusableSettings": { reusableSettings },
     "./api": {
       async api(path, body, signal) {
+        if (path === "v1/console/start") {
+          starts.push(body);
+          return { id: body.id };
+        }
         reads.push({ path, body, signal });
         const response = reply;
         reply = undefined;
@@ -140,6 +145,7 @@ async function mount(t) {
     header,
     action,
     reads,
+    starts,
     Element,
     respond(value) {
       reply = value;
@@ -430,4 +436,134 @@ test("a superseded return cannot open old details while a conflict sync is pendi
   assert.equal(app.modal.value, "");
   assert.equal(app.selected.value, undefined);
   assert.equal(app.envs.value[0].id, "two");
+});
+
+async function mountLive(t) {
+  const page = await mount(t);
+  const one = { ...profile("one"), instance: null };
+  const two = { ...profile("two"), instance: null };
+  page.respond({
+    ...snapshot([one, two], "start"),
+    profilesRevision: "saved",
+  });
+  await page.app.refresh();
+  return { ...page, one, two };
+}
+const active = {
+  id: "one",
+  instanceId: "initial",
+  state: "running",
+  contexts: [],
+};
+
+test("live updates replace sessions by environment without rewriting saved rows", async (t) => {
+  const { app, respond, reads, one, two } = await mountLive(t);
+  const sequence = [
+    active,
+    { ...active, state: "paused", contexts: ["secondary"] },
+    { ...active, instanceId: "replacement" },
+    null,
+  ];
+  let revision = "start";
+  for (const [i, instance] of sequence.entries()) {
+    respond({ revision: String(i), instances: instance ? [instance] : [] });
+    await app.refresh(false, true);
+    const { body } = reads.at(-1);
+    assert.equal(body.profilesRevision, "saved");
+    assert.equal(body.revision, revision);
+    assert.equal(app.envs.value[0].instance, instance);
+    assert.equal(app.envs.value[0].revision, "v1");
+    assert.equal(one.instance, null);
+    assert.equal(app.envs.value[1], two);
+    assert.equal(app.running.value, instance ? 1 : 0);
+    revision = String(i);
+  }
+  const last = app.envs.value;
+  respond({ revision });
+  await app.refresh(false, true);
+  assert.equal(app.envs.value, last);
+});
+
+test("a superseded live poll cannot overwrite a later full refresh", async (t) => {
+  const { app, respond, reads } = await mountLive(t);
+  const late = Promise.withResolvers();
+  respond(late.promise);
+  const oldRead = app.refresh(false, true);
+  const fresh = snapshot([profile("two", "new")], "changed");
+  respond(fresh);
+  await app.refresh();
+  late.resolve({ revision: "stale", instances: [active] });
+  await oldRead;
+  assert.equal(app.envs.value, fresh.environments);
+  // Older drivers never receive an extra field they cannot handle.
+  respond({ revision: "changed" });
+  await app.refresh(false, true);
+  assert.deepEqual({ ...reads.at(-1).body }, { revision: "changed" });
+});
+
+test("an invalid live set preserves the last snapshot and forces a full retry", async (t) => {
+  const { app, respond, reads, one, two } = await mountLive(t);
+  for (const instances of [
+    [active, { ...active, id: "unknown" }],
+    [active, active],
+    [{ ...active, instanceId: "" }],
+  ]) {
+    respond({ revision: "bad", instances });
+    await assert.rejects(app.refresh(false, true));
+    assert.equal(app.envs.value[0], one);
+    assert.equal(app.envs.value[1], two);
+    respond({ ...snapshot([one, two]), profilesRevision: "saved" });
+    await app.refresh(false, true);
+    assert.deepEqual({ ...reads.at(-1).body }, {});
+  }
+});
+
+test("the first refresh after sign-out cannot reuse live identifiers", async (t) => {
+  const { app, reads } = await mountLive(t);
+  app.signOut();
+  await app.refresh(false, true);
+  assert.deepEqual({ ...reads.at(-1).body }, {});
+});
+
+test("one-off navigation sends the reviewed version but never updates the saved list", async (t) => {
+  const { app, starts, one } = await mountLive(t);
+  const address = "https://example.test/once?labels=x,y#section";
+  app.show(one, "details");
+  await app.start(one, address);
+  assert.deepEqual(
+    { ...starts[0] },
+    {
+      id: one.id,
+      revision: one.revision,
+      ignore_urls: true,
+      start_url: address,
+    },
+  );
+  assert.equal(app.modal.value, "");
+  assert.deepEqual(one.urls, ["https://example.test/"]);
+  app.show(one, "details");
+  await app.start(one, "");
+  assert.deepEqual(
+    { ...starts[1] },
+    {
+      id: one.id,
+      revision: one.revision,
+      ignore_urls: true,
+    },
+  );
+  await app.start(one);
+  assert.deepEqual({ ...starts[2] }, { id: one.id });
+});
+
+test("one-off launches require the stopped, unmasked, reviewed row", async (t) => {
+  const { app, starts, one, two } = await mountLive(t);
+  await app.start(one, "");
+  app.show(one, "details");
+  await app.start(two, "");
+  await app.start({ ...one, instance: active }, "");
+  await app.start({ ...one, revision: undefined }, "");
+  app.toggleMask();
+  await app.start(one, "https://example.test/");
+  assert.equal(starts.length, 0);
+  assert.equal(app.modal.value, "details");
 });

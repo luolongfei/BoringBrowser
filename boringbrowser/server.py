@@ -253,8 +253,12 @@ class Relay:
                                     await auth.response(wire)
                                 wire = context_proxy.clean_event(wire)
                             await dest.send_str(wire)
+                            del wire
                         elif msg.type == WSMsgType.BINARY:
                             await dest.send_bytes(msg.data)
+                        # The next read may block indefinitely. Drop both the
+                        # original frame and any rewritten text after the send.
+                        del msg
 
                 streams = [
                     asyncio.create_task(pipe(downstream, upstream)),
@@ -278,12 +282,20 @@ class Relay:
                 finally:
                     for task in streams:
                         task.cancel()
-                    await asyncio.gather(*streams, return_exceptions=True)
-                    if auth is not None:
-                        await auth.close()
-                    s.connections.discard(downstream)
-                    await downstream.close()
+                    await protected(self._disconnect(s, downstream, streams, auth))
         return downstream
+
+    @staticmethod
+    async def _disconnect(s, downstream, streams, auth):
+        # Keep the slot reserved until both pipes and the private auth peer
+        # have drained, even if the request is cancelled again during cleanup.
+        try:
+            await asyncio.gather(*streams, return_exceptions=True)
+            if auth is not None:
+                await auth.close()
+        finally:
+            s.connections.discard(downstream)
+            await downstream.close()
 
 
 async def handle(api, path, body, scope, admin):
@@ -324,7 +336,7 @@ def unix_app(api, keys):
         except (ValueError, LookupError, RecursionError):
             raise web.HTTPBadRequest() from None
         operation = handle(api, req.path, data, scope, admin)
-        # Propagate abandoned launches and waits through both HTTP hops.
+        # Propagate abandoned launches, temporary probes and waits through both hops.
         # A delivery failure must not interrupt a committed stop or data edit.
         if req.path in (
             "/v1/start",
@@ -334,6 +346,8 @@ def unix_app(api, keys):
             "/v1/ack-pause",
             "/v1/window/request",
             "/v1/window/snapshot",
+            "/v1/proxy/check",
+            "/checkagent",
             "/v1/environments/cache-usage",
             "/v1/instances/resources",
             "/v1/console/resources",

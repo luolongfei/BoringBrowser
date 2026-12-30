@@ -83,16 +83,18 @@ await client.updateTags(id, { add: [tag.id] });
 
 List with `groups()` and `tags()`. Update with `editGroup()` and `editTag()`. Move profiles or remove tag assignments before `deleteGroup()` or `deleteTag()`.
 
-## Stop one instance
+## Finish a task or stop one instance
 
-Select a running instance and keep its `instanceId` through confirmation. No CDP connection is needed.
+Select a running instance and keep its `instanceId` through confirmation. Neither command needs a CDP connection.
 
 ```ts
 const selected = (await client.instances()).find((row) => row.id === id);
-if (selected) await client.stop(selected);
+if (selected) await client.finish(selected);
 ```
 
-`client.stop({ id, instanceId })` sends only those two fields. It also stops resident instances. If the driver reports `instance_changed`, confirm the replacement before issuing another stop.
+`client.finish(selected)` stops temporary and persistent browsers. A resident browser keeps its pages and profile open. Use `client.stop(selected)` to close it. Both methods send only `id` and `instanceId`. On `instance_changed`, list instances again and confirm the replacement.
+
+Passing `session.info` to `client.finish`, `client.stop` or `client.resources` always targets that session’s original instance. A new object uses the IDs you supply.
 
 ## Usage
 
@@ -101,7 +103,7 @@ if (selected) await client.stop(selected);
 - `create`, `detail` and `edit` return one profile. Its `proxy` is `null` or `{ server, authenticated }`. Instance summaries omit CDP tickets.
 - `await client.withConnection(id, session => session.page.title(), { instanceId })` borrows a running browser and disconnects when the callback ends, including on failure. Omit `instanceId` to use the current instance. With manual `connect()`, call `disconnect()` in `finally`.
 - `task(id, callback, options)` returns the callback result and finishes on success or failure. A callback error takes priority over cleanup errors. Temporary and persistent browsers stop. Resident browsers stay open. The driver reclaims a task after 60 seconds if neither CDP nor a human operator took control.
-- After a successful `session.stop()`, `session.finish()` or `client.stop(instance)` for the same instance, task exit only disconnects. A resident browser keeps its profile in use until stopped.
+- After a successful `session.stop()`, `session.finish()`, `client.stop(instance)` or `client.finish(instance)` by the same client for the same instance, task exit only disconnects.
 - If another client stops the instance, automatic finish reports `not_running` or `instance_changed` after a restart. Explicit `session.stop()` and `session.finish()` still accept `not_running`.
 - With SDK and driver 0.3.6+, a failed attachment leaves the browser open if another client connected or an operator confirmed a handoff. After a normal handoff returns, task exit follows the selected lifecycle.
 - `delete(id)` permanently removes a stopped profile and its data directory. Active profiles return `environment_busy`.
@@ -113,6 +115,7 @@ if (selected) await client.stop(selected);
 - `create` and `edit` save `locale`, `timezoneId`, `colorScheme` and `reducedMotion`. Launch and context overrides apply only to that session or context.
 - Launch-time `browsing` overrides individual profile flags. New contexts inherit the session’s browsing settings.
 - `ignoreUrls: true` skips startup pages. Choose either `startup.restoreTabs` or `startup.clearHistory`.
+- Pass `{ ignoreUrls: true, startUrl: "https://example.test/" }` to `launch` or `task` for a one-time startup page. Reconnecting cannot override URLs.
 - `startupCookies` queues authorized test cookies for one import before navigation on the next successful launch. Profiles expose only `pendingCookieCount`. Pass `[]` to cancel the import.
 - `newContext(proxy)` and `newContext({ proxy, preferences })` override the launch proxy for one context. Use an HTTP, HTTPS or SOCKS5 `server` URL with a port. For authentication, supply both `username` and `password` separately.
 - Call `checkpoint()` before handing control to the console. After `finish()`, reconnect with `client.connect(id)` or pin the resident instance with `client.connect(id, { instanceId })`. A replacement returns `instance_changed`. Use `stop()` to end the instance. Closing a local client stops its driver. Closing a remote client cancels its pending requests and leaves the shared driver running.

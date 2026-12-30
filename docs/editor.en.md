@@ -30,7 +30,9 @@ Tab enters the selected section. Paste one URL per line, or preview comma splitt
 
 In **Groups**, lower sort values appear first. Blank counts as zero. Open **Tag management** to search, rename, recolor and check usage. Remove all references before deleting a tag. If a selected group or tag was renamed elsewhere, saving keeps your draft open.
 
-Select up to 100 stopped profiles across pages. Use **Organize** to edit groups, tags and notes. Keep existing notes by default, replace with 1–4096 characters or clear explicitly. **Bulk settings** covers images, media, audio, notifications, disk cache target, performance and prompts. Settings default to **Keep**. Review changes before saving. A started or modified profile blocks the entire batch. Preview cache size and free space on the driver volume. Below 10% free space, the console warns you. It never clears data automatically.
+Open a stopped profile and expand **This launch only**. Start with a blank page or one HTTP(S) URL. Saved URLs and restored tabs stay unchanged. Cleanup and pending cookies still apply. Collapsing the section or hiding private data clears the input.
+
+Select up to 100 stopped profiles across pages. Use **Selected only** to review or remove selections. Toggle it off to return to the previous page. Changing filters clears the selection. Use **Organize** to edit groups, tags and notes. Keep existing notes by default, replace with 1–4096 characters or clear explicitly. **Bulk settings** covers images, media, audio, notifications, disk cache target, performance and prompts. Settings default to **Keep**. Review changes before saving. A started or modified profile blocks the entire batch. Preview cache size and free space on the driver volume. Below 10% free space, the console warns you. It never clears data automatically.
 
 Open **Running → Resource usage** for Linux browser tree PSS, CPU and process count. Each page measures up to 12 instances once. Subtotals exclude missing values. For one profile, select **Measure** in its details.
 

@@ -44,6 +44,17 @@ def post(client, path, **fields):
     return body["data"]
 
 
+def console_sync(page, previous=None):
+    fields = ("revision", "profilesRevision")
+    response = page.request.post(
+        ADMIN + "/api/v1/console/sync",
+        data={k: previous[k] for k in fields} if previous else {},
+        headers={"X-BB-Request": "1"},
+    )
+    require(response.ok)
+    return response.json()["data"]
+
+
 def fit(locator):
     require(locator.evaluate("el => el.scrollWidth <= el.clientWidth + 1"))
 
@@ -306,6 +317,24 @@ def exercise_organization(page, api, group_id, group_name, tag):
         page.get_by_role("button", name="刷新", exact=True).click()
         search.fill(prefix)
         expect(chosen).to_have_count(2)
+        expect(chosen.first).to_be_enabled()
+        chosen.first.press("Space")
+        review = page.get_by_role("button", name="只看已选", exact=True)
+        expect(review).to_be_enabled()
+        review.press("Enter")
+        expect(review).to_have_attribute("aria-pressed", "true")
+        expect(chosen).to_have_count(1)
+        expect(chosen.first).to_be_checked()
+        expect(search).to_have_value(prefix)
+        review.press("Space")
+        expect(review).to_have_attribute("aria-pressed", "false")
+        expect(chosen).to_have_count(2)
+        review.press("Enter")
+        expect(chosen).to_have_count(1)
+        chosen.first.press("Space")
+        expect(chosen).to_have_count(2)
+        expect(chosen.first).to_be_focused()
+        expect(classes).to_have_count(0)
         pick_page = page.get_by_role("checkbox", name="选择本页已停止的环境")
         pick_page.click()
         page.get_by_role("button", name="批量清理缓存").click()
@@ -495,8 +524,9 @@ def exercise(page, api, password):
         with page.expect_response(ADMIN + "/api/v1/console/sync") as response:
             page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
         previous = response.value.request.post_data_json
-        require(set(previous) == {"revision"} and len(previous["revision"]) == 64)
-        require(response.value.json()["data"] == previous)
+        require(set(previous) == {"revision", "profilesRevision"})
+        require(all(len(value) == 64 for value in previous.values()))
+        require(response.value.json()["data"] == {"revision": previous["revision"]})
 
     with stage("navigation and appearance"):
         page.get_by_role("button", name="切换深色").click()
@@ -1001,7 +1031,21 @@ def exercise(page, api, password):
         expect(dialog).to_have_accessible_name("环境详情")
         expect(dialog).to_contain_text(ident)
         expect(dialog).to_contain_text("已保存的配置")
-        expect(dialog).not_to_contain_text("本次启动")
+        expect(
+            dialog.get_by_role("columnheader", name="本次启动", exact=True)
+        ).to_have_count(0)
+        single = dialog.locator(".start-once")
+        single.locator("summary").click()
+        expect(single.get_by_role("button", name="以空白页启动")).to_be_enabled()
+        single.get_by_text("指定网址", exact=True).click()
+        address = single.locator("#start-once-url")
+        once = single.get_by_role("button", name="用此网址启动")
+        address.fill("https://example.test/a\nhttps://example.test/b")
+        expect(once).to_be_disabled()
+        address.fill("https://example.test/once?part=1,2#section")
+        expect(once).to_be_enabled()
+        fit(single)
+        single.locator("summary").click()
         expect(dialog).to_contain_text("1010 × 640")
         expect(dialog.locator(".resource-usage")).to_have_count(0)
         # An ordinary Back should dismiss the drawer, keeping the same page.
@@ -1102,7 +1146,10 @@ def exercise(page, api, password):
         expect(trigger).to_be_focused()
         page.keyboard.press("Alt+1")
         row.locator(".profile-link").click()
-        expect(dialog).to_contain_text("本次启动")
+        expect(
+            dialog.get_by_role("columnheader", name="本次启动", exact=True)
+        ).to_be_visible()
+        expect(dialog.locator(".start-once")).to_have_count(0)
         usage = dialog.locator(".resource-usage")
         expect(usage.get_by_role("status")).to_be_empty()
         with page.expect_response("**/api/v1/instances/resources") as result:
@@ -1202,6 +1249,7 @@ def exercise(page, api, password):
         done.click()
 
     with stage("live overrides and externally stopped viewer"):
+        saved = console_sync(page)
         live = post(
             api,
             "start",
@@ -1209,6 +1257,14 @@ def exercise(page, api, password):
             mode="resident",
             policy="fixed",
             preferences={"timezoneId": "Asia/Tokyo"},
+        )
+        update = console_sync(page, saved)
+        require(set(update) == {"revision", "instances"})
+        require(
+            any(
+                item["id"] == ident and item["instanceId"] == live["instanceId"]
+                for item in update["instances"]
+            )
         )
         page.get_by_role("button", name="刷新", exact=True).click()
         expect(row).to_contain_text("长期常驻")

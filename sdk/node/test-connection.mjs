@@ -209,7 +209,7 @@ try {
   // Automatic rollback opens a separate client, also backed by this fixture.
   Client.remote = client;
   await checkContextCleanup();
-  // Stopping from the listing needs neither a ticket nor a CDP connection.
+  // Ending a listed instance requires no ticket or CDP connection.
   const selected = { id: "test_A-1", instanceId: "b2".repeat(16) };
   for (const value of [
     undefined,
@@ -235,6 +235,7 @@ try {
     ].map((instanceId) => ({ ...selected, instanceId })),
   ]) {
     await assert.rejects(cli.stop(value), /invalid_request/);
+    await assert.rejects(cli.finish(value), /invalid_request/);
   }
   assert.deepEqual(calls, []);
   const listing = client();
@@ -253,12 +254,16 @@ try {
     return {};
   };
   const [current] = await listing.instances();
+  assert.deepEqual(await listing.finish(current), {});
   assert.deepEqual(await listing.stop(current), {});
   const stale = { ...selected, instanceId: "f".repeat(32) };
+  await assert.rejects(listing.finish(stale), /instance_changed/);
   await assert.rejects(listing.stop(stale), /instance_changed/);
   assert.deepEqual(calls.splice(0), [
     ["/v1/instances", undefined],
+    ["/v1/finish", selected],
     ["/v1/stop", selected],
+    ["/v1/finish", stale],
     ["/v1/stop", stale],
   ]);
   await listing.close();
@@ -299,6 +304,29 @@ try {
   );
   assert.equal(result, 42);
   checkBorrowed();
+
+  // A borrowed session owns only the CDP connection. Metadata edits cannot
+  // retarget an explicit command, including one issued by a second client.
+  for (const action of ["stop", "finish"]) {
+    const peer = client();
+    await cli.withConnection(
+      owner.id,
+      async ({ info }) => {
+        Object.assign(info, selected);
+        await peer.resources(info);
+        await cli[action](info);
+      },
+      pin,
+    );
+    assert.deepEqual(calls.splice(0), [
+      ["/v1/connect", owner],
+      "fixture",
+      ["/v1/instances/resources", owner],
+      ["/v1/" + action, owner],
+      "disconnect",
+    ]);
+    await peer.close();
+  }
 
   failClose = true;
   const primary = new Error("callback");
@@ -385,6 +413,54 @@ try {
   assert.deepEqual(calls.splice(0), [launch, "fixture", stop]);
 
   receipt.startId = startId;
+  attach = undefined;
+  const startUrl = "https://example.test/read?a=b";
+  const onePage = Object.freeze({ ignoreUrls: true, startUrl });
+  for (const options of [
+    { startUrl },
+    { ...onePage, ignoreUrls: false },
+    { ...onePage, ignoreUrls: 1 },
+    { ...onePage, startUrl: null },
+    { ...onePage, startUrl: undefined },
+    { ...onePage, startUrl: [] },
+    { ignoreUrls: true, start_url: startUrl },
+    { ignore_urls: true, startUrl },
+    { newPageUrl: startUrl, ignoreDefaultUrls: true },
+  ]) {
+    await assert.rejects(cli.launch(owner.id, options), /invalid_url_override/);
+  }
+  for (const options of [
+    { ...pin, ...onePage },
+    { ...pin, start_url: startUrl },
+    { ...pin, ignore_urls: true },
+    { ...pin, ignoreUrls: true },
+    { ...pin, newPageUrl: startUrl },
+    { ...pin, ignoreDefaultUrls: true },
+  ]) {
+    await assert.rejects(
+      cli.connect(owner.id, options),
+      /invalid_url_override/,
+    );
+    await assert.rejects(
+      cli.withConnection(owner.id, assert.fail, options),
+      /invalid_url_override/,
+    );
+  }
+  assert.deepEqual(calls, []);
+  await cli.withConnection(owner.id, () => {}, { ...owner, mode: "resident" });
+  checkBorrowed();
+  await cli.task(owner.id, () => {}, onePage);
+  await cli.task(owner.id, () => {});
+  assert.deepEqual(calls.splice(0), [
+    ["/v1/start", { ...start[1], ignore_urls: true, start_url: startUrl }],
+    "fixture",
+    finish,
+    "disconnect",
+    start,
+    "fixture",
+    finish,
+    "disconnect",
+  ]);
   const pending = client();
   attach = () => pending.close();
   await assert.rejects(pending.launch(owner.id), /driver_disconnected/);
@@ -408,7 +484,7 @@ try {
 
   // A successful explicit end can be followed by a restart before callback exit.
   for (const legacy of [false, true]) {
-    for (const method of ["stop", "finish", "listed", "borrowed"]) {
+    for (const method of ["stop", "finish", "listed", "direct", "borrowed"]) {
       const active = client();
       const next = { ...owner, instanceId: "d2".repeat(16) };
       let running;
@@ -440,6 +516,9 @@ try {
           await active.withConnection(owner.id, (s) => s.stop(), pin);
         } else if (method === "listed") {
           await active.stop(owner);
+        } else if (method === "direct") {
+          Object.assign(session.info, next);
+          await active.finish(session.info);
         } else {
           await session[method]();
         }
@@ -449,9 +528,8 @@ try {
         return 42;
       });
       assert.equal(result, 42);
-      assert.deepEqual(ends, [
-        [method === "finish" ? "/v1/finish" : "/v1/stop", owner],
-      ]);
+      const finished = method === "finish" || method === "direct";
+      assert.deepEqual(ends, [[finished ? "/v1/finish" : "/v1/stop", owner]]);
       assert.equal(running, next);
       assert.equal(
         calls.splice(0).filter((c) => c === "disconnect").length,
@@ -460,6 +538,27 @@ try {
       await active.close();
     }
   }
+
+  // A failed manual request must not suppress the task's guarded cleanup.
+  const failed = client();
+  const call = failed.call;
+  failed.call = async (path, ref) => {
+    const reply = await call(path, ref);
+    if (path === "/v1/finish" && !ref.ifStartId)
+      throw new Error("request_timeout");
+    return reply;
+  };
+  await failed.task(owner.id, async () => {
+    await assert.rejects(failed.finish(owner), /request_timeout/);
+  });
+  assert.deepEqual(calls.splice(0), [
+    start,
+    "fixture",
+    ["/v1/finish", owner],
+    finish,
+    "disconnect",
+  ]);
+  await failed.close();
 
   for (const scenario of ["peer", "stale", "other", "failed", "missing"]) {
     const active = client();

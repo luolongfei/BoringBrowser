@@ -72,13 +72,15 @@ API 默认地址为 `http://127.0.0.1:8831`。发送 JSON POST，带 `Content-Ty
 | `/v1/environments/clear-cache` | 传 `ids`（1–100 个已停止环境）。`includeExtensionCache` 可同时清理扩展安装包缓存。保留 Cookie、站点存储和扩展设置 |
 | `/v1/instances` | 列出授权实例和 `instanceId` |
 | `/v1/instances/resources` | 传 `id` 和 `instanceId`，按需采样 Linux 浏览器进程树 |
-| `/v1/start` | 必传 `id`，可选 `mode`、`policy`、`proxy`、`preferences`、`browsing`、`wait_ms`、`ignore_urls`、`requireAttachment`、[桌面模式](desktop.md)的 `headed` |
+| `/v1/start` | 必传 `id`，可选 `mode`、`policy`、`proxy`、`preferences`、`browsing`、`wait_ms`、`ignore_urls`、`start_url`、`requireAttachment`、[桌面模式](desktop.md)的 `headed` |
 | `/v1/connect` | 为运行中实例签发新连接票据 |
 | `/v1/checkpoint` | 在安全位置确认人工接管请求 |
 | `/v1/finish`、`/v1/stop` | 前者结束任务，常驻实例保留。后者关闭实例 |
 | `/v1/stop-all` | 仅接受 `{}`，拒绝筛选字段。关闭授权组内的活动实例，含人工打开的窗口 |
 | `/v1/cookies/get`、`/v1/cookies/set`、`/v1/cookies/clear` | 读取、设置、清空 Cookie。传 `context` 选择上下文，设置时附 `cookies` 数组 |
 | `/v1/preview` | 随机选择一次视口，不写入环境 |
+
+`/v1/start` 传 `ignore_urls: true` 仅本次打开空白页。驱动 0.3.10 起，可同时传 `start_url` 只打开一个不含登录凭据的 HTTP(S) 网址。跳过配置网址，不读取或替换上次标签页。清理和待导入 Cookie 仍生效。重连不接受这两个参数。
 
 `/v1/instances/resources` 返回 `processes`、`pssMiB`、`cpuPercent` 和 `sampleMs`。单核满载为 100%。缺测返回 `null`，实例变更后需重新获取 ID。后台的批量测量与卷空间查询仅限管理员会话。
 

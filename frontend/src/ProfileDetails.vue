@@ -1,7 +1,12 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 <script setup lang="ts">
-import { computed } from "vue";
-import { PhFolderSimple } from "@phosphor-icons/vue";
+import { computed, ref, watch } from "vue";
+import {
+  Button as AButton,
+  RadioGroup as ARadioGroup,
+  Textarea as ATextarea,
+} from "ant-design-vue";
+import { PhCaretDown, PhFolderSimple } from "@phosphor-icons/vue";
 import {
   modes,
   policies,
@@ -11,7 +16,65 @@ import {
 } from "./api";
 import { t } from "./i18n";
 import ResourceUsage from "./ResourceUsage.vue";
-const props = defineProps<{ env: Env }>();
+const props = defineProps<{ env: Env; busy: boolean; masked: boolean }>();
+const emit = defineEmits<{ startOnce: [url: string] }>();
+
+const expanded = ref(false);
+const destination = ref<"blank" | "url">("blank");
+const address = ref("");
+const onceAvailable = computed(
+  () => !props.masked && !props.env.instance && !!props.env.revision,
+);
+function forgetAddress() {
+  address.value = "";
+  destination.value = "blank";
+}
+watch(
+  [onceAvailable, () => props.env.id, () => props.env.revision],
+  () => {
+    expanded.value = false;
+    forgetAddress();
+  },
+  { flush: "sync" },
+);
+function toggleOnce(event: Event) {
+  expanded.value = (event.currentTarget as HTMLDetailsElement).open;
+  if (!expanded.value) forgetAddress();
+}
+// Preserve pasted line breaks for validation. A single-line input would
+// silently join two URLs. Parse locally without navigating or rewriting them.
+const addressError = computed(() => {
+  const value = address.value;
+  if (!value || destination.value !== "url") return "";
+  if (value.length > 8192 || [...value].length > 4096)
+    return t("网址最多 4096 个字符。");
+  if (
+    /^https?:\/\/[^/?#@]+(?:[/?#]|$)/.test(value) &&
+    !/[\\\p{C}\p{Z}]/u.test(value)
+  ) {
+    try {
+      const url = new URL(value);
+      if (url.hostname && !url.username && !url.password && url.port !== "0")
+        return "";
+    } catch {
+      // Never include the supplied URL or parser error in feedback.
+    }
+  }
+  return t("请输入一个有效的 HTTP(S) 网址，不含空格或登录凭据。");
+});
+const canStartOnce = computed(
+  () =>
+    expanded.value &&
+    onceAvailable.value &&
+    !props.busy &&
+    (destination.value === "blank" ||
+      (destination.value === "url" && !!address.value && !addressError.value)),
+);
+function startOnce() {
+  if (!canStartOnce.value) return;
+  emit("startOnce", destination.value === "url" ? address.value : "");
+  address.value = "";
+}
 
 function preferences(config: Partial<WebPreferences>) {
   return [
@@ -148,6 +211,67 @@ const fields = computed(() => {
       <dt>{{ t("标签") }}</dt>
       <dd>{{ env.tagNames.join(" · ") }}</dd>
     </dl>
+    <details
+      v-if="onceAvailable"
+      class="start-once"
+      :open="expanded"
+      @toggle="toggleOnce"
+    >
+      <summary id="start-once-heading">
+        {{ t("仅本次启动") }}<PhCaretDown aria-hidden="true" />
+      </summary>
+      <div v-if="expanded" class="once-options">
+        <p id="start-once-note">
+          {{
+            t(
+              "跳过启动网址和上次标签页，不修改已保存的设置。清理和 Cookie 导入仍按原设置执行。",
+            )
+          }}
+        </p>
+        <ARadioGroup
+          v-model:value="destination"
+          aria-labelledby="start-once-heading"
+          name="start-once"
+          :disabled="busy"
+          :options="[
+            { label: t('空白页'), value: 'blank' },
+            { label: t('指定网址'), value: 'url' },
+          ]"
+        />
+        <div v-if="destination === 'url'" class="once-url">
+          <ATextarea
+            id="start-once-url"
+            v-model:value="address"
+            :rows="2"
+            :disabled="busy"
+            :aria-label="t('本次网址')"
+            :aria-invalid="!!addressError"
+            :aria-describedby="
+              addressError ? 'start-once-error' : 'start-once-note'
+            "
+            :status="addressError ? 'error' : undefined"
+            placeholder="https://example.test/"
+            inputmode="url"
+            autocomplete="off"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
+          />
+          <p v-if="addressError" id="start-once-error" role="status">
+            {{ addressError }}
+          </p>
+        </div>
+        <AButton
+          html-type="button"
+          :disabled="!canStartOnce"
+          aria-describedby="start-once-note"
+          @click="startOnce"
+          >{{
+            t(destination === "blank" ? "以空白页启动" : "用此网址启动")
+          }}</AButton
+        >
+      </div>
+    </details>
     <ResourceUsage
       v-if="
         env.instance?.instanceId &&
@@ -231,6 +355,54 @@ dd {
 code {
   font-family: var(--co-font-mono);
   font-size: 13px;
+}
+.start-once {
+  min-width: 0;
+  padding-inline: 14px;
+  border: 1px solid var(--co-border-secondary);
+  border-radius: var(--co-radius-md);
+}
+.start-once summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 42px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.start-once summary::-webkit-details-marker {
+  display: none;
+}
+.start-once summary:focus-visible {
+  outline: 2px solid var(--co-focus);
+}
+.start-once[open] summary svg {
+  transform: rotate(180deg);
+}
+.once-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 14px;
+}
+.once-options p,
+.once-url {
+  flex-basis: 100%;
+  min-width: 0;
+}
+.once-options p {
+  margin: 0;
+  color: var(--co-secondary-text);
+  font-size: 13px;
+  line-height: 1.5;
+}
+#start-once-error {
+  margin-top: 4px;
+  color: var(--co-danger-text);
+}
+.once-options :deep(.ant-btn) {
+  margin-left: auto;
 }
 .settings {
   border: 1px solid var(--co-border-secondary);

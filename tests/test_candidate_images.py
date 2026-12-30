@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Compare both image limits on the same isolated Linux candidate and workload."""
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -66,19 +67,22 @@ async def check_page(page, hits, limited, media):
     hits.clear()
 
 
-async def image_features(browser):
+async def browser_arguments(browser):
     session = await browser.new_browser_cdp_session()
     try:
-        args = (await session.send("Browser.getBrowserCommandLine"))["arguments"]
-        return [
-            feature
-            for arg in args
-            if arg.startswith("--enable-features=")
-            for feature in arg.partition("=")[2].split(",")
-            if feature.startswith("ImageResponseLimit")
-        ]
+        return (await session.send("Browser.getBrowserCommandLine"))["arguments"]
     finally:
         await session.detach()
+
+
+def image_features(args):
+    return [
+        feature
+        for arg in args
+        if arg.startswith("--enable-features=")
+        for feature in arg.partition("=")[2].split(",")
+        if feature.startswith("ImageResponseLimit")
+    ]
 
 
 @pytest.mark.parametrize("native", [False, True], ids=["cdp", "native"])
@@ -102,7 +106,7 @@ async def test_candidate_image_limit(tmp_path, monkeypatch, native):
             driver.configure(profile, browsing=options)
             calls.clear()
             async with await driver.launch(profile, full_browser=True) as task:
-                assert await image_features(task.browser) == (
+                assert image_features(await browser_arguments(task.browser)) == (
                     ["ImageResponseLimit:max_bytes/1024"] if limited and native else []
                 )
                 await check_page(task.page, hits, limited, media)
@@ -112,3 +116,56 @@ async def test_candidate_image_limit(tmp_path, monkeypatch, native):
                     await check_page(page, hits, limited, media)
             kib = int(limited and not native)
             assert calls == ([(kib, media)] if kib or media else [])
+
+
+@pytest.mark.skipif(
+    os.getenv("BB_TEST_DESKTOP") != "1" or not os.getenv("DISPLAY"),
+    reason="Requires the candidate's Xvfb desktop",
+)
+async def test_headed_mv3_with_native_image_limit(tmp_path, monkeypatch):
+    """A local MV3 worker must answer its content script on the filtered page."""
+    expected = os.environ["BB_EXPECTED_VERSION"]
+    monkeypatch.setenv("BB_NATIVE_IMAGE_LIMIT", "1")
+    extension = tmp_path / "extension"
+    extension.mkdir()
+    (extension / "manifest.json").write_text(
+        json.dumps(
+            {
+                "manifest_version": 3,
+                "name": "Desktop fixture",
+                "version": "1.0",
+                "background": {"service_worker": "worker.js"},
+                "content_scripts": [
+                    {"matches": ["http://127.0.0.1/*"], "js": ["content.js"]}
+                ],
+            }
+        )
+    )
+    (extension / "worker.js").write_text(
+        """chrome.runtime.onMessage.addListener((message, sender, reply) => {
+            if (message === "ping") reply("pong");
+        });"""
+    )
+    (extension / "content.js").write_text(
+        """chrome.runtime.sendMessage("ping", reply => {
+            if (reply === "pong") document.documentElement.dataset.mv3 = "ready";
+        });"""
+    )
+    hits = set()
+    async with (
+        site(hits) as server,
+        Driver(tmp_path / "data", executable=CHROME) as driver,
+        await driver.launch(
+            headed=True,
+            extensions=[extension],
+            browsing={"blockImages": True, "imageLimitKiB": 1},
+        ) as task,
+    ):
+        assert task.browser.version == expected
+        assert task.page.viewport_size is None
+        args = await browser_arguments(task.browser)
+        assert not {"--headless", "--no-sandbox"} & {a.split("=", 1)[0] for a in args}
+        assert image_features(args) == ["ImageResponseLimit:max_bytes/1024"]
+        await task.page.goto(str(server.make_url("/")))
+        await task.page.locator('html[data-mv3="ready"]').wait_for(timeout=10000)
+        await check_page(task.page, hits, limited=True, media=False)

@@ -17,6 +17,7 @@ export function pageState(visible: Env[], picked: Selection) {
   return {
     eligible,
     all,
+    elsewhere: picked.size - n,
     indeterminate: n > 0 && !all,
     disabled:
       !eligible.length ||

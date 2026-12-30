@@ -2,12 +2,65 @@
 """Synthetic sockets only. No traffic is forwarded to the requested host."""
 
 import asyncio
+import weakref
 from contextlib import asynccontextmanager
 
 from boringbrowser import proxy
 
 CONNECT = bytes((5, 1, 0, 1, 127, 0, 0, 1, 0, 80))
 OK = bytes((5, 0)) + CONNECT[2:]
+
+
+class Chunk(bytearray):
+    """Track a tiny write without keeping an extra copy of its object."""
+
+
+class Direction:
+    def __init__(self, buffered):
+        self.queue = asyncio.Queue()
+        self.sent = bytearray()
+        self.write = self.sent.extend
+        self.idle = asyncio.Event()
+        self.draining = asyncio.Event()
+        self.resume = asyncio.Event()
+        self.ended = asyncio.Event()
+        self.write_eof = self.ended.set
+        self.transport = self
+        self.buffered = buffered
+
+    async def read(self, limit):
+        if self.sent:
+            self.idle.set()
+        return await self.queue.get()
+
+    def get_write_buffer_size(self):
+        return len(self.sent) if self.buffered else 0
+
+    async def drain(self):
+        self.draining.set()
+        await self.resume.wait()
+
+
+async def test_idle_pipes_release_chunks_after_drain_and_keep_half_close():
+    outgoing, reply = Direction(True), Direction(False)
+    async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+        transfer = tasks.create_task(proxy.duplex(outgoing, outgoing, reply, reply))
+        for stream, data in ((outgoing, b"request"), (reply, b"late reply")):
+            chunk = Chunk(data)
+            ref = weakref.ref(chunk)
+            stream.queue.put_nowait(chunk)
+            del chunk
+            if stream.buffered:
+                await stream.draining.wait()
+                assert ref() == data and not stream.idle.is_set()
+                stream.resume.set()
+            await stream.idle.wait()
+            assert stream.sent == data and ref() is None
+            stream.queue.put_nowait(b"")
+            await stream.ended.wait()
+            if stream is outgoing:
+                assert not transfer.done() and not reply.ended.is_set()
+    assert not reply.draining.is_set()
 
 
 @asynccontextmanager

@@ -2,9 +2,11 @@
 
 **English** · [简体中文](sdk.md)
 
-Use the 0.3.9 SDK with a [shared driver](deployment.en.md). Set `BB_API_KEY`. The default `BB_API_URL` is `http://127.0.0.1:8831`. The Web console is optional.
+Use the 0.3.10 SDK with a [shared driver](deployment.en.md). Set `BB_API_KEY`. The default `BB_API_URL` is `http://127.0.0.1:8831`. The Web console is optional.
 
 Omit `ids` to list all matches. Both `client.environments(ids=[])` and `client.environments({ ids: [] })` select none. In Node.js, `ids: undefined` is invalid.
+
+On a new launch only, use `ignore_urls=True, start_url="https://example.test/"` in Python or `{ ignoreUrls: true, startUrl: "https://example.test/" }` in Node.js to replace startup pages for one run.
 
 Run the script without arguments. Each line shows the profile `id` and its current `instanceId`. Replace `ID` and `INSTANCE_ID` in the commands below with both values from the same line.
 
@@ -13,7 +15,9 @@ Run the script without arguments. Each line shows the profile `id` and its curre
 | `pages` | Count pages in the default Playwright context, then disconnect |
 | `cdp` | Count CDP page targets directly in Python. These may span multiple contexts. |
 | `finish` | End the task. Temporary and persistent instances stop. Resident instances stay open. |
-| `stop` | Close the selected instance, including a resident one, without attaching to CDP |
+| `stop` | Close the selected instance, including a resident one |
+
+Both SDKs send `finish` and `stop` directly with the two IDs. Neither command opens a CDP connection. A resident browser keeps its profile in use until stopped.
 
 A normal handoff keeps the same `instanceId`. A restart or a [handoff timeout](api.en.md#handoff) on a resident automation task changes it. On `instance_changed`, list instances again and confirm the target before reconnecting, finishing or stopping.
 
@@ -84,13 +88,12 @@ try {
     }
   } else if (process.argv.length !== 5 || !id || !instanceId) {
     throw new Error("Pass an action, id and instanceId");
-  } else if (action === "stop") {
-    await client.stop({ id, instanceId });
-  } else if (action === "pages" || action === "finish") {
+  } else if (action === "finish" || action === "stop") {
+    await client[action]({ id, instanceId });
+  } else if (action === "pages") {
     await client.withConnection(
       id,
       async (session) => {
-        if (action === "finish") return session.finish();
         await session.checkpoint();
         console.log(session.context.pages().length);
       },
@@ -104,8 +107,8 @@ try {
 }
 ```
 
-Node runs `finish` through the borrowed session. Each instance allows one CDP connection at a time. Disconnect the previous client before borrowing. Close your client after the callback or task returns.
+Each instance allows one CDP connection at a time. Disconnect the previous client before borrowing. Close your client after the callback or task returns.
 
-Inside `client.task`, a successful `session.stop()`, `session.finish()` or `client.stop(row)` for the same instance prevents a second finish on exit. To restart a resident browser, call `stop` first. Finishing leaves its profile in use.
+Inside `client.task`, a successful `session.stop()`, `session.finish()`, `client.stop(row)` or `client.finish(row)` by the same client for the same instance prevents a second finish on exit.
 
 See [launch and automatic cleanup](api.en.md#http).

@@ -31,7 +31,7 @@ Sign in with `BB_ADMIN_PASSWORD`. Sessions expire after eight hours or on the ne
 
 Select a profile name to compare saved and live settings. The [profile editor](editor.en.md), cookies and live view open on the right. Swipe right to close on mobile.
 
-The visible console polls every 8 seconds. Unchanged lists return a revision only. An open drawer checks the session only. Hidden tabs stop polling.
+The visible console polls every 8 seconds. An unchanged list returns only a revision. Session changes return the current instances. Saved changes or a driver restart trigger a full refresh. An open drawer checks the session only. Hidden tabs stop polling.
 
 | Shortcut | Action |
 | --- | --- |

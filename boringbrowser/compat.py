@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 from .browsing import MAX_IMAGE_KIB, merge_browsing
 from .preferences import normalize_preferences
-from .settings import Error, check, key_id, proxy_config, validate_profile
+from .settings import Error, check, key_id, proxy_config, validate_start_url
 from .startup import normalize_startup
 
 _BROWSING_FIELDS = {
@@ -428,7 +428,7 @@ def bit_options(data):
     return p
 
 
-def open_options(profile, data):
+def open_options(data):
     check(
         data.keys() <= {"id", "args", "queue", "ignoreDefaultUrls", "newPageUrl"},
         "unsupported_field",
@@ -449,17 +449,8 @@ def open_options(profile, data):
     url = data.get("newPageUrl", "")
     check(isinstance(url, str), "invalid_url")
     if url:
-        check(
-            ignore
-            and "\\" not in url
-            and not any(c.isspace() or ord(c) < 32 for c in url),
-            "invalid_url",
-        )
-        validate_profile({**profile, "urls": [url]})
-        try:
-            check(urlsplit(url).port != 0, "invalid_url")
-        except ValueError:
-            raise Error("invalid_url") from None
+        check(ignore, "invalid_url")
+        validate_start_url(url)
         options["start_url"] = url
     return options
 

@@ -9,13 +9,97 @@ import pytest
 from test_cancellation import Gate
 from test_proxy_lifetime import adapter, establish
 
-from boringbrowser import Session, proxy, proxy_check
+from boringbrowser import Driver, Error, Session, proxy, proxy_check
+from boringbrowser.api import API
+from boringbrowser.server import unix_app
 
 
 def bridge():
     return proxy.AuthSocks(
         {"server": "socks5://127.0.0.1:1", "username": "u", "password": "p"}
     )
+
+
+@pytest.mark.parametrize("path", ["/v1/proxy/check", "/checkagent"])
+async def test_abandoned_check_releases_only_its_temporary_browser(
+    tmp_path, monkeypatch, path
+):
+    entered, release, cancelled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def open_session(session, *_):
+        session.context = SimpleNamespace(pages=[object()])
+        session.phase = "running"
+
+    async def pending(*_):
+        entered.set()
+        try:
+            await release.wait()
+            return True
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    monkeypatch.setenv("BB_PROXY_CHECK_URL", "https://health.test/check")
+    monkeypatch.setattr(Session, "_open", open_session)
+    monkeypatch.setattr(proxy_check, "_probe", pending)
+    async with Driver(tmp_path, idle_seconds=60, max_instances=2) as driver:
+        driver.pw = SimpleNamespace(stop=AsyncMock())
+        resident = await driver.launch(driver.configure(mode="resident"))
+        api = API(driver, None)
+        app = unix_app(api, {"fixture": "*"})
+        handler = next(iter(app.router.routes())).handler
+        if path == "/v1/proxy/check":
+            entry = await api.dispatch(
+                "/v1/proxies/create",
+                {"name": "Test", "proxy": {"server": "http://proxy.test:80"}},
+                "*",
+                True,
+            )
+            body = {"proxyId": entry["id"]}
+            headers = {"X-Internal-Admin": "1"}
+        else:
+            body = {"proxyType": "socks5", "host": "proxy.test", "port": 1080}
+            headers = {"X-Api-Key": "fixture"}
+        request = SimpleNamespace(
+            path=path,
+            headers=headers,
+            json=AsyncMock(return_value=body),
+            content_type="application/json",
+        )
+        task = asyncio.create_task(handler(request))
+        try:
+            async with asyncio.timeout(2):
+                await entered.wait()
+            assert api._checking_proxy and len(driver.running) == 2
+            cooldown = api._next_check
+            task.cancel()
+        finally:
+            release.set()
+            await asyncio.gather(task, return_exceptions=True)
+        assert task.cancelled() and cancelled.is_set()
+        assert not api._checking_proxy and api._next_check == cooldown
+        assert driver.running == {resident.env: resident}
+        assert resident.phase == "running" and not list(tmp_path.glob("bb-*"))
+
+
+async def test_missing_check_url_never_opens_a_socks_listener(tmp_path, monkeypatch):
+    monkeypatch.delenv("BB_PROXY_CHECK_URL", raising=False)
+    start = AsyncMock()
+    monkeypatch.setattr(proxy.AuthSocks, "start", start)
+    async with Driver(tmp_path, idle_seconds=60) as driver:
+        driver.pw = SimpleNamespace(stop=AsyncMock())
+        ident = driver.configure(
+            startup={"requireNetwork": True},
+            proxy={
+                "server": "socks5://proxy.test:1080",
+                "username": "u",
+                "password": "p",
+            },
+        )
+        with pytest.raises(Error, match="^proxy_check_unavailable$"):
+            await driver.launch(ident)
+        start.assert_not_awaited()
+        assert not driver.running
 
 
 async def test_concurrent_start_cannot_orphan_a_listener(monkeypatch):

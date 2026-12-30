@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { t } from "./i18n";
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, reactive, ref, watch } from "vue";
 import { Checkbox as ACheckbox, Button as AButton } from "ant-design-vue";
 import { notify } from "./toasts";
 import {
@@ -47,30 +47,42 @@ const emit = defineEmits<{
   caches: [rows: Env[]];
 }>();
 const perPage = 50;
-const page = ref(1);
-const pages = computed(() =>
-  Math.max(1, Math.ceil(props.rows.length / perPage)),
-);
-watch(pages, (n) => {
-  page.value = Math.min(page.value, n);
-});
-const descending = ref(false);
 const table = ref<HTMLDivElement>();
-const sorted = computed(() =>
-  [...props.rows].sort((a, b) =>
-    descending.value ? b.seq - a.seq : a.seq - b.seq,
-  ),
-);
-const visible = computed(() =>
-  sorted.value.slice((page.value - 1) * perPage, page.value * perPage),
-);
 const picked = ref<Selection>(new Map());
 const batchable = computed(
   () => !props.masked && props.rows.length > 1 && props.rows.some(selectable),
 );
 const current = computed(() => resolveSelection(props.rows, picked.value));
+// Reviewing changes only the visible rows. Resolve batch targets against the
+// whole search result, and keep its page and sort intact when switching back.
+const browse = reactive({ page: 1, descending: false });
+const review = ref<typeof browse>();
+const view = computed(() => review.value ?? browse);
+const scope = computed(() => (review.value ? current.value : props.rows));
+const pages = computed(() =>
+  Math.max(1, Math.ceil(scope.value.length / perPage)),
+);
+watch([pages, review], ([n]) => {
+  view.value.page = Math.min(view.value.page, n);
+});
+const sorted = computed(() =>
+  [...scope.value].sort((a, b) =>
+    view.value.descending ? b.seq - a.seq : a.seq - b.seq,
+  ),
+);
+const visible = computed(() => {
+  const offset = (view.value.page - 1) * perPage;
+  return sorted.value.slice(offset, offset + perPage);
+});
 const stateOnPage = computed(() => pageState(visible.value, picked.value));
+function toggleReview() {
+  review.value = review.value
+    ? undefined
+    : { page: 1, descending: browse.descending };
+  table.value?.closest(".co-content")?.scrollTo({ top: 0 });
+}
 function clearSelection() {
+  review.value = undefined;
   picked.value = new Map();
 }
 defineExpose({ clearSelection });
@@ -78,13 +90,16 @@ defineExpose({ clearSelection });
 watch(
   () => props.filterText,
   () => {
-    page.value = 1;
-    descending.value = false;
+    browse.page = 1;
+    browse.descending = false;
     if (picked.value.size) clearSelection();
   },
 );
 watch([current, batchable], ([rows, ok]) => {
-  if (!picked.value.size) return;
+  if (!picked.value.size) {
+    review.value = undefined;
+    return;
+  }
   if (!ok || !rows.length) {
     clearSelection();
     if (!props.masked) notify(t("列表已变更，请重新选择环境。"), "info");
@@ -95,19 +110,32 @@ function pickPage() {
   if (!disabled) picked.value = changeSelection(picked.value, eligible, !all);
 }
 function pickOne(row: Env) {
+  const index = review.value ? visible.value.indexOf(row) : -1;
   picked.value = changeSelection(
     picked.value,
     [row],
     !picked.value.has(row.id),
   );
+  // The unchecked row leaves the review. Keep keyboard navigation in the list.
+  if (index >= 0 && table.value?.contains(document.activeElement)) {
+    nextTick(() => {
+      const next = review.value
+        ? Math.min(index, visible.value.length - 1)
+        : visible.value.findIndex((item) => item.id === row.id);
+      const target = table.value?.querySelectorAll<HTMLInputElement>(
+        "tbody input[type=checkbox]",
+      )[next];
+      (target ?? table.value)?.focus();
+    });
+  }
 }
 function reverseOrder() {
-  descending.value = !descending.value;
-  page.value = 1;
+  view.value.descending = !view.value.descending;
+  view.value.page = 1;
 }
 function go(n: number) {
-  page.value = n;
-  table.value?.scrollIntoView({ block: "start" });
+  view.value.page = n;
+  table.value?.closest(".co-content")?.scrollTo({ top: 0 });
   table.value?.focus({ preventScroll: true });
 }
 function state(e: Env) {
@@ -137,17 +165,29 @@ function state(e: Env) {
         :checked="stateOnPage.all"
         :indeterminate="stateOnPage.indeterminate"
         @change="pickPage"
-      /><span>{{ t("{n} 个环境", { n: rows.length }) }}</span>
+      /><span>{{ t("{n} 个环境", { n: scope.length }) }}</span>
     </div>
     <button class="sort" :title="t('切换排列顺序')" @click="reverseOrder">
-      {{ descending ? t("序号降序") : t("序号升序")
-      }}<component :is="descending ? PhArrowDown : PhArrowUp" />
+      {{ view.descending ? t("序号降序") : t("序号升序")
+      }}<component :is="view.descending ? PhArrowDown : PhArrowUp" />
     </button>
   </div>
   <div v-if="current.length && batchable" class="organize-bar">
-    <span role="status">{{
-      t("已选 {n} / {limit}", { n: current.length, limit: batchLimit })
-    }}</span>
+    <div class="selection-summary">
+      <span role="status"
+        >{{ t("已选 {n} / {limit}", { n: current.length, limit: batchLimit })
+        }}<span v-if="stateOnPage.elsewhere">{{
+          t("其他页已选 {n}", { n: stateOnPage.elsewhere })
+        }}</span></span
+      >
+      <AButton
+        :aria-pressed="!!review"
+        :type="review ? 'primary' : 'default'"
+        :disabled="loading"
+        @click="toggleReview"
+        >{{ t("只看已选") }}</AButton
+      >
+    </div>
     <AButton type="text" @click="clearSelection" :disabled="loading">{{
       t("取消选择")
     }}</AButton>
@@ -177,7 +217,7 @@ function state(e: Env) {
     <table :aria-label="t('浏览器环境')">
       <thead>
         <tr>
-          <th :aria-sort="descending ? 'descending' : 'ascending'">
+          <th :aria-sort="view.descending ? 'descending' : 'ascending'">
             <div class="pick-heading">
               <ACheckbox
                 v-if="batchable"
@@ -195,7 +235,7 @@ function state(e: Env) {
                 @click="reverseOrder"
               >
                 {{ t("序号 / 环境名称") }}
-                <component :is="descending ? PhArrowDown : PhArrowUp" />
+                <component :is="view.descending ? PhArrowDown : PhArrowUp" />
               </button>
             </div>
           </th>
@@ -339,23 +379,23 @@ function state(e: Env) {
     </table>
   </div>
   <nav v-if="pages > 1" class="pagination" :aria-label="t('环境分页')">
-    <span>{{ t("{n} 个环境", { n: rows.length }) }}</span><span
+    <span>{{ t("{n} 个环境", { n: scope.length }) }}</span><span
       class="spacer"
     ></span>
     <button
       class="soft"
       :aria-label="t('上一页')"
-      :disabled="page <= 1"
-      @click="go(page - 1)"
+      :disabled="view.page <= 1"
+      @click="go(view.page - 1)"
     >
       <PhCaretLeft />
     </button>
-    <span aria-live="polite">{{ page }} / {{ pages }}</span>
+    <span aria-live="polite">{{ view.page }} / {{ pages }}</span>
     <button
       class="soft"
       :aria-label="t('下一页')"
-      :disabled="page >= pages"
-      @click="go(page + 1)"
+      :disabled="view.page >= pages"
+      @click="go(view.page + 1)"
     >
       <PhCaretRight />
     </button>
@@ -365,6 +405,7 @@ function state(e: Env) {
 .pick-name,
 .pick-heading,
 .organize-bar,
+.selection-summary,
 .compact-total {
   display: flex;
   align-items: center;
@@ -394,9 +435,16 @@ function state(e: Env) {
   padding: 8px 12px;
   font-size: 13px;
 }
-.organize-bar > span {
+.selection-summary {
+  flex-wrap: wrap;
   margin-right: auto;
   font-variant-numeric: tabular-nums;
+}
+.selection-summary [role="status"] {
+  display: grid;
+}
+.selection-summary [role="status"] > span {
+  font-size: 12px;
 }
 .profiles tr.chosen td {
   background: var(--co-selected);
@@ -416,6 +464,11 @@ function state(e: Env) {
   }
 }
 @container workspace (max-width:720px) {
+  .selection-summary {
+    width: 100%;
+    justify-content: space-between;
+    gap: 4px;
+  }
   .batch-label {
     display: none;
   }
