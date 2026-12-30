@@ -1,0 +1,23 @@
+aiohappyeyeballs==2.7.1
+aiohttp==3.14.5
+aiosignal==1.4.0
+attrs==26.1.0
+cffi==2.1.1 ; platform_python_implementation != 'PyPy'
+colorama==0.4.6 ; sys_platform == 'win32'
+cryptography==51.0.1
+frozenlist==1.8.0
+greenlet==3.5.6
+idna==3.22
+iniconfig==2.3.1
+multidict==7.3.0
+packaging==26.4
+playwright==1.66.1
+pluggy==1.7.0
+propcache==0.5.4
+pycparser==3.12 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'
+pygments==2.21.1
+pytest==9.2.0
+pytest-asyncio==1.5.0
+ruff==0.17.8
+typing-extensions==4.16.0 ; python_full_version < '3.13'
+yarl==1.25.1

@@ -1,0 +1,323 @@
+# SPDX-License-Identifier: GPL-3.0-only
+from __future__ import annotations
+
+import asyncio
+import os
+import shutil
+import tempfile
+import time
+from contextlib import AsyncExitStack, suppress
+from pathlib import Path
+
+from playwright.async_api import async_playwright
+
+from .proxy import AuthSocks
+from .settings import (
+    Error,
+    Store,
+    check,
+    choose_size,
+    key_id,
+    new_id,
+    policy,
+    private_dir,
+    proxy_config,
+    validate_profile,
+)
+
+
+class Session:
+    """Own a single browser process tree. New contexts share its lifetime."""
+
+    def __init__(self, driver, profile, mode, setting, proxy):
+        self.driver = driver
+        self.id = new_id()
+        self.profile = profile
+        self.env = profile["id"]
+        self.mode = mode
+        self.policy = policy(mode, setting)
+        self.size = choose_size() if self.policy == "random" else profile["size"]
+        self.proxy = proxy
+        self.stack = AsyncExitStack()
+        self.closed = asyncio.Event()
+        self.stopping = False
+        self.phase = "starting"
+        self.created = time.time()
+        self.ready = asyncio.Event()
+        self.ready.set()
+        self.contexts = {}
+        self.routes = {}
+        self.stack.push_async_callback(self._close_routes)
+        self.control = None
+        self.control_lock = asyncio.Lock()
+        self.paused_until = None
+        self.timeout_task = None
+        self.connections = set()
+
+    async def release_route(self, ident):
+        handle = self.routes.pop(ident, None)
+        if handle is not None:
+            await handle.close()
+
+    async def _close_routes(self):
+        await asyncio.gather(*(self.release_route(k) for k in list(self.routes)))
+
+    async def _route(self, raw, route_id=None):
+        p = proxy_config(raw)
+        if p and p["server"].startswith("socks5:") and p.get("username"):
+            handle = AuthSocks(p)
+            server = await handle.start()
+            if self.stopping or len(self.routes) >= 64:
+                await handle.close()
+                raise Error("route_unavailable", 409)
+            if route_id:
+                self.routes[route_id] = handle
+            else:
+                self.stack.push_async_callback(handle.close)
+            return server
+        return p
+
+    async def _open(self, directory, ignore_urls, headed):
+        route = await self._route(self.proxy)
+        port_file = directory / "DevToolsActivePort"
+        port_file.unlink(missing_ok=True)
+        self.context = await self.driver.pw.chromium.launch_persistent_context(
+            str(directory),
+            headless=not headed,
+            executable_path=self.driver.executable,
+            chromium_sandbox=True,
+            proxy=route,
+            viewport=dict(zip(("width", "height"), self.size)),
+            args=["--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1"],
+            env={
+                k: v
+                for k, v in os.environ.items()
+                if k
+                in (
+                    "PATH",
+                    "LANG",
+                    "LC_ALL",
+                    "DISPLAY",
+                    "WAYLAND_DISPLAY",
+                    "HOME",
+                    "TMPDIR",
+                    "XDG_RUNTIME_DIR",
+                    "XAUTHORITY",
+                    "TZ",
+                )
+            },
+        )
+        self.stack.push_async_callback(self.context.close)
+        self.contexts["default"] = self.context
+        self.browser = self.context.browser
+        port, path = port_file.read_text().splitlines()[:2]
+        check(
+            port.isdecimal()
+            and 0 < int(port) < 65536
+            and path.startswith("/devtools/browser/"),
+            "invalid_debug_endpoint",
+        )
+        self.endpoint = f"ws://127.0.0.1:{port}{path}"
+        session = await self.browser.new_browser_cdp_session()
+        try:
+            info = await session.send("SystemInfo.getProcessInfo")
+            self.pid = next(
+                p["id"] for p in info["processInfo"] if p["type"] == "browser"
+            )
+        finally:
+            await session.detach()
+        if not self.context.pages:
+            await self.context.new_page()
+        if not ignore_urls:
+            for i, url in enumerate(self.profile["urls"]):
+                page = await self.context.new_page() if i else self.context.pages[0]
+                await page.goto(url, wait_until="commit", timeout=30000)
+        self.phase = "running"
+        self.browser.on("disconnected", lambda *_: self.driver.schedule(self.stop()))
+        check(self.browser.is_connected(), "browser_disconnected", 503)
+
+    def info(self):
+        return dict(
+            id=self.env,
+            instanceId=self.id,
+            mode=self.mode,
+            policy=self.policy,
+            size=self.size,
+            state=self.phase,
+            created=self.created,
+            pid=getattr(self, "pid", None),
+            contexts=list(self.contexts),
+            proxyServer=self.proxy["server"] if self.proxy else None,
+        )
+
+    @property
+    def page(self):
+        return self.context.pages[0]
+
+    async def new_context(self, proxy=None):
+        check(self.phase == "running", "instance_busy", 409)
+        ident = new_id()
+        route = await self._route(proxy, ident) if proxy else None
+        try:
+            context = await self.browser.new_context(
+                proxy=route, viewport=dict(zip(("width", "height"), self.size))
+            )
+        except BaseException:
+            await self.release_route(ident)
+            raise
+        self.contexts[ident] = context
+
+        def on_close(*_):
+            self.contexts.pop(ident, None)
+            if ident in self.routes:
+                self.driver.schedule(self.release_route(ident))
+
+        context.on("close", on_close)
+        return context
+
+    async def checkpoint(self):
+        """Cooperative boundary before an automated step."""
+        generation = self.id
+        if self.phase == "pause_requested":
+            self.phase = "paused"
+            self.ready.clear()
+        await self.ready.wait()
+        check(self.phase == "running" and generation == self.id, "task_ended", 409)
+
+    async def finish(self):
+        if self.mode != "resident":
+            await self.stop()
+
+    async def stop(self):
+        if self.stopping:
+            await self.closed.wait()
+            return
+        self.stopping = True
+        self.phase = "stopping"
+        self.ready.set()
+        if self.timeout_task and self.timeout_task != asyncio.current_task():
+            self.timeout_task.cancel()
+        try:
+            await self.stack.aclose()
+        finally:
+            self.phase = "stopped"
+            self.driver.running.pop(self.env, None)
+            self.closed.set()
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_):
+        await self.finish()
+
+
+class Driver:
+    def __init__(self, root=None, executable=None):
+        self.store = Store(root or os.environ.get("BB_DATA", "var"), exclusive=True)
+        self.executable = executable or os.environ.get("BB_CHROME") or None
+        self.running = {}
+        self.tasks = set()
+        self.pw = None
+        self._closing = False
+
+    def schedule(self, coro):
+        t = asyncio.create_task(coro)
+        self.tasks.add(t)
+        t.add_done_callback(self.tasks.discard)
+        return t
+
+    async def __aenter__(self):
+        if self._closing and self.pw is None:
+            self.store = Store(self.store.root, exclusive=True)
+            self._closing = False
+        self.store.ensure_owner()
+        check(self.pw is None, "driver_already_started", 409)
+        try:
+            self.pw = await async_playwright().start()
+        except BaseException:
+            self.store.close()
+            raise
+        return self
+
+    async def __aexit__(self, *_):
+        await self.close()
+
+    async def close(self):
+        """Release the data root, including when used for configuration only."""
+        self._closing = True
+        try:
+            await asyncio.gather(
+                *(s.stop() for s in list(self.running.values())), return_exceptions=True
+            )
+            await asyncio.gather(*self.tasks, return_exceptions=True)
+        finally:
+            try:
+                if self.pw is not None:
+                    await self.pw.stop()
+            finally:
+                self.pw = None
+                self.store.close()
+
+    def configure(self, env_id=None, **settings):
+        self.store.ensure_owner()
+        old = None
+        if env_id is not None:
+            old = self.store.data["profiles"].get(key_id(env_id))
+            check(old, "not_found", 404)
+            check(env_id not in self.running, "environment_busy", 409)
+        return self.store.put(settings, old)["id"]
+
+    async def launch(
+        self,
+        env=None,
+        *,
+        mode=None,
+        policy=None,
+        proxy=None,
+        wait_ms=0,
+        ignore_urls=False,
+        headed=False,
+    ):
+        check(self.pw is not None and not self._closing, "driver_not_started")
+        check(type(wait_ms) is int and 0 <= wait_ms <= 3600000, "invalid_wait")
+        check(type(headed) is bool and type(ignore_urls) is bool)
+        if env is None:
+            check(mode is None or mode == "temporary", "environment_required")
+            p = validate_profile({"id": new_id(), "seq": 1, "mode": "temporary"})
+        else:
+            p = self.store.data["profiles"].get(key_id(env))
+            check(p, "not_found", 404)
+        env = p["id"]
+        mode = p["mode"] if mode is None else mode
+        setting = p["policy"] if policy is None else policy
+        chosen = proxy_config(p["proxy"] if proxy is None else proxy)
+        deadline = time.monotonic() + wait_ms / 1000
+        # The root lock excludes other processes. There is no await between
+        # checking this registry and reserving a slot, even for anonymous tasks.
+        while env in self.running:
+            if not wait_ms:
+                raise Error("environment_busy", 409)
+            remaining = deadline - time.monotonic()
+            check(remaining > 0, "wait_timeout", 408)
+            try:
+                await asyncio.wait_for(self.running[env].closed.wait(), remaining)
+            except TimeoutError:
+                raise Error("wait_timeout", 408) from None
+            check(time.monotonic() < deadline, "wait_timeout", 408)
+            check(self.store.data["profiles"].get(env) is p, "environment_changed", 409)
+        self.store.ensure_owner()
+        check(self.pw is not None and not self._closing, "driver_not_started")
+        item = Session(self, p, mode, setting, chosen)
+        self.running[env] = item
+        try:
+            if mode == "temporary":
+                directory = Path(tempfile.mkdtemp(prefix="bb-", dir=self.store.root))
+                item.stack.callback(shutil.rmtree, directory, ignore_errors=True)
+            else:
+                directory = private_dir(private_dir(self.store.root / "profiles") / env)
+            await item._open(directory, ignore_urls, headed)
+            return item
+        except BaseException:
+            with suppress(Exception):
+                await item.stop()
+            raise

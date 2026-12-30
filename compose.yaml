@@ -1,0 +1,57 @@
+name: boringbrowser
+services:
+  driver:
+    build:
+      context: .
+      target: driver
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 45s
+    shm_size: "1gb"
+    security_opt:
+      - seccomp=./deploy/seccomp_profile.json
+    environment:
+      BB_KEYS: ${BB_KEYS:-}
+      BB_RECONNECT_SECONDS: ${BB_RECONNECT_SECONDS:-300}
+      BB_CDP_URL: ${BB_CDP_URL:-ws://127.0.0.1:8830}
+    ports:
+      - "${BB_BIND:-127.0.0.1}:8830:8830"
+    volumes:
+      - state:/home/bb/data
+      - run:/home/bb/run
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; s=socket.socket(socket.AF_UNIX); s.connect('/home/bb/run/driver.sock')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  api:
+    build:
+      context: .
+      target: api
+    depends_on:
+      driver:
+        condition: service_healthy
+    restart: unless-stopped
+    ports:
+      - "${BB_BIND:-127.0.0.1}:8831:8831"
+    volumes:
+      - run:/home/bb/run:ro
+  admin:
+    profiles: ["admin"]
+    build:
+      context: .
+      target: admin
+    depends_on:
+      driver:
+        condition: service_healthy
+    restart: unless-stopped
+    environment:
+      BB_ADMIN_PASSWORD: ${BB_ADMIN_PASSWORD:-}
+      BB_SECURE_COOKIE: ${BB_SECURE_COOKIE:-0}
+    ports:
+      - "127.0.0.1:8832:8832"
+    volumes:
+      - run:/home/bb/run:ro
+volumes:
+  state:
+  run:

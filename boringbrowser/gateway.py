@@ -1,0 +1,168 @@
+"""Standalone HTTP gateway. No browser runtime, vault or browser binary in the image."""
+
+import os
+import secrets
+import ssl
+import sys
+import time
+from pathlib import Path
+
+from aiohttp import ClientError, ClientSession, ClientTimeout, UnixConnector, web
+
+
+def secret(name):
+    file = os.getenv(name + "_FILE")
+    return Path(file).read_text().strip() if file else os.environ.get(name, "")
+
+
+def tls():
+    if not os.getenv("BB_TLS_CERT"):
+        return None
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(os.environ["BB_TLS_CERT"], os.environ["BB_TLS_KEY"])
+    return context
+
+
+def envelope(data=None, err=None):
+    return (
+        {"success": False, "msg": err.code, "code": err.code}
+        if err
+        else {"success": True, "data": data}
+    )
+
+
+def frontend(sock, static=None, password=None):
+    admin = static is not None
+    if admin:
+        if not isinstance(password, str) or len(password) < 16:
+            raise ValueError("admin_password_too_short")
+    sessions = {}
+    failures = {}
+    app = web.Application(client_max_size=1024**2)
+
+    async def transport(app):
+        async with ClientSession(
+            connector=UnixConnector(path=str(sock)), timeout=ClientTimeout(total=3700)
+        ) as client:
+            app[client_key] = client
+            yield
+
+    client_key = web.AppKey("driver", ClientSession)
+    app.cleanup_ctx.append(transport)
+
+    async def forward(req):
+        if req.content_type != "application/json":
+            raise web.HTTPUnsupportedMediaType()
+        headers = {"Content-Type": "application/json"}
+        path = req.path
+        if admin:
+            if req.headers.get("X-BB-Request") != "1":
+                raise web.HTTPForbidden()
+            token = req.cookies.get("bb_session", "")
+            now = time.monotonic()
+            if path == "/api/login":
+                recent = [t for t in failures.get(req.remote, []) if now - t < 60]
+                if len(recent) >= 8:
+                    raise web.HTTPTooManyRequests()
+                try:
+                    entered = (await req.json())["password"]
+                    valid = isinstance(entered, str) and secrets.compare_digest(
+                        entered.encode(), password.encode()
+                    )
+                except (KeyError, ValueError, TypeError):
+                    valid = False
+                if not valid:
+                    failures[req.remote] = recent + [now]
+                    raise web.HTTPUnauthorized()
+                sessions.clear()
+                token = secrets.token_urlsafe(32)
+                sessions[token] = now + 28800
+                res = web.json_response(envelope(True))
+                res.set_cookie(
+                    "bb_session",
+                    token,
+                    httponly=True,
+                    secure=req.secure or os.getenv("BB_SECURE_COOKIE") == "1",
+                    samesite="Strict",
+                    path="/api",
+                    max_age=28800,
+                )
+                return res
+            if sessions.get(token, 0) <= now:
+                raise web.HTTPUnauthorized()
+            if path == "/api/logout":
+                sessions.pop(token, None)
+                res = web.json_response(envelope(True))
+                res.del_cookie("bb_session", path="/api")
+                return res
+            headers["X-Internal-Admin"] = "1"
+            path = path.removeprefix("/api")
+        else:
+            headers["X-Api-Key"] = req.headers.get("X-Api-Key", "")
+        if not path.startswith("/") or any(
+            x in path for x in ("//", "..", "?", "#", "%", "\\")
+        ):
+            raise web.HTTPBadRequest()
+        try:
+            async with req.app[client_key].post(
+                "http://localhost" + path,
+                data=await req.read(),
+                headers=headers,
+                allow_redirects=False,
+            ) as result:
+                return web.Response(
+                    body=await result.read(),
+                    status=result.status,
+                    content_type="application/json",
+                    headers={"Cache-Control": "no-store"},
+                )
+        except (ClientError, TimeoutError):
+            return web.json_response(
+                dict(
+                    success=False, msg="driver_unavailable", code="driver_unavailable"
+                ),
+                status=503,
+            )
+
+    if admin:
+        app.router.add_post("/api/{path:.*}", forward)
+
+        async def index(_):
+            return web.FileResponse(
+                Path(static) / "index.html",
+                headers={
+                    "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+                    "Cache-Control": "no-store",
+                },
+            )
+
+        app.router.add_get("/", index)
+        app.router.add_static("/assets/", Path(static) / "assets")
+    else:
+        app.router.add_post("/{path:.*}", forward)
+    return app
+
+
+def start(admin, socket_path, host):
+    if admin and not (os.path.isfile("/.dockerenv") or os.getenv("BB_DOCKER") == "1"):
+        raise RuntimeError("Docker only")
+    app = frontend(
+        socket_path,
+        os.environ["BB_STATIC"] if admin else None,
+        secret("BB_ADMIN_PASSWORD") if admin else None,
+    )
+    web.run_app(
+        app,
+        host=host,
+        port=8832 if admin else int(os.getenv("BB_API_PORT", "8831")),
+        access_log=None,
+        ssl_context=tls(),
+    )
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] not in (["web"], ["api"]):
+        raise SystemExit("Expected web or api")
+    start(
+        sys.argv[1] == "web", os.environ["BB_SOCKET"], os.getenv("BB_HOST", "127.0.0.1")
+    )

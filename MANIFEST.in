@@ -1,0 +1,3 @@
+include core/native/socks5_auth.h
+include core/native/socks5_auth.cc
+include core/native/socks5_module.cc

@@ -1,0 +1,43 @@
+# syntax=docker/dockerfile:1
+FROM node:24-bookworm-slim AS ui
+WORKDIR /app
+COPY frontend/package*.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY frontend/ ./
+RUN npm run build
+
+FROM python:3.12-slim-bookworm AS base
+WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 BB_HOST=0.0.0.0 BB_DATA=/home/bb/data BB_SOCKET=/home/bb/run/driver.sock
+RUN useradd -m -u 10001 bb && install -d -o bb -g bb -m 700 /home/bb/data /home/bb/run
+
+FROM base AS wheel
+RUN apt-get update && apt-get install -y --no-install-recommends g++
+COPY pyproject.toml setup.py MANIFEST.in LICENSE README.md ./
+COPY core/native/ ./core/native/
+COPY boringbrowser ./boringbrowser
+RUN pip wheel --no-deps --wheel-dir /wheel . && python -m zipfile -l /wheel/boringbrowser*.whl | grep -E '_socks5.*[.]so'
+
+FROM base AS api
+COPY deploy/constraints.txt /app/constraints.txt
+RUN pip install --no-cache-dir -c /app/constraints.txt 'aiohttp>=3.12,<4'
+COPY boringbrowser/gateway.py ./
+USER bb
+ENTRYPOINT ["python", "gateway.py"]
+CMD ["api"]
+
+FROM base AS driver
+COPY deploy/constraints.txt /app/constraints.txt
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/engines
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 && pip install --no-cache-dir -c /app/constraints.txt 'playwright>=1.56,<2' && playwright install --with-deps --only-shell chromium && rm -rf /var/lib/apt/lists/*
+COPY --from=wheel /wheel /wheel
+RUN pip install --no-cache-dir -c /app/constraints.txt /wheel/*.whl && python -c 'import boringbrowser._socks5'
+USER bb
+ENTRYPOINT ["boringbrowser"]
+CMD ["driver"]
+
+FROM api AS admin
+COPY --from=ui /app/dist /app/static
+ENV BB_STATIC=/app/static BB_DOCKER=1
+EXPOSE 8832
+CMD ["web"]

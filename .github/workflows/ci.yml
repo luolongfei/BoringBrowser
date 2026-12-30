@@ -1,0 +1,101 @@
+name: Runtime CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runtime-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install Python SDK and test dependencies
+        run: python -m pip install -c deploy/constraints.txt -e '.[test]'
+      - name: Check Python sources
+        run: |
+          ruff check --isolated --select E4,E7,E9,F,I boringbrowser tests tools setup.py
+          ruff format --isolated --check boringbrowser tests tools setup.py
+      - name: Install Chromium headless shell
+        run: python -m playwright install --with-deps --only-shell chromium
+      - name: Verify sandbox availability
+        # On restricted Ubuntu hosts, use the runner's packaged Chrome profile.
+        # Never weaken the host's namespace policy or the browser sandbox.
+        run: |
+          python - <<'PY'
+          import os
+          import shutil
+          from playwright.sync_api import Error, sync_playwright
+
+          with sync_playwright() as pw:
+              try:
+                  browser = pw.chromium.launch(chromium_sandbox=True)
+              except Error as error:
+                  chrome = shutil.which("google-chrome")
+                  reason = str(error).lower()
+                  if not chrome or not any(msg in reason for msg in (
+                      "no usable sandbox", "failed to move to new namespace",
+                      "user namespace", "apparmor",
+                  )):
+                      raise
+                  browser = pw.chromium.launch(executable_path=chrome, chromium_sandbox=True)
+                  print("::warning::Headless shell sandbox unavailable. Using sandboxed system Chrome.")
+                  with open(os.environ["GITHUB_ENV"], "a") as env:
+                      print(f"BB_CHROME={chrome}", file=env)
+              print("Sandboxed browser", browser.version)
+              browser.close()
+          PY
+      - name: Run Python tests
+        run: python -m pytest -q
+      - name: Exercise independent browser processes on the hosted runner
+        if: github.event_name != 'pull_request'
+        run: |
+          set -o pipefail
+          python -m tools.benchmark --counts 1 4 8 --seconds 5 | tee benchmark.jsonl
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: linux-x64-smoke-metrics
+          path: benchmark.jsonl
+          retention-days: 7
+      - name: Build and test TypeScript SDK
+        run: |
+          npm --prefix sdk/node ci --ignore-scripts --no-audit --no-fund
+          npm --prefix sdk/node run build
+          PYTHON=python node sdk/node/test.mjs
+
+  admin:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Validate Docker Compose with optional admin
+        run: docker compose --profile admin config --quiet
+      - name: Build admin frontend
+        working-directory: frontend
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build

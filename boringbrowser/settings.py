@@ -1,0 +1,306 @@
+"""Environment settings. All identifiers are generated or checked before disk access."""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import re
+import secrets
+import tempfile
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from cryptography.fernet import Fernet
+
+MODES = ("temporary", "persistent", "resident")
+POLICIES = ("auto", "fixed", "random")
+SIZES = ((1280, 720), (1366, 768), (1440, 900), (1536, 864), (1600, 900), (1920, 1080))
+IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+class Error(Exception):
+    def __init__(self, code, status=400):
+        super().__init__(code)
+        self.code, self.status = code, status
+
+
+def check(ok, code="invalid_request", status=400):
+    if not ok:
+        raise Error(code, status)
+
+
+def key_id(value):
+    check(isinstance(value, str) and IDENTIFIER.fullmatch(value), "invalid_id")
+    return value
+
+
+def new_id():
+    return secrets.token_hex(16)
+
+
+def private_dir(p: Path):
+    p.mkdir(mode=0o700, parents=True, exist_ok=True)
+    check(
+        not p.is_symlink() and p.is_dir() and not (p.stat().st_mode & 0o077),
+        "unsafe_directory",
+    )
+    return p
+
+
+def atomic(path, data):
+    fd, name = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def proxy_config(raw):
+    if raw is None:
+        return None
+    check(
+        isinstance(raw, dict) and set(raw) <= {"server", "username", "password"},
+        "invalid_proxy",
+    )
+    server = raw.get("server", "")
+    check(
+        isinstance(server, str)
+        and 0 < len(server) <= 1024
+        and not any(ch.isspace() for ch in server),
+        "invalid_proxy",
+    )
+    try:
+        parsed = urlsplit(server)
+        check(
+            parsed.scheme in ("http", "https", "socks5")
+            and parsed.hostname
+            and parsed.port
+            and not parsed.username
+            and "@" not in server
+            and not parsed.query
+            and not parsed.fragment
+            and parsed.path in ("", "/"),
+            "invalid_proxy",
+        )
+    except ValueError:
+        raise Error("invalid_proxy") from None
+    u, p = raw.get("username", ""), raw.get("password", "")
+    check(
+        all(
+            isinstance(x, str) and len(x.encode()) <= 255 and "\x00" not in x
+            for x in (u, p)
+        )
+        and bool(u) == bool(p),
+        "invalid_proxy_credentials",
+    )
+    return {
+        "server": server.rstrip("/"),
+        **({"username": u, "password": p} if u else {}),
+    }
+
+
+def choose_size():
+    return list(secrets.choice(SIZES))
+
+
+def validate_profile(raw):
+    keys = {
+        "id",
+        "name",
+        "seq",
+        "groupId",
+        "remark",
+        "mode",
+        "policy",
+        "size",
+        "urls",
+        "proxy",
+        "tags",
+    }
+    check(isinstance(raw, dict) and not set(raw) - keys, "unsupported_field")
+    p = {
+        "name": "新环境",
+        "groupId": "default",
+        "mode": "persistent",
+        "policy": "auto",
+        "size": [1280, 720],
+        "urls": [],
+        "proxy": None,
+        "remark": "",
+        "tags": [],
+        **raw,
+    }
+    key_id(p["id"])
+    key_id(p["groupId"])
+    check(type(p["seq"]) is int and p["seq"] > 0)
+    check(p["mode"] in MODES and p["policy"] in POLICIES, "invalid_mode_or_policy")
+    check(
+        isinstance(p["name"], str)
+        and 0 < len(p["name"].strip()) <= 100
+        and isinstance(p["remark"], str)
+        and len(p["remark"]) <= 4096
+    )
+    check(
+        isinstance(p["size"], list)
+        and len(p["size"]) == 2
+        and all(type(x) is int and 320 <= x <= 4096 for x in p["size"]),
+        "invalid_size",
+    )
+    check(
+        isinstance(p["tags"], list)
+        and len(p["tags"]) <= 50
+        and all(isinstance(t, str) and 0 < len(t) < 80 for t in p["tags"])
+    )
+    check(isinstance(p["urls"], list) and len(p["urls"]) <= 12)
+    for url in p["urls"]:
+        check(
+            isinstance(url, str)
+            and len(url) <= 4096
+            and url.startswith(("http://", "https://")),
+            "invalid_url",
+        )
+        try:
+            u = urlsplit(url)
+            check(u.hostname and u.username is None, "invalid_url")
+        except ValueError:
+            raise Error("invalid_url") from None
+    p["proxy"] = proxy_config(p["proxy"])
+    return p
+
+
+def policy(mode, setting):
+    check(mode in MODES and setting in POLICIES, "invalid_mode_or_policy")
+    return (
+        ("random" if mode == "temporary" else "fixed") if setting == "auto" else setting
+    )
+
+
+def public(p):
+    return {
+        **p,
+        "effectivePolicy": policy(p["mode"], p["policy"]),
+        "proxy": (
+            {
+                "server": p["proxy"]["server"],
+                "authenticated": bool(p["proxy"].get("username")),
+            }
+            if p["proxy"]
+            else None
+        ),
+    }
+
+
+def writer_lock(root):
+    # A stable inode is essential: settings.bin is atomically replaced on every save.
+    fd = os.open(root / ".writer.lock", os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    handle = os.fdopen(fd, "wb")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        raise Error("data_directory_busy", 409) from None
+    except BaseException:
+        handle.close()
+        raise
+    return handle
+
+
+class Store:
+    """Drivers own a root exclusively. Independent reads take atomic snapshots."""
+
+    def __init__(self, root, *, exclusive=False):
+        self.root = private_dir(Path(root).resolve())
+        self.file = self.root / "settings.bin"
+        self._writer = writer_lock(self.root) if exclusive else None
+        self._owner = os.getpid()
+        try:
+            self._load()
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self):
+        if self._writer is not None:
+            self._writer.close()
+
+    def ensure_owner(self):
+        check(
+            self._writer is not None
+            and not self._writer.closed
+            and self._owner == os.getpid(),
+            "driver_closed",
+            409,
+        )
+
+    def _initialize_key(self, key):
+        if not key.exists():
+            check(not self.file.exists(), "vault_key_missing")
+            atomic(key, Fernet.generate_key())
+
+    def _load(self):
+        key = self.root / "vault.key"
+        if not key.exists():
+            if self._writer is None:
+                with writer_lock(self.root):
+                    self._initialize_key(key)
+            else:
+                self._initialize_key(key)
+        check(not key.is_symlink() and (key.stat().st_mode & 0o077) == 0, "unsafe_key")
+        self.cipher = Fernet(key.read_bytes())
+        raw = self.file.read_bytes() if self.file.exists() else None
+        if self._writer is None:
+            self._snapshot = raw
+        self.data = (
+            json.loads(self.cipher.decrypt(raw))
+            if raw is not None
+            else {
+                "seq": 0,
+                "profiles": {},
+                "groups": {"default": "未分组"},
+                "tags": {},
+                "records": {},
+            }
+        )
+
+    def save(self):
+        if self._writer is not None:
+            self.ensure_owner()
+            atomic(self.file, self._encode())
+            return
+        with writer_lock(self.root):
+            current = self.file.read_bytes() if self.file.exists() else None
+            check(current == self._snapshot, "settings_changed", 409)
+            raw = self._encode()
+            atomic(self.file, raw)
+            self._snapshot = raw
+
+    def _encode(self):
+        return self.cipher.encrypt(json.dumps(self.data, ensure_ascii=False).encode())
+
+    def put(self, params, existing=None):
+        check(not {"id", "seq"} & params.keys(), "immutable_id")
+        if existing is None:
+            p = {"id": new_id(), "seq": self.data["seq"] + 1}
+        else:
+            p = existing
+        p = validate_profile({**p, **params})
+        check(p["groupId"] in self.data["groups"], "group_missing")
+        previous = self.data["profiles"].get(p["id"])
+        seq = self.data["seq"]
+        self.data["seq"] = max(seq, p["seq"])
+        self.data["profiles"][p["id"]] = p
+        try:
+            self.save()
+        except BaseException:
+            self.data["seq"] = seq
+            if previous is None:
+                self.data["profiles"].pop(p["id"])
+            else:
+                self.data["profiles"][p["id"]] = previous
+            raise
+        return p
