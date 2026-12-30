@@ -1,5 +1,7 @@
 # 部署与恢复
 
+[English](deployment.en.md) · **简体中文**
+
 本版使用 Playwright 提供的 Chromium headless shell。Linux x64 是目标平台，完整内核编译与容量验收单独记录。只使用本地 SDK 时可以跳过以下服务。
 
 | 服务 | 默认宿主机地址 | 职责 |
@@ -12,18 +14,15 @@
 
 ## 用 Docker Compose 启动
 
-在仓库根目录使用支持健康检查 `start_interval` 的 Docker Compose 与 Docker Engine。先确认 8830、8831 空闲，启用后台还需 8832。下面的首次配置生成两个不同的随机凭据，只允许程序管理未分组环境。已有 `.env` 时脚本拒绝覆盖。
+在仓库根目录使用支持健康检查 `start_interval` 的 Docker Compose 与 Docker Engine。先确认 8830、8831 空闲，启用后台还需 8832。首次使用时，在支持硬链接的 Linux 或 macOS 本地目录运行下列命令。脚本只用 Python 3 标准库，在当前目录生成权限为 `0600` 的 `.env`，其中有两个独立的随机凭据。默认 API 密钥仅能管理未分组环境。脚本拒绝覆盖已有文件或符号链接。已有配置时跳过这一步。
 
 ```sh
-python3 - <<'PY'
-import json, os, secrets
+python3 tools/init_env.py
+```
 
-keys = json.dumps({secrets.token_urlsafe(32): ["default"]})
-fd = os.open(".env", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-with os.fdopen(fd, "w") as f:
-    f.write(f"BB_KEYS='{keys}'\n")
-    f.write("BB_ADMIN_PASSWORD=" + secrets.token_urlsafe(32) + "\n")
-PY
+确认当前终端没有同名的旧环境变量覆盖 `.env` 后启动服务。
+
+```sh
 docker compose config --quiet
 docker compose up -d --build --wait
 docker compose ps

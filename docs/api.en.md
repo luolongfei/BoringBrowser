@@ -1,0 +1,56 @@
+# Python and HTTP API
+
+**English** · [简体中文](api.md)
+
+Use [`Driver`](../README.md) locally. For a [shared service](deployment.en.md), set `BB_API_KEY` to one key from `BB_KEYS`.
+
+```python
+import asyncio
+import os
+from boringbrowser import Client
+
+async def main():
+    url = os.getenv("BB_API_URL", "http://127.0.0.1:8831")
+    async with Client(url, os.environ["BB_API_KEY"]) as api:
+        env = await api.create(name="Demo", mode="temporary")
+        async with api.task(env["id"], wait_ms=5000) as task:
+            await task.page.set_content("<button>Save</button>")
+            await task.checkpoint()
+            await task.page.get_by_role("button", name="Save").click()
+        await api.delete(env["id"])
+
+asyncio.run(main())
+```
+
+## HTTP
+
+Send JSON POST requests with `Content-Type: application/json` and `X-Api-Key`. Send `{}` for empty requests. Check HTTP status and `success`. Read `data` on success, `code` and `msg` on failure.
+
+| Path | Request or result |
+| --- | --- |
+| `/v1/health`, `/v1/groups` | Check service health or list authorized groups |
+| `/v1/environments` | Filter by `groupId`, `name` or `ids` |
+| `/v1/environments/create` | Save settings and return a profile `id` |
+| `/v1/environments/detail`, `/v1/environments/edit` | Pass `id` and any changes. Stop before editing. |
+| `/v1/environments/delete` | Permanently delete a stopped profile and its files |
+| `/v1/instances` | List visible processes and their `instanceId` values |
+| `/v1/start` | Pass `id`, optional `mode`, `policy`, `proxy`, `wait_ms`, `ignore_urls` |
+| `/v1/connect` | Obtain a fresh CDP ticket for a running instance |
+| `/v1/checkpoint` | Pause at a safe boundary if an operator requested control |
+| `/v1/finish`, `/v1/stop` | Finish a task or close the browser, including a resident browser |
+| `/v1/stop-all` | Close every active instance in scope, including manually opened ones |
+| `/v1/cookies/get`, `/v1/cookies/set`, `/v1/cookies/clear` | Read, set or clear cookies. Use `cookies` for the array and `context` for the target. |
+| `/v1/preview` | Sample a viewport without changing the profile |
+
+Pass `id` and `instanceId` for running tasks. The latter protects against stale handles. Use `data.ws` once within 60 seconds. Disconnect before reconnecting. Never log the URL or credentials.
+
+## Profiles
+
+- `mode` accepts `temporary`, `persistent` (saved default) or `resident`. Anonymous local launches are temporary.
+- `policy` accepts `fixed`, `random` or `auto`. Auto samples a viewport on each fresh temporary launch and keeps the configured size otherwise. `size` is `[width,height]`, 320–4096 per side.
+- `proxy` takes `server` (HTTP or SOCKS5 URL with port), plus optional `username` and `password`. Launch overrides last one run. Use `await task.new_context(proxy=...)` for a separate route.
+- `wait_ms` defaults to zero. Set up to 3,600,000 to wait for a busy profile. Check instance state before retrying a timed-out request.
+
+## Handoff
+
+Call `checkpoint()` before each operation that can safely pause. After control returns, read the page again. A confirmed handoff expires after 300 seconds without a heartbeat. Expiry stops the task. Resident pages remain available through `connect`.

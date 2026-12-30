@@ -1,0 +1,85 @@
+# Deployment
+
+**English** · [简体中文](deployment.md)
+
+[Local SDKs](../README.md) run without services. For shared profiles, start the driver and API. The console requires Docker.
+
+| Service | Default address | Role |
+| --- | --- | --- |
+| Driver | `ws://127.0.0.1:8830` | Browser processes, profile locks and CDP connections |
+| API | `http://127.0.0.1:8831` | JSON POST requests |
+| Console | [127.0.0.1:8832](http://127.0.0.1:8832/) | Single administrator |
+
+## Docker Compose
+
+Run from the repository root with Compose and Engine versions supporting `start_interval`. The Linux/macOS initializer requires hard links and never overwrites `.env`.
+
+```sh
+python3 tools/init_env.py
+docker compose config --quiet
+docker compose up -d --build --wait
+docker compose ps
+```
+
+Optional console login uses `BB_ADMIN_PASSWORD`.
+
+```sh
+docker compose --profile admin up -d --build --wait admin
+```
+
+Keep `.env` private (`0600`). [Shell variables override the file](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/). For [mounted secrets](https://docs.docker.com/compose/how-tos/use-secrets/), set `BB_KEYS_FILE` on the driver and `BB_ADMIN_PASSWORD_FILE` on the console, then remove the plaintext variables.
+
+## Standalone driver and API
+
+Use a non-root Linux account. Choose one installation method.
+
+**From source** · C++17 and Python headers enable native SOCKS5 authentication.
+
+```sh
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -c deploy/constraints.txt -e .
+```
+
+**Linux x64 preview** · Download `boringbrowser-linux-x64-preview` from a trusted [Runtime CI run](https://github.com/luolongfei/BoringBrowser/actions/workflows/ci.yml) within seven days. Run in the extracted directory. For Node.js, install the included SDK tarball with `npm install /path/to/boringbrowser-sdk-*.tgz`.
+
+```sh
+sha256sum -c SHA256SUMS
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -c constraints.txt ./*.whl
+```
+
+Install Chromium Headless Shell. Standalone commands ignore Compose’s `.env`. Create a private key file once.
+
+```sh
+.venv/bin/python -m playwright install --with-deps --only-shell chromium
+.venv/bin/python - <<'PY'
+import json, os, secrets
+fd = os.open(".env.keys", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+with os.fdopen(fd, "w") as f:
+    json.dump({secrets.token_urlsafe(32): ["default"]}, f)
+PY
+```
+
+Use two terminals in the same directory.
+
+```sh
+BB_KEYS_FILE="$PWD/.env.keys" .venv/bin/boringbrowser driver
+```
+
+```sh
+.venv/bin/boringbrowser api
+```
+
+## Access and recovery
+
+- `BB_KEYS` maps API keys of at least 24 ASCII characters to lists of group IDs. The initial key covers `default` only. Use `"*"` for all groups. `/browser/close/all` affects all authorized windows, including those opened manually.
+- POST `{}` to `/health` with `Content-Type: application/json` and `X-Api-Key`. Expect `success=true`. Without a key, expect HTTP 401.
+- Connect to `data.ws` from `/v1/start` within 60 seconds. For a new single-use ticket, disconnect and call `/v1/connect`. Never log tickets, credentials or cookies.
+- Keep ports on loopback and the `run` socket volume private. Across hosts, restrict access to private HTTPS/WSS endpoints and set `BB_CDP_URL` to the reachable WSS base. Protect the proxy link because [SOCKS5 password authentication](https://www.rfc-editor.org/rfc/rfc1929) sends credentials in cleartext.
+
+| Operation | Behavior |
+| --- | --- |
+| Restart API | `docker compose restart api` preserves CDP connections. Check instance state before retrying requests. |
+| Human takeover | Scripts pause at `checkpoint()`. Reconnect within `BB_RECONNECT_SECONDS` (default 300). On timeout, confirmed tasks end. Only resident instances keep their pages. |
+| Rotate keys | Finish tasks, then recreate the affected service. Restarting the driver closes every browser. |
+| Restore | Stop writes. Encrypt a backup of `state` or `BB_DATA` (default `var/`) including `vault.key`, `settings.bin` and `profiles/` together. Restore into an empty owner-only directory, start one driver and verify a test profile. |
