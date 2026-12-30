@@ -272,12 +272,17 @@ function groupForm(g?: Group, remove = false) {
   modal.value = remove ? "deleteGroup" : "group";
 }
 
+type ConsoleSync = { revision: string } & (
+  | { groups: Group[]; environments: Env[] }
+  | { groups?: never; environments?: never }
+);
+let revision: string | undefined;
 let refreshController: AbortController | undefined;
 function cancelRefresh() {
   refreshController?.abort();
   refreshController = undefined;
 }
-async function refresh(probe = false) {
+async function refresh(probe = false, incremental = false) {
   cancelRefresh();
   const read = new AbortController();
   refreshController = read;
@@ -288,15 +293,19 @@ async function refresh(probe = false) {
       await api("v1/health", {}, read.signal);
       return;
     }
-    const [nextGroups, nextEnvs] = await Promise.all([
-      api<Group[]>("v1/groups", {}, read.signal),
-      api<Env[]>("v1/environments", {}, read.signal),
-    ]);
+    const next = await api<ConsoleSync>(
+      "v1/console/sync",
+      incremental && revision ? { revision } : {},
+      read.signal,
+    );
     if (read !== refreshController) return;
-    groups.value = nextGroups;
-    envs.value = nextEnvs;
-    if (group.value && !nextGroups.some((g) => g.id === group.value))
-      navigate("all");
+    if (next.groups) {
+      groups.value = next.groups;
+      envs.value = next.environments;
+      if (group.value && !next.groups.some((g) => g.id === group.value))
+        navigate("all");
+    }
+    revision = next.revision;
     auth.value = true;
     stale.value = false;
   } catch (e) {
@@ -321,6 +330,7 @@ function signOut() {
   cancelRefresh();
   close();
   auth.value = stale.value = false;
+  revision = undefined;
   envs.value = [];
   groups.value = [];
   clearToasts();
@@ -352,7 +362,7 @@ async function run(task: () => Promise<unknown>, reload = true, success = "") {
 }
 function sync() {
   if (auth.value && !loading.value && !document.hidden && !refreshController)
-    void refresh(!!modal.value).catch(() => {
+    void refresh(!!modal.value, true).catch(() => {
       /* The connection indicator offers a retry. */
     });
 }

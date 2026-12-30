@@ -23,6 +23,7 @@ export interface Startup {
   requireNetwork?: boolean;
   cache?: "keep" | "resources" | "all";
   waitMs?: number;
+  windowSize?: [number, number];
 }
 export interface NamedProxy {
   id: string;
@@ -63,6 +64,7 @@ export interface Env extends Partial<WebPreferences> {
   proxy: null | { server: string; authenticated: boolean };
   instance: null | {
     instanceId: string;
+    headed?: boolean;
     mode: Mode;
     policy: Exclude<Policy, "auto">;
     preferences: WebPreferences;
@@ -100,6 +102,7 @@ export const messages: Record<string, string> = {
   invalid_account: "请检查平台账号信息。",
   invalid_startup: "请检查启动与清理设置。",
   invalid_browsing: "此浏览器未能应用浏览设置。",
+  native_image_limit_unavailable: "当前内核无法启用原生图片限制。",
   invalid_platform: "平台名称格式无效。",
   invalid_wait: "等待时间应为 0 至 3600 秒。",
   history_unavailable: "浏览历史无法安全清理。",

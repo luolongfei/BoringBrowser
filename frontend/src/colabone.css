@@ -5,14 +5,14 @@
 
 :root {
   --co-font-sans:
-    "Sarasa UI SC", -apple-system, BlinkMacSystemFont, "PingFang SC",
-    "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", "Microsoft JhengHei UI",
-    "Yu Gothic UI", "Malgun Gothic", sans-serif;
+    "Boring Console", "Sarasa UI SC", -apple-system, BlinkMacSystemFont,
+    "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei",
+    "Microsoft JhengHei UI", "Yu Gothic UI", "Malgun Gothic", sans-serif;
   --co-font-mono:
     SFMono-Regular, Menlo, Monaco, "Cascadia Mono", Consolas, "Liberation Mono",
     "DejaVu Sans Mono", "Roboto Mono", "Droid Sans Mono", "Noto Sans Mono",
-    "Ubuntu Mono", "Sarasa UI SC", "PingFang SC", "Hiragino Sans GB",
-    "Microsoft YaHei", ui-monospace, monospace;
+    "Ubuntu Mono", "Boring Console", "Sarasa UI SC", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", ui-monospace, monospace;
   font-family: var(--co-font-sans);
   font-size: 14px;
   line-height: 1.5;

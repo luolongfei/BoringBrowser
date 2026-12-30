@@ -15,7 +15,7 @@
 | --- | --- | --- |
 | `/health` | 基础实现 | 需要鉴权，成功时额外返回 `data.ok`。 |
 | `/browser/add` | 部分 | 支持下列窗口设置和自定义代理。默认组 `default`。 |
-| `/browser/modify` | 部分 | 按 `id` 修改已支持字段。未提供任何可改字段时返回错误。 |
+| `/browser/modify` | 部分 | 按 `id` 修改，至少传一个支持的窗口设置。 |
 | `/browser/update/partial` | 部分 | 按 `ids` 批量修改。任一目标无权访问或已占用，整批拒绝。 |
 | `/browser/open` | 部分 | 返回 `ws`、`httpUrl`、`pid`、`coreVersion` 主版本及窗口信息。无 ChromeDriver 路径。 |
 | `/browser/close` | 基础实现 | 按环境 ID 关闭，已停止时重复调用仍成功。可附加 `instanceId` 校验目标。 |
@@ -56,7 +56,9 @@
 | 字段 | 行为 |
 | --- | --- |
 | `name`、`groupId`、`remark`、`platform` | 名称、分组、备注、公开平台名称或网址。平台值最多 128 字符，不能包含账号、查询或片段。 |
-| `url`、`workbench` | 最多 12 个 HTTP(S) 地址，用逗号分隔。`localserver` 在无待打开网址时显示本地首页，默认 `disable`。 |
+| `url`、`workbench` | 最多 12 个 HTTP(S) 地址，用逗号分隔。原样回写 `url` 时保留各窗口原有的网址列表。`localserver` 在无待打开网址时显示本地首页，默认 `disable`。 |
+| `browserFingerPrint` | 仅接受下表字段。省略的字段保留原值。空对象不能单独用于修改。列表和详情仅返回已启用或指定的项。 |
+| `isSynOpen` | 固定禁止多开。只接受并返回 JSON 整数 `0`。 |
 | `abortImage`、`abortImageMaxSize` | 开启时，`0` 拦截全部。正整数按 KiB 计，拦截声明大小不低于阈值的 HTTP(S) 图片。未知大小放行。 |
 | `stopWhileNetError` | 启动前通过本次连接检测自有地址。失败时停止，不消耗待导入 Cookie。 |
 | `abortMedia` | 限制有声自动播放。静音视频仍可自动播放，预加载不受影响。 |
@@ -66,7 +68,14 @@
 | `clearCookiesBeforeLaunch`、`clearHistoriesBeforeLaunch` | 启动时清理 Cookie、访问历史。清历史与恢复上次标签页互斥。 |
 | `clearCacheFilesBeforeLaunch`、`clearCacheWithoutExtensions` | 清理本地可重建缓存。前者包含扩展安装包，后者保留安装包。两项不能同时开启，均保留扩展设置。 |
 
-未知字段、非空平台凭据、Cookie 和非空 `browserFingerPrint` 会被拒绝。`randomFingerprint` 仅控制测试视口随机尺寸。暂不支持同一目录多开和云同步。
+未知字段、非空平台凭据和 Cookie 会被拒绝。`randomFingerprint` 仅控制测试视口随机尺寸。暂不支持同一目录多开和云同步。
+
+| `browserFingerPrint` 字段 | 取值与行为 |
+| --- | --- |
+| `openWidth`、`openHeight` | 成对整数，宽 500–8192，高 200–8192。映射到 `startup.windowSize`，仅设置桌面窗口初始外框尺寸。 |
+| `doNotTrack` | 字符串 `"1"` 开启 DNT 请求头，`"0"` 关闭。 |
+| `position` | 字符串 `"2"` 禁止定位，`"0"` 恢复浏览器默认权限。不接受自动授权或坐标。 |
+| `isIpCreateTimeZone`、`timeZone` | 同时传布尔值 `false` 和 IANA 时区名，如 `Asia/Shanghai`。不接受 IP 推断或 `timeZoneOffset`。 |
 
 ### 打开与连接
 

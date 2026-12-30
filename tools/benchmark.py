@@ -8,14 +8,12 @@ import math
 import os
 import platform
 import statistics
-import sys
 import tempfile
 import time
-from collections import defaultdict
 from importlib.metadata import version
-from pathlib import Path
 
 from boringbrowser import Driver
+from boringbrowser.resources import cpu_percent, snapshot
 
 PAGE = """<!doctype html>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'">
@@ -29,60 +27,6 @@ function render() {
 }
 render();
 </script>"""
-
-
-def proc_stat(path):
-    # /proc/<pid>/stat field 2 (comm) can contain spaces and parentheses.
-    fields = (path / "stat").read_bytes().rsplit(b") ", 1)[1].split()
-    return int(fields[1]), int(fields[19]), int(fields[11]) + int(fields[12])
-
-
-def snapshot(roots, memory=False, proc=Path("/proc")):
-    """Aggregate the browser roots and descendants, never partial PSS."""
-    if sys.platform != "linux" or not roots:
-        return None, None, None, time.perf_counter()
-    children = defaultdict(list)
-    stats = {}
-    for path in proc.glob("[0-9]*"):
-        try:
-            parent, birth, ticks = proc_stat(path)
-        except (OSError, IndexError, ValueError):
-            continue
-        pid = int(path.name)
-        children[parent].append(pid)
-        stats[pid] = (birth, ticks)
-    if not set(roots) <= stats.keys():
-        return None, None, None, time.perf_counter()
-    sampled_at = time.perf_counter()
-    pending = list(roots)
-    samples = {}
-    missing = 0
-    pss = 0
-    while pending:
-        pid = pending.pop()
-        birth, ticks = stats[pid]
-        if (pid, birth) in samples:
-            continue
-        pending.extend(children[pid])
-        samples[pid, birth] = ticks
-        if memory:
-            path = proc / str(pid)
-            try:
-                lines = (path / "smaps_rollup").read_bytes().splitlines()
-                kb = int(
-                    next(line for line in lines if line.startswith(b"Pss:")).split()[1]
-                )
-                if proc_stat(path)[1] != birth:
-                    raise ValueError("pid changed")
-                pss += kb
-            except (OSError, ValueError, IndexError, StopIteration):
-                missing += 1
-    return (
-        samples,
-        round(pss / 1024, 2) if memory and not missing else None,
-        missing,
-        sampled_at,
-    )
 
 
 def summary(values):
@@ -145,15 +89,7 @@ async def run(count, seconds):
                 exc = a or b
                 if exc:
                     failures.append(type(exc).__name__)
-            cpu = None
-            if before and after and before.keys() == after.keys():
-                cpu = round(
-                    (sum(after.values()) - sum(before.values()))
-                    * 100
-                    / os.sysconf("SC_CLK_TCK")
-                    / duration,
-                    2,
-                )
+            cpu = cpu_percent(before, after, duration)
             return dict(
                 workload="local-200-rows-v1",
                 os=platform.system(),

@@ -1,5 +1,51 @@
 // SPDX-License-Identifier: GPL-3.0-only
 export const profileText: Record<string, string[]> = {
+  "当前内核无法启用原生图片限制。": [
+    "Native image limits are unavailable in this build.",
+    "目前核心無法啟用原生圖片限制。",
+    "目前核心無法啟用原生圖片限制。",
+    "このビルドでは画像サイズのネイティブ制限を使用できません。",
+    "이 빌드에서는 기본 이미지 크기 제한을 사용할 수 없습니다.",
+  ],
+  资源用量: [
+    "Resource usage",
+    "資源用量",
+    "資源使用量",
+    "リソース使用量",
+    "리소스 사용량",
+  ],
+  测量: ["Measure", "測量", "量度", "測定", "측정"],
+  "测量中…": ["Measuring…", "測量中…", "量度中…", "測定中…", "측정 중…"],
+  重新测量: ["Measure again", "重新測量", "重新量度", "再測定", "다시 측정"],
+  "内存（PSS）": [
+    "Memory (PSS)",
+    "記憶體（PSS）",
+    "記憶體（PSS）",
+    "メモリ（PSS）",
+    "메모리(PSS)",
+  ],
+  进程数: ["Processes", "處理程序數", "程序數目", "プロセス数", "프로세스 수"],
+  "进程树合计 · 单核满载为 100%": [
+    "Process tree totals · 100% per CPU core",
+    "處理程序樹總計 · 每個核心為 100%",
+    "程序樹總計 · 每個核心為 100%",
+    "プロセスツリーの合計 · 1 コアで 100%",
+    "프로세스 트리 합계 · 코어당 100%",
+  ],
+  "快照 {time} · 采样 {ms} 毫秒": [
+    "Snapshot {time} · {ms} ms sample",
+    "快照 {time} · 取樣 {ms} 毫秒",
+    "快照 {time} · 取樣 {ms} 毫秒",
+    "記録 {time} · 測定時間 {ms} ミリ秒",
+    "스냅샷 {time} · 측정 시간 {ms}ms",
+  ],
+  "当前系统不支持资源测量。": [
+    "Resource measurements are unavailable on this system.",
+    "目前系統不支援資源測量。",
+    "目前系統不支援資源量度。",
+    "このシステムではリソース使用量を測定できません。",
+    "이 시스템에서는 리소스 사용량을 측정할 수 없습니다.",
+  ],
   网络不通时停止启动: [
     "Stop launch if the network check fails",
     "網路不通時停止啟動",

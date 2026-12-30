@@ -8,6 +8,7 @@ services:
       target: candidate-driver
     environment:
       BB_CHROME: /candidate/opt/chromium.org/chromium/chrome
+      BB_NATIVE_IMAGE_LIMIT: "${BB_NATIVE_IMAGE_LIMIT:-0}"
     volumes:
       - type: bind
         source: "${BB_ENGINE_ROOT:?Set BB_ENGINE_ROOT to the extracted package root}/opt/chromium.org/chromium"

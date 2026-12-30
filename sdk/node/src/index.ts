@@ -7,7 +7,17 @@ import { configureBrowsing, type Browsing } from "./browsing.js";
 export type { Browsing };
 export type Mode = "temporary" | "persistent" | "resident";
 export type Policy = "auto" | "fixed" | "random";
-export type Proxy = { server: string; username?: string; password?: string };
+export type Proxy = {
+  server: string;
+  username?: string;
+  password?: string;
+  /** A redacted proxy summary cannot be sent back as configuration. */
+  authenticated?: never;
+};
+export type ProxyInfo = {
+  readonly server: string;
+  readonly authenticated: boolean;
+};
 export type Preferences = {
   locale: string;
   timezoneId: string;
@@ -66,30 +76,44 @@ export type Startup = {
   /** Require the operator's configured HEAD check before opening start pages. */
   requireNetwork?: boolean;
   waitMs?: number;
+  /** Initial outer dimensions for a visible desktop window. */
+  windowSize?: [number, number];
 };
 export type StartupCookies =
   | Parameters<BrowserContext["addCookies"]>[0]
   | { cookie: string; hostname?: string }[];
-export type Profile = Partial<Preferences> & {
+type ProfileFields = {
   name: string;
-  groupId?: string;
-  remark?: string;
   platform?: string;
-  tags?: string[];
   browsing?: Browsing;
   startup?: Startup;
-  /** Write-only. An empty array removes a pending import. */
-  startupCookies?: StartupCookies;
-  mode?: Mode;
-  policy?: Policy;
-  size?: number[];
-  urls?: string[];
-  proxy?: Proxy | null;
 };
-export type ProfileInfo = Omit<Profile, "startupCookies"> & {
-  id: string;
-  pendingCookieCount?: number;
+type ProfileDefaults = Preferences & {
+  groupId: string;
+  remark: string;
+  tags: string[];
+  mode: Mode;
+  policy: Policy;
+  urls: string[];
 };
+export type Profile = ProfileFields &
+  Partial<ProfileDefaults> & {
+    /** Write-only. An empty array removes a pending import. */
+    startupCookies?: StartupCookies;
+    size?: number[];
+    proxy?: Proxy | null;
+  };
+export type ProfileInfo = ProfileFields &
+  ProfileDefaults & {
+    id: string;
+    seq: number;
+    groupName: string;
+    size: [number, number];
+    effectivePolicy: Exclude<Policy, "auto">;
+    pendingCookieCount: number;
+    proxy: ProxyInfo | null;
+    instance: InstanceInfo | null;
+  };
 export type Instance = {
   id: string;
   instanceId: string;
@@ -102,6 +126,24 @@ export type Instance = {
   /** Absent on older drivers. */
   preferences?: Preferences;
   browsing?: Browsing;
+};
+/** Listing or reading a profile never issues a CDP ticket. */
+export type InstanceInfo = Readonly<
+  Omit<Instance, "ws" | "policy"> & {
+    policy: Exclude<Policy, "auto">;
+    state: string;
+    created: number;
+    pid: number | null;
+    contexts: string[];
+    proxyServer: string | null;
+  }
+>;
+type InstanceRef = Pick<InstanceInfo, "id" | "instanceId">;
+export type InstanceResources = InstanceRef & {
+  processes: number;
+  pssMiB: number | null;
+  cpuPercent: number | null;
+  sampleMs: number;
 };
 type Payload = Record<string, unknown>;
 type Envelope = { success: boolean; data: unknown; code?: string };
@@ -261,6 +303,8 @@ export class Client {
       base.hash
     )
       throw new Error("invalid_api_url");
+    if (typeof apiKey !== "string" || !apiKey.trim())
+      throw new Error("invalid_api_key");
     const client = new Client(options.timeoutMs);
     client.#remote = { url: base.href.replace(/\/$/, ""), apiKey };
     return client;
@@ -366,6 +410,23 @@ export class Client {
           : "request_failed",
       );
     return result.data as T;
+  }
+  async groups() {
+    return this.call<{ id: string; groupName: string }[]>("/v1/groups");
+  }
+  async environments(
+    filters: { groupId?: string; name?: string; ids?: string[] } = {},
+  ) {
+    return this.call<ProfileInfo[]>("/v1/environments", filters);
+  }
+  async instances() {
+    return this.call<InstanceInfo[]>("/v1/instances");
+  }
+  async resources({ id, instanceId }: InstanceRef) {
+    return this.call<InstanceResources>("/v1/instances/resources", {
+      id,
+      instanceId,
+    });
   }
   async create(options: Profile) {
     return this.call<ProfileInfo>("/v1/environments/create", options);
@@ -523,6 +584,9 @@ export class Session {
   }
   async checkpoint() {
     await this.client.call("/v1/checkpoint", this.ref());
+  }
+  async resources() {
+    return this.client.resources(this.ref());
   }
   async disconnect() {
     if (this.browser.isConnected()) await this.browser.close();

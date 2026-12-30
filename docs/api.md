@@ -24,6 +24,8 @@ asyncio.run(main())
 
 清理已停止环境的缓存用 `await api.clear_cache(env_id)`。
 
+Linux 下，`await task.resources()` 或 `await api.resources(instance)` 测量约 0.5 秒，返回进程数 `processes`、总内存 `pssMiB`、单核百分比 `cpuPercent` 和采样时长 `sampleMs`。缺测返回 `null`。其他系统返回 `resources_unavailable`。
+
 ## HTTP
 
 发送 JSON POST，带 `Content-Type: application/json` 和 `X-Api-Key`，无参数时传 `{}`。检查 HTTP 状态和 `success`，成功取 `data`，失败读 `code` 和 `msg`。
@@ -37,6 +39,7 @@ asyncio.run(main())
 | `/v1/environments/delete` | 永久删除已停止环境及其持久化目录 |
 | `/v1/environments/clear-cache` | 传 `ids`（1–100 个已停止环境）。`includeExtensionCache` 可同时清理扩展安装包缓存。保留 Cookie、站点存储和扩展设置 |
 | `/v1/instances` | 列出授权实例和 `instanceId` |
+| `/v1/instances/resources` | 传 `id` 和 `instanceId`，按需采样 Linux 浏览器进程树 |
 | `/v1/start` | 必传 `id`，可选 `mode`、`policy`、`proxy`、`preferences`、`browsing`、`wait_ms`、`ignore_urls`、[桌面模式](desktop.md)的 `headed` |
 | `/v1/connect` | 为运行中实例签发新连接票据 |
 | `/v1/checkpoint` | 在安全位置确认人工接管请求 |
@@ -67,6 +70,8 @@ Cookie 接口仅接受 `/v1/instances` 列出的 `context`。CDP 创建的上下
 | 加载与声音 | `blockImages`、`imageLimitKiB`、`blockMedia`、`limitAutoplay`、`muteAudio` |
 | 权限与隐私 | `blockNotifications`、`blockClipboard`、`blockClipboardRead`、`blockCamera`、`blockLocation`、`blockMicrophone`、`doNotTrack` |
 | 浏览器 | `disableGpu`、`memorySaver`、`blockTranslation`、`blockPasswordPrompt` |
+
+`startup.windowSize` 指定桌面窗口初始外框，如 `[1280, 720]`。宽度 500–8192，高度 200–8192。省略时由系统决定。无头模式使用 `size`。
 
 `blockImages=true` 时，`imageLimitKiB` 默认为 0，禁止加载所有图片。设为正整数时，按响应声明大小拦截。`limitAutoplay` 限制有声自动播放。`blockMedia` 拦截音视频请求。`blockClipboardRead` 禁止读取，`blockClipboard` 禁止读写。
 

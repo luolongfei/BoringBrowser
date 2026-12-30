@@ -127,14 +127,19 @@ class Session:
         self.ready.set()
         self.contexts = {}
         self.routes = {}
+        self._remote_routes = set()
         self.stack.push_async_callback(self._close_routes)
         self.control = None
         self.control_lock = asyncio.Lock()
         self.paused_until = None
         self.timeout_task = None
         self.connections = set()
+        self._probe = self._probe_id = self._pid_start = None
 
-    async def release_route(self, ident):
+    async def release_route(self, ident, *, remote=False):
+        if remote and ident not in self._remote_routes:
+            return
+        self._remote_routes.discard(ident)
         handle = self.routes.pop(ident, None)
         if handle is not None:
             await handle.close()
@@ -142,16 +147,26 @@ class Session:
     async def _close_routes(self):
         await asyncio.gather(*(self.release_route(k) for k in list(self.routes)))
 
-    async def _route(self, raw, route_id=None):
+    async def revoke_remote_routes(self):
+        # Local contexts and the browser-level route belong to the resident process.
+        await asyncio.gather(*(self.release_route(k) for k in self._remote_routes))
+
+    async def _route(self, raw, route_id=None, *, remote=False):
         p = proxy_config(raw)
         if p and p["server"].startswith("socks5:") and p.get("username"):
+            generation = self.id
             handle = AuthSocks(p)
             server = await protected(handle.start(), lambda _: handle.close())
+            if remote and self.id != generation:
+                await protected(handle.close())
+                raise Error("instance_changed", 409)
             if self.stopping or len(self.routes) >= 64:
                 await protected(handle.close())
                 raise Error("route_unavailable", 409)
             if route_id:
                 self.routes[route_id] = handle
+                if remote:
+                    self._remote_routes.add(route_id)
             else:
                 self.stack.push_async_callback(handle.close)
             return server
@@ -172,14 +187,23 @@ class Session:
         options.setdefault("args", []).extend(
             ["--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1"]
         )
+        startup = self.profile.get("startup", {})
         # A desktop window must resize its page with the OS window. A fixed
         # test viewport is appropriate only for programmatic launches.
         if headed:
             options["no_viewport"] = True
+            if window := startup.get("windowSize"):
+                options["args"].append(f"--window-size={window[0]},{window[1]}")
         else:
             options["viewport"] = dict(zip(("width", "height"), self.size))
+        limit = self.browsing.get("imageLimitKiB", 0)
+        if limit and os.environ.get("BB_NATIVE_IMAGE_LIMIT", "0") != "0":
+            from .native_images import enable_native_limit
+
+            # Validate the installation before any startup cleanup or navigation.
+            await enable_native_limit(self.driver.executable, options, limit)
+            limit = 0
         route = await self._route(self.proxy)
-        startup = self.profile.get("startup", {})
         if startup.get("requireNetwork"):
             from .proxy_check import endpoint, require_network
 
@@ -235,9 +259,11 @@ class Session:
             )
         finally:
             await session.detach()
+        from .resources import process_start
+
+        self._pid_start = process_start(self.pid)
         if startup.get("requireNetwork"):
             await require_network(self.browser, route, check_url)
-        limit = self.browsing.get("imageLimitKiB", 0)
         block_media = self.browsing.get("blockMedia", False)
         if limit or block_media:
             from .resource_limits import enable_resource_limits
@@ -273,6 +299,34 @@ class Session:
 
     def _save_tabs(self, snapshot):
         store_private(self.driver.store, self.env, "lastTabs", snapshot.finish())
+
+    async def resources(self):
+        """Measure this browser on demand. Concurrent readers share one sample."""
+        from .resources import sample
+
+        check(
+            self.phase not in ("starting", "stopping", "stopped"),
+            "not_running",
+            409,
+        )
+        generation = self.id
+        if self._probe is None or self._probe.done() or self._probe_id != generation:
+            self._probe = self.driver.schedule(
+                sample(self.pid, self._pid_start, self.closed)
+            )
+            self._probe_id = generation
+
+            def discard(done):
+                # A failed probe's traceback can retain the entire API request.
+                if self._probe is done:
+                    self._probe = self._probe_id = None
+                self.driver._observe(done)
+
+            self._probe.add_done_callback(discard)
+        result = await asyncio.shield(self._probe)
+        check(not self.stopping, "not_running", 409)
+        check(generation == self.id, "instance_changed", 409)
+        return dict(id=self.env, instanceId=generation, **result)
 
     def info(self):
         return dict(

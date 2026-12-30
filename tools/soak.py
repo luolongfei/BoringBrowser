@@ -17,7 +17,8 @@ from importlib.metadata import version
 from pathlib import Path
 
 from boringbrowser import Driver
-from tools.benchmark import PAGE, proc_stat, snapshot, summary
+from boringbrowser.resources import cpu_percent, proc_stat, snapshot
+from tools.benchmark import PAGE, summary
 
 
 class ResidentPageChanged(RuntimeError):
@@ -26,15 +27,6 @@ class ResidentPageChanged(RuntimeError):
 
 class WorkloadStalled(RuntimeError):
     pass
-
-
-def cpu_percent(before, after, duration):
-    if not before or not after or before.keys() != after.keys() or duration <= 0:
-        return None
-    ticks = sum(after.values()) - sum(before.values())
-    if ticks < 0:
-        return None
-    return round(ticks * 100 / os.sysconf("SC_CLK_TCK") / duration, 2)
 
 
 def remaining_processes(observed, proc=Path("/proc")):

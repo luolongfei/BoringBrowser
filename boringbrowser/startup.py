@@ -23,7 +23,8 @@ SWITCHES = ("clearCookies", "clearHistory", "showHome", "restoreTabs", "requireN
 
 def normalize_startup(raw):
     check(
-        isinstance(raw, dict) and set(raw) <= {*SWITCHES, "cache", "waitMs"},
+        isinstance(raw, dict)
+        and set(raw) <= {*SWITCHES, "cache", "waitMs", "windowSize"},
         "invalid_startup",
     )
     check(all(type(raw.get(k, False)) is bool for k in SWITCHES), "invalid_startup")
@@ -37,6 +38,17 @@ def normalize_startup(raw):
         result["waitMs"] = wait
     if cache != "keep":
         result["cache"] = cache
+    size = raw.get("windowSize")
+    if size is not None:
+        check(
+            isinstance(size, list)
+            and len(size) == 2
+            and all(type(n) is int for n in size)
+            and 500 <= size[0] <= 8192
+            and 200 <= size[1] <= 8192,
+            "invalid_startup",
+        )
+        result["windowSize"] = list(size)
     return result
 
 

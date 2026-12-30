@@ -24,6 +24,8 @@ asyncio.run(main())
 
 Clear one stopped profile with `await api.clear_cache(env_id)`.
 
+On Linux, `await task.resources()` or `await api.resources(instance)` samples for about 0.5 s. Read `processes`, `pssMiB`, `cpuPercent` (100% per core) and `sampleMs`. Missing measurements are `null`. Other platforms return `resources_unavailable`.
+
 ## HTTP
 
 Send JSON POST requests with `Content-Type: application/json` and `X-Api-Key`. Send `{}` for empty requests. Check HTTP status and `success`. Read `data` on success, `code` and `msg` on failure.
@@ -37,6 +39,7 @@ Send JSON POST requests with `Content-Type: application/json` and `X-Api-Key`. S
 | `/v1/environments/delete` | Permanently delete a stopped profile and its files |
 | `/v1/environments/clear-cache` | Pass `ids` (1–100 stopped profiles). Set `includeExtensionCache` to also clear downloaded extension packages. Keeps cookies, site storage and extension settings. |
 | `/v1/instances` | List visible processes and their `instanceId` values |
+| `/v1/instances/resources` | Pass `id` and `instanceId` for a single Linux browser tree sample |
 | `/v1/start` | Pass `id`, optional `mode`, `policy`, `proxy`, `preferences`, `browsing`, `wait_ms`, `ignore_urls`, [desktop](desktop.md) `headed` |
 | `/v1/connect` | Obtain a fresh CDP ticket for a running instance |
 | `/v1/checkpoint` | Pause at a safe boundary if an operator requested control |
@@ -67,6 +70,8 @@ Pass `id` and `instanceId` for running tasks. The latter protects against stale 
 | Loading and audio | `blockImages`, `imageLimitKiB`, `blockMedia`, `limitAutoplay`, `muteAudio` |
 | Permissions and privacy | `blockNotifications`, `blockClipboard`, `blockClipboardRead`, `blockCamera`, `blockLocation`, `blockMicrophone`, `doNotTrack` |
 | Browser | `disableGpu`, `memorySaver`, `blockTranslation`, `blockPasswordPrompt` |
+
+`startup.windowSize` requests an initial desktop window size, e.g. `[1280, 720]`. Width 500–8192, height 200–8192. Omit to let the OS decide. Headless instances use `size`.
 
 `blockImages=true` blocks all images. Set `imageLimitKiB` above zero to block only declared sizes at or above this threshold. `limitAutoplay` restricts autoplay with sound. `blockMedia` blocks media requests. `blockClipboardRead` denies reads. `blockClipboard` denies reads and writes.
 

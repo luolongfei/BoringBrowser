@@ -6,7 +6,9 @@ import re
 from urllib.parse import urlsplit
 
 from .browsing import MAX_IMAGE_KIB, merge_browsing
+from .preferences import normalize_preferences
 from .settings import Error, check, key_id, validate_profile
+from .startup import normalize_startup
 
 _BROWSING_FIELDS = {
     "abortImage": "blockImages",
@@ -28,6 +30,14 @@ _CACHE_FIELDS = {
     "all": "clearCacheFilesBeforeLaunch",
     "resources": "clearCacheWithoutExtensions",
 }
+_BROWSER_FIELDS = {
+    "openWidth",
+    "openHeight",
+    "doNotTrack",
+    "position",
+    "isIpCreateTimeZone",
+    "timeZone",
+}
 _CREDENTIAL_FIELDS = {"userName", "password", "faSecretKey", "cookie", "otherCookie"}
 _PROXY_FIELDS = {
     "host",
@@ -46,6 +56,7 @@ _WINDOW_FIELDS = {
     "groupId",
     "platform",
     "url",
+    "isSynOpen",
     "workbench",
     "abortImageMaxSize",
     "randomFingerprint",
@@ -63,6 +74,10 @@ _WINDOW_FIELDS = {
 def merge_window_fields(profile, params, data):
     """Apply a BitBrowser patch to one profile, preserving unspecified settings."""
     result = {**profile, **params}
+    # A URL can itself contain ",https://". Only the original array tells us
+    # where its entries end, and each window in a batch can differ.
+    if "urls" in params and data["url"] == ",".join(profile["urls"]):
+        result["urls"] = profile["urls"]
     if "browsing" in params:
         result["browsing"] = merge_browsing(
             profile.get("browsing", {}), params["browsing"]
@@ -152,9 +167,10 @@ def window_fields(item):
     browsing = item.get("browsing", {})
     startup = item.get("startup", {})
     platform = item.get("platform", "")
-    return {
+    fields = {
         "platform": platform if _public_platform(platform) else "",
         "url": ",".join(item["urls"]),
+        "isSynOpen": 0,
         "workbench": "localserver" if startup.get("showHome") else "disable",
         "abortImageMaxSize": browsing.get("imageLimitKiB", 0),
         **{key: browsing.get(name, False) for key, name in _BROWSING_FIELDS.items()},
@@ -174,6 +190,18 @@ def window_fields(item):
         "port": address.port if address else 0,
         "isIpv6": bool(address and ":" in address.hostname),
     }
+    options = {}
+    if size := startup.get("windowSize"):
+        options.update(openWidth=size[0], openHeight=size[1])
+    if browsing.get("doNotTrack"):
+        options["doNotTrack"] = "1"
+    if browsing.get("blockLocation"):
+        options["position"] = "2"
+    if zone := item.get("timezoneId"):
+        options.update(isIpCreateTimeZone=False, timeZone=zone)
+    if options:
+        fields["browserFingerPrint"] = options
+    return fields
 
 
 def _public_platform(value):
@@ -237,9 +265,31 @@ def _switches(data, fields):
     return result
 
 
+def _browser_options(options):
+    """Accept only desktop bounds, explicit privacy choices and a manual zone."""
+    check(
+        isinstance(options, dict)
+        and options.keys() <= _BROWSER_FIELDS
+        and ("openWidth" in options) == ("openHeight" in options)
+        and ("isIpCreateTimeZone" in options) == ("timeZone" in options)
+        and options.get("isIpCreateTimeZone", False) is False
+        and options.get("doNotTrack", "0") in ("0", "1")
+        and options.get("position", "0") in ("0", "2"),
+        "unsupported_fingerprint_options",
+        422,
+    )
+    return options
+
+
 def bit_options(data):
     check(data.get("proxyMethod", 2) in (2, "2"), "unsupported_proxy_method", 422)
     check(data.keys() <= _WINDOW_FIELDS, "unsupported_field", 422)
+    if "isSynOpen" in data:
+        check(
+            type(data["isSynOpen"]) is int and data["isSynOpen"] == 0,
+            "unsupported_field",
+            422,
+        )
     p = {k: data[k] for k in ("name", "remark", "groupId", "platform") if k in data}
     if "platform" in p:
         check(_public_platform(p["platform"]), "invalid_platform")
@@ -252,7 +302,16 @@ def bit_options(data):
     else:
         check(not _PROXY_FIELDS & data.keys(), "invalid_proxy")
 
+    options = _browser_options(data.get("browserFingerPrint", {}))
+    if "timeZone" in options:
+        zone = options["timeZone"]
+        check(zone, "invalid_timezone")
+        p["timezoneId"] = normalize_preferences({"timezoneId": zone})["timezoneId"]
     browsing = _switches(data, _BROWSING_FIELDS)
+    if "doNotTrack" in options:
+        browsing["doNotTrack"] = options["doNotTrack"] == "1"
+    if "position" in options:
+        browsing["blockLocation"] = options["position"] == "2"
     if "abortImageMaxSize" in data:
         size = data["abortImageMaxSize"]
         check(
@@ -265,6 +324,9 @@ def bit_options(data):
         p["browsing"] = browsing
 
     startup = _switches(data, _STARTUP_FIELDS)
+    if "openWidth" in options:
+        size = [options["openWidth"], options["openHeight"]]
+        startup.update(normalize_startup({"windowSize": size}))
     if "workbench" in data:
         check(data["workbench"] in ("localserver", "disable"), "invalid_startup")
         startup["showHome"] = data["workbench"] == "localserver"
@@ -278,9 +340,6 @@ def bit_options(data):
     if "randomFingerprint" in data:
         check(type(data["randomFingerprint"]) is bool)
         p["policy"] = "random" if data["randomFingerprint"] else "fixed"
-    check(
-        data.get("browserFingerPrint", {}) == {}, "unsupported_fingerprint_options", 422
-    )
     check(
         all(data.get(key, "") == "" for key in _CREDENTIAL_FIELDS),
         "unsupported_credential_fields",

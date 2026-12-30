@@ -66,10 +66,10 @@ class API:
         self._next_check = 0.0
         self._revision_key = secrets.token_bytes(32)
 
-    def _revision(self, profile):
+    def _revision(self, value):
         # Detect edits to hidden fields without publishing a guessable digest
         # of credentials. Tokens expire when the owning driver restarts.
-        body = json.dumps(profile, sort_keys=True, separators=(",", ":")).encode()
+        body = json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
         return hmac.digest(self._revision_key, body, "sha256").hex()
 
     async def dispatch(self, path, d, scope, admin=False):
@@ -130,13 +130,18 @@ class API:
             check(key_id(g) in groups and allowed(g), "group_forbidden", 403)
 
         def update_many(rows, params):
+            compat = path.startswith("/browser/")
+            if compat:
+                check(params or "isSynOpen" in d, "unsupported_field")
             if "groupId" in params:
                 group_check(params["groupId"])
             check(not {"id", "seq", "lastTabs"} & params.keys(), "immutable_id")
             check("account" not in params or admin, "forbidden", 403)
             for p in rows:
                 writable(p)
-            if path.startswith("/browser/"):
+            if compat:
+                if not params:
+                    return [view(p) for p in rows]
                 updated = [
                     validate_profile(merge_window_fields(p, params, d)) for p in rows
                 ]
@@ -145,8 +150,44 @@ class API:
             save_maps(drv.store, profiles={**profiles, **{p["id"]: p for p in updated}})
             return [view(p) for p in updated]
 
-        active = [s for s in running.values() if authorized(s.profile)]
-        visible = [s for s in active if s.phase not in ("starting", "stopping")]
+        def visible():
+            # A long-running checkpoint must not retain unrelated process trees.
+            return (
+                s
+                for s in running.values()
+                if authorized(s.profile) and s.phase not in ("starting", "stopping")
+            )
+
+        def group_list():
+            return [
+                dict(id=g, groupName=name) for g, name in groups.items() if allowed(g)
+            ]
+
+        if path == "/v1/groups":
+            return group_list()
+        if path == "/v1/console/sync":
+            check(admin and scope == "*", "forbidden", 403)
+            previous = d.get("revision")
+            check(
+                not d
+                or (
+                    d.keys() == {"revision"}
+                    and isinstance(previous, str)
+                    and re.fullmatch(r"[0-9a-f]{64}", previous)
+                )
+            )
+            # Profile writes change the store counter. Only running sessions
+            # can change independently (launch, handoff, context close, etc.).
+            revision = self._revision(
+                [drv.store.revision, [s.info() for s in running.values()]]
+            )
+            if previous == revision:
+                return {"revision": revision}
+            return {
+                "revision": revision,
+                "groups": group_list(),
+                "environments": [view(p) for p in profiles.values()],
+            }
         if path in ("/health", "/v1/health"):
             return {"ok": True}
         if path == "/v1/editor":
@@ -210,10 +251,6 @@ class API:
             check(admin, "forbidden", 403)
             p = get(d.get("id"))
             return dict(p.get("account", {}))
-        if path == "/v1/groups":
-            return [
-                dict(id=g, groupName=name) for g, name in groups.items() if allowed(g)
-            ]
         if path.startswith("/group/"):
             order = db.get("groupSort", {})
             if path == "/group/list":
@@ -253,7 +290,7 @@ class API:
         if path == "/browser/list":
             return window_page(
                 (p for p in profiles.values() if authorized(p)),
-                {s.env for s in visible},
+                {s.env for s in visible()},
                 d,
                 view,
             )
@@ -290,7 +327,6 @@ class API:
                 if path.startswith("/v1")
                 else bit_options(d)
             )
-            check(params or path.startswith("/v1"), "unsupported_field")
             return update_many([p], params)[0]
         if path in ("/browser/detail", "/v1/environments/detail"):
             return view(get(d.get("id")))
@@ -314,7 +350,6 @@ class API:
             if target_field:
                 check(target_field in params, "unsupported_field")
                 params = {target_field: params[target_field]}
-            check(params, "unsupported_field")
             return update_many(rows, params)
         if path in (
             "/browser/delete",
@@ -352,10 +387,13 @@ class API:
                 ),
             )
         if path == "/v1/instances":
-            return [s.info() for s in active]
+            return [s.info() for s in running.values() if authorized(s.profile)]
+        if path == "/v1/instances/resources":
+            check(d.keys() == {"id", "instanceId"})
+            return await target(get(d["id"])).resources()
         if path in ("/alldisplays", "/windowbounds", "/windowbounds/flexable"):
             check(self.desktop, "desktop_disabled", 403)
-            windows = [s for s in visible if s.headed]
+            windows = [s for s in visible() if s.headed]
             if path == "/alldisplays":
                 check(not d)
                 return await drv.window_layout.displays(
@@ -422,12 +460,12 @@ class API:
             )
             check(s.phase == "running", "instance_busy", 409)
             rid = new_id()
-            route = await s._route(d["proxy"], rid)
+            route = await s._route(d["proxy"], rid, remote=True)
             return {**route, "routeId": rid}
         if path == "/v1/context-route/release":
             s = target(get(d.get("id")))
             check(d.get("instanceId") == s.id, "instance_changed", 409)
-            await s.release_route(key_id(d.get("routeId")))
+            await s.release_route(key_id(d.get("routeId")), remote=True)
             return {}
         if path == "/v1/connect":
             s = target(get(d.get("id")))
@@ -445,7 +483,7 @@ class API:
                 await s.stop()
             return {}
         if path in ("/browser/close/all", "/browser/close/byseqs", "/v1/stop-all"):
-            rows = visible
+            rows = list(visible())
             if path == "/browser/close/byseqs":
                 seqs = d.get("seqs")
                 check(isinstance(seqs, list) and all(type(i) is int for i in seqs))
@@ -460,7 +498,7 @@ class API:
             )
             return {}
         if path == "/browser/opened/ids":
-            return [s.env for s in visible]
+            return [s.env for s in visible()]
         if path in (
             "/browser/pids",
             "/browser/pids/all",
@@ -471,7 +509,7 @@ class API:
             probe = path in ("/browser/pids/all", "/browser/pids/alive")
             return {
                 s.env: self.relay.port if path.endswith("/ports") else s.pid
-                for s in visible
+                for s in visible()
                 if (wanted is None or s.env in wanted) and (not probe or is_alive(s))
             }
         if path.startswith("/v1/window/"):

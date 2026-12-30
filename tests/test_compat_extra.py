@@ -158,6 +158,96 @@ async def test_profile_wire_fields_and_dedicated_batch_updates(api):
     ] == "Sample"
 
 
+async def test_unchanged_url_keeps_each_windows_boundaries(api):
+    pair = ["https://alpha.test/compare?next=first", "https://beta.test/help"]
+    single = [",".join(pair)]
+    a = api.driver.configure(urls=single)
+    b = api.driver.configure(urls=pair)
+    c = api.driver.configure()
+    detail = await api.dispatch("/browser/detail", {"id": a}, SCOPE)
+    patch = {"url": detail["url"], "isSynOpen": detail["isSynOpen"], "remark": "saved"}
+    item = await api.dispatch("/browser/modify", {"id": a, **patch}, SCOPE)
+    assert item["urls"] == single and item["remark"] == "saved"
+    await api.dispatch("/browser/update/partial", {"ids": [a, b, c], **patch}, SCOPE)
+    saved = Store(api.driver.store.root).data["profiles"]
+    assert [saved[k]["urls"] for k in (a, b, c)] == [single, pair, pair]
+    changed = await api.dispatch(
+        "/browser/update", {"id": a, "url": ",".join(reversed(pair))}, SCOPE
+    )
+    assert changed["urls"] == pair[::-1]
+
+
+async def test_url_limit_counts_original_entries_only_for_unchanged_windows(api):
+    urls = ["https://alpha.test/?next=a,https://beta.test/"] + [
+        f"https://alpha.test/{i}" for i in range(11)
+    ]
+    a = api.driver.configure(urls=urls)
+    b = api.driver.configure()
+    patch = {"url": ",".join(urls)}
+    item = await api.dispatch("/browser/modify", {"id": a, **patch}, SCOPE)
+    assert item["urls"] == urls
+    with pytest.raises(Error, match="invalid_request"):
+        await api.dispatch(
+            "/browser/update/partial",
+            {"ids": [a, b], **patch, "remark": "reject"},
+            SCOPE,
+        )
+    assert not api.driver.store.data["profiles"][a]["remark"]
+    assert not Store(api.driver.store.root).data["profiles"][b]["urls"]
+
+
+async def test_single_open_checks_scope_and_busy_without_writes(api, monkeypatch):
+    fixed = {"isSynOpen": 0}
+    a = (await api.dispatch("/browser/add", fixed, SCOPE))["id"]
+    b = (await api.dispatch("/browser/update", fixed, SCOPE))["id"]
+    rows = await api.dispatch(
+        "/browser/update/partial", {"ids": [a, b], **fixed, "remark": "ok"}, SCOPE
+    )
+    assert all(p["remark"] == "ok" for p in rows)
+    detail = await api.dispatch("/browser/detail", {"id": a}, SCOPE)
+    listed = (await api.dispatch("/browser/list", {}, SCOPE))["list"]
+    for item in [detail, *listed]:
+        assert type(item["isSynOpen"]) is int and item["isSynOpen"] == 0
+    store = api.driver.store
+    assert "isSynOpen" not in store.data["profiles"][a]
+    save = Mock()
+    monkeypatch.setattr(store, "save", save)
+    single = {"id": a, **fixed}
+    batch = {"ids": [b, a], **fixed}
+    for path in ("/browser/modify", "/browser/update"):
+        assert await api.dispatch(path, single, SCOPE) == detail
+        with pytest.raises(Error, match="unsupported_field"):
+            await api.dispatch(path, {"id": a}, SCOPE)
+    assert await api.dispatch("/browser/update/partial", batch, SCOPE) == rows[::-1]
+    with pytest.raises(Error, match="unsupported_field"):
+        await api.dispatch("/browser/update/partial", {"ids": [a]}, SCOPE)
+    for field in ("group", "proxy", "remark"):
+        with pytest.raises(Error, match="unsupported_field"):
+            await api.dispatch(f"/browser/{field}/update", batch, SCOPE)
+    with pytest.raises(Error, match="not_found"):
+        await api.dispatch("/browser/update/partial", batch, [])
+    api.driver.running[a] = Session(
+        api.driver, store.data["profiles"][a], "temporary", "auto", None
+    )
+    with pytest.raises(Error, match="environment_busy"):
+        await api.dispatch("/browser/modify", single, SCOPE)
+    with pytest.raises(Error, match="environment_busy"):
+        await api.dispatch("/browser/update/partial", batch, SCOPE)
+    save.assert_not_called()
+
+
+@pytest.mark.parametrize("value", [1, False, 0.0, "0", None])
+async def test_single_open_rejects_other_values(api, value):
+    key = api.driver.configure()
+    for path, ref in (
+        ("/browser/add", {}),
+        ("/browser/modify", {"id": key}),
+        ("/browser/update/partial", {"ids": [key]}),
+    ):
+        with pytest.raises(Error, match="unsupported_field"):
+            await api.dispatch(path, {**ref, "isSynOpen": value, "name": "bad"}, SCOPE)
+
+
 async def test_window_settings_round_trip_and_explicit_reset(api):
     fields = {
         "abortImage": True,
@@ -215,6 +305,200 @@ async def test_window_settings_round_trip_and_explicit_reset(api):
     assert updated["platform"] == "" and updated["workbench"] == "disable"
     assert all(updated[k] is False for k in fields)
     assert updated["startup"] == updated["browsing"] == {}
+
+
+async def test_manual_browser_preferences_round_trip_and_clear(api):
+    bounds = {"openWidth": 1280, "openHeight": 720}
+    zone = {"isIpCreateTimeZone": False, "timeZone": "Asia/Shanghai"}
+    options = {**bounds, **zone, "doNotTrack": "1", "position": "2"}
+    created = await api.dispatch(
+        "/browser/add",
+        {"muteAudio": True, "browserFingerPrint": options},
+        SCOPE,
+    )
+    ref = {"id": created["id"]}
+    detail = await api.dispatch("/browser/detail", ref, SCOPE)
+    listed = (await api.dispatch("/browser/list", {}, SCOPE))["list"][0]
+    for item in (created, detail, listed):
+        assert item["browserFingerPrint"] == options
+        assert item["browserFingerPrint"]["isIpCreateTimeZone"] is False
+    native = await api.dispatch("/v1/environments/detail", ref, SCOPE)
+    assert "browserFingerPrint" not in native
+    assert native["timezoneId"] == "Asia/Shanghai"
+    assert native["browsing"] == {
+        "muteAudio": True,
+        "doNotTrack": True,
+        "blockLocation": True,
+    }
+    for field, expected in [("doNotTrack", {"position": "2"}), ("position", {})]:
+        row = await api.dispatch(
+            "/browser/modify", {**ref, "browserFingerPrint": {field: "0"}}, SCOPE
+        )
+        assert row["browserFingerPrint"] == {**bounds, **zone, **expected}
+    assert row["browsing"] == {"muteAudio": True}
+
+
+async def test_batch_browser_preferences_keep_per_profile_values(api):
+    first = api.driver.configure(
+        timezoneId="UTC",
+        browsing={"doNotTrack": True},
+        startup={"windowSize": [800, 600]},
+    )
+    second = api.driver.configure(locale="fr", browsing={"muteAudio": True})
+    ids = [first, second]
+
+    async def patch(options):
+        return await api.dispatch(
+            "/browser/update/partial",
+            {"ids": ids, "browserFingerPrint": options},
+            SCOPE,
+        )
+
+    rows = await patch({"position": "2"})
+    assert rows[0]["browserFingerPrint"] == {
+        "openWidth": 800,
+        "openHeight": 600,
+        "timeZone": "UTC",
+        "isIpCreateTimeZone": False,
+        "doNotTrack": "1",
+        "position": "2",
+    }
+    assert rows[1]["browserFingerPrint"] == {"position": "2"}
+    options = {"position": "0", "isIpCreateTimeZone": False, "timeZone": "Europe/Paris"}
+    with pytest.raises(Error, match="invalid_timezone"):
+        await patch({**options, "timeZone": "Not/AZone"})
+    for row in rows:
+        assert await api.dispatch("/browser/detail", {"id": row["id"]}, SCOPE) == row
+    await patch(options)
+    saved = Store(api.driver.store.root).data["profiles"]
+    assert all(saved[key]["timezoneId"] == "Europe/Paris" for key in ids)
+    assert saved[first]["browsing"] == {"doNotTrack": True}
+    assert saved[first]["startup"]["windowSize"] == [800, 600]
+    assert saved[second]["browsing"] == {"muteAudio": True}
+    assert saved[second]["locale"] == "fr"
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"doNotTrack": True},
+        {"doNotTrack": 1},
+        {"doNotTrack": "2"},
+        {"position": "1"},
+        {"position": 2},
+        {"position": "2", "lat": "0"},
+        {"timeZone": "UTC"},
+        {"isIpCreateTimeZone": False},
+        {"isIpCreateTimeZone": 0, "timeZone": "UTC"},
+        {"isIpCreateTimeZone": True, "timeZone": "UTC"},
+        {"isIpCreateTimeZone": False, "timeZone": "UTC", "timeZoneOffset": 0},
+        {"doNotTrack": "1", "openWidth": 800},
+    ],
+)
+async def test_unsupported_browser_preferences_are_atomic(api, options):
+    with pytest.raises(Error, match="unsupported_fingerprint_options") as error:
+        await api.dispatch("/browser/add", {"browserFingerPrint": options}, SCOPE)
+    assert error.value.status == 422
+    assert not api.driver.store.data["profiles"]
+
+
+@pytest.mark.parametrize("zone", ["", "Etc/Unknown", 0, None])
+async def test_manual_timezone_requires_a_zone(api, zone):
+    options = {"isIpCreateTimeZone": False, "timeZone": zone}
+    with pytest.raises(Error, match="invalid_timezone"):
+        await api.dispatch("/browser/add", {"browserFingerPrint": options}, SCOPE)
+    assert not api.driver.store.data["profiles"]
+
+
+async def test_desktop_start_size_round_trip_only_touches_window(api):
+    first = {"openWidth": 500, "openHeight": 200}
+    created = await api.dispatch(
+        "/browser/add",
+        {"workbench": "localserver", "browserFingerPrint": first},
+        SCOPE,
+    )
+    ref = {"id": created["id"]}
+    detail = await api.dispatch("/browser/detail", ref, SCOPE)
+    listed = (await api.dispatch("/browser/list", {}, SCOPE))["list"][0]
+    for item in (created, detail, listed):
+        assert item["browserFingerPrint"] == first
+        assert item["startup"] == {"windowSize": [500, 200], "showHome": True}
+    before = await api.dispatch("/v1/environments/detail", ref, SCOPE)
+    assert "browserFingerPrint" not in before
+    with pytest.raises(Error, match="unsupported_field"):
+        await api.dispatch("/browser/modify", {**ref, "browserFingerPrint": {}}, SCOPE)
+    for value in (detail["browserFingerPrint"], {}):
+        await api.dispatch(
+            "/browser/modify",
+            {**ref, "browserFingerPrint": value, "remark": "kept"},
+            SCOPE,
+        )
+    assert await api.dispatch("/v1/environments/detail", ref, SCOPE) == {
+        **before,
+        "remark": "kept",
+    }
+
+    other = api.driver.configure(
+        size=[1024, 600], policy="fixed", startup={"waitMs": 125}
+    )
+    large = {"openWidth": 8192, "openHeight": 8192}
+    ids = [created["id"], other]
+    updated = await api.dispatch(
+        "/browser/update/partial", {"ids": ids, "browserFingerPrint": large}, SCOPE
+    )
+    assert [item["browserFingerPrint"] for item in updated] == [large, large]
+    stored = Store(api.driver.store.root).data["profiles"]
+    for key, preserved in zip(ids, [{"showHome": True}, {"waitMs": 125}]):
+        assert stored[key]["startup"] == {**preserved, "windowSize": [8192, 8192]}
+        assert "browserFingerPrint" not in stored[key]
+    assert stored[created["id"]]["size"] == before["size"]
+    assert stored[other]["size"] == [1024, 600] and stored[other]["policy"] == "fixed"
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"openWidth": 1280},
+        {"openHeight": 720},
+        {"openWidth": 1280, "openHeight": 720, "custom": True},
+        None,
+    ],
+)
+async def test_window_size_requires_an_exact_pair(api, fields):
+    with pytest.raises(Error, match="unsupported_fingerprint_options") as error:
+        await api.dispatch("/browser/add", {"browserFingerPrint": fields}, SCOPE)
+    assert error.value.status == 422
+    assert not api.driver.store.data["profiles"]
+
+
+@pytest.mark.parametrize(
+    "width,height",
+    [
+        (499, 720),
+        (1280, 199),
+        (8193, 720),
+        (1280, 8193),
+        (1280.0, 720),
+        (1280, "720"),
+        (False, 720),
+        (1280, None),
+    ],
+)
+async def test_bad_desktop_size_never_partially_updates(api, width, height):
+    ids = [api.driver.configure(), api.driver.configure()]
+    original = api.driver.store.file.read_bytes()
+    with pytest.raises(Error, match="invalid_startup"):
+        await api.dispatch(
+            "/browser/update/partial",
+            {
+                "ids": ids,
+                "remark": "blocked",
+                "browserFingerPrint": {"openWidth": width, "openHeight": height},
+            },
+            SCOPE,
+        )
+    assert api.driver.store.file.read_bytes() == original
+    assert all(not p["remark"] for p in api.driver.store.data["profiles"].values())
 
 
 async def test_disable_clipboard_preserves_separate_native_write_ban(api):

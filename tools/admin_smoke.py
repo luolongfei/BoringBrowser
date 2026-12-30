@@ -180,7 +180,7 @@ def exercise_proxy_library(page, api, row, ident):
             id=saved["id"],
             proxy={"server": "http://" + updated + ":8080"},
         )
-        with page.expect_response(ADMIN + "/api/v1/environments"):
+        with page.expect_response(ADMIN + "/api/v1/console/sync"):
             dialog.get_by_role("button", name="保存环境").click()
         expect(dialog).to_contain_text("环境已变更")
         expect(field).to_have_value(profile_name + "-unsaved")
@@ -235,11 +235,23 @@ def exercise(page, api, password):
     page.emulate_media(color_scheme="light", reduced_motion="reduce")
     with stage("login"):
         page.goto(ADMIN, wait_until="networkidle")
+        password_input.wait_for()
+        page.evaluate("document.fonts.ready")
+        fonts = page.evaluate("""performance.getEntriesByType("resource")
+              .map(r => new URL(r.name).pathname).filter(p => p.endsWith(".woff2"))""")
+        require(fonts and all(p.startswith("/assets/boring-console-") for p in fonts))
         password_input.fill(password)
         page.get_by_role("button", name="登录", exact=True).click()
         page.get_by_role("button", name="新建环境").wait_for()
         fit(root)
         require(not post(api, "environments", name=name))
+
+    with stage("unchanged console refresh"):
+        with page.expect_response(ADMIN + "/api/v1/console/sync") as response:
+            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        previous = response.value.request.post_data_json
+        require(set(previous) == {"revision"} and len(previous["revision"]) == 64)
+        require(response.value.json()["data"] == previous)
 
     with stage("navigation and appearance"):
         page.get_by_role("button", name="切换深色").click()
@@ -317,6 +329,26 @@ def exercise(page, api, password):
         expect(selected).to_have_text(name)
         expect(dialog.get_by_label("环境名称")).to_have_value(name)
 
+    with stage("numeric precision and invalid drafts"):
+        wait = dialog.locator("#wait")
+        wait.fill("1,5")
+        dialog.get_by_role("button", name="指纹设置").click()
+        dialog.get_by_role("button", name="保存环境").click()
+        expect(wait).to_be_focused()
+        expect(wait).to_have_attribute("aria-invalid", "true")
+        expect(wait).to_have_value("1,5")
+        wait.fill("１．１２５")
+        dialog.get_by_role("button", name="指纹设置").click()
+        width = dialog.locator("#width")
+        width.fill("1280.6")
+        dialog.get_by_role("button", name="基础设置").click()
+        dialog.get_by_role("button", name="保存环境").click()
+        expect(width).to_be_focused()
+        expect(width).to_have_attribute("aria-invalid", "true")
+        expect(width).to_have_value("1280.6")
+        width.fill("１２８０")
+        dialog.get_by_role("button", name="基础设置").click()
+
     with stage("save the profile with its new group"):
         select_field(page, "env-mode", "临时实例")
         dialog.get_by_role("button", name="指纹设置").click()
@@ -334,6 +366,7 @@ def exercise(page, api, password):
         row.wait_for()
         (profile,) = post(api, "environments", name=name)
         require(profile["groupId"] == group_id)
+        require(profile["startup"]["waitMs"] == 1125 and profile["size"][0] == 1280)
         require(profile["mode"] == "temporary" and profile["name"] == name)
         require(prefs.items() <= profile.items())
         ident = profile["id"]
@@ -342,6 +375,8 @@ def exercise(page, api, password):
 
     with stage("tags, account protection and startup settings"):
         row.get_by_title("编辑环境").click()
+        expect(dialog.locator("#wait")).to_have_value("1.125")
+        dialog.locator("#wait").fill("0")
         dialog.locator("#env-platform").fill("example.test")
         add_group.click()
         group_input.fill(" " + name + " ")
@@ -398,6 +433,28 @@ def exercise(page, api, password):
         expect(autoplay).to_have_attribute("aria-checked", "true")
         clipboard = dialog.locator(".setting").filter(has_text="剪贴板权限")
         select_option(page, clipboard, "禁止读取剪贴板")
+        window_settings = dialog.locator("details.settings-card").filter(
+            has=page.locator("#desktop-window-size")
+        )
+        window_settings.locator("summary").click()
+        select_field(page, "desktop-window-size", "1366 × 768")
+        select_field(page, "desktop-window-size", "自定义")
+        outer_width = dialog.locator("#desktop-width")
+        outer_height = dialog.locator("#desktop-height")
+        expect(outer_height).to_have_value("768")
+        # Opening the custom inputs alone must not pin the previous preset.
+        select_field(page, "desktop-window-size", "1440 × 900")
+        select_field(page, "desktop-window-size", "自定义")
+        expect(outer_width).to_have_value("1440")
+        expect(outer_height).to_have_value("900")
+        outer_width.fill("499")
+        window_settings.locator("summary").click()
+        dialog.get_by_role("button", name="保存环境").click()
+        expect(outer_width).to_be_focused()
+        expect(outer_width).to_have_attribute("aria-invalid", "true")
+        outer_width.fill("１０１０")
+        outer_height.fill("640")
+        expect(dialog.locator("#width")).to_have_value("1280")
         dialog.get_by_role("button", name="指纹设置").click()
         dialog.locator(".permission-list label").filter(
             has_text="禁止使用摄像头"
@@ -406,6 +463,8 @@ def exercise(page, api, password):
         dialog.wait_for(state="hidden")
         profile = post(api, "environments/detail", id=ident)
         require(len(profile["tags"]) == 1 and profile["platform"] == "example.test")
+        require("waitMs" not in profile.get("startup", {}))
+        require(profile["startup"]["windowSize"] == [1010, 640])
         require("account" not in profile and "startupCookies" not in profile)
         require(profile["pendingCookieCount"] == 1)
         require(profile["browsing"] == browsing)
@@ -594,6 +653,8 @@ def exercise(page, api, password):
         expect(dialog).to_contain_text(ident)
         expect(dialog).to_contain_text("已保存的配置")
         expect(dialog).not_to_contain_text("本次启动")
+        expect(dialog).to_contain_text("1010 × 640")
+        expect(dialog.locator(".resource-usage")).to_have_count(0)
         # An ordinary Back should dismiss the drawer, keeping the same page.
         page.evaluate("history.back()")
         dialog.wait_for(state="hidden")
@@ -613,6 +674,22 @@ def exercise(page, api, password):
                 expect(clipboard.locator(".ant-select-selection-item")).to_have_text(
                     "禁止读取剪贴板"
                 )
+                window_settings.locator("summary").click()
+                select_field(page, "desktop-window-size", "自定义")
+                expect(outer_width).to_have_value("1010")
+                expect(outer_height).to_have_value("640")
+                fit(window_settings.locator(".window-pair"))
+                outer_width.fill("499")
+                select_field(page, "desktop-window-size", "1280 × 720")
+                page.keyboard.press("Control+Shift+M")
+                expect(window_settings).to_have_count(0)
+                page.keyboard.press("Control+Shift+M")
+                select_field(page, "desktop-window-size", "自定义")
+                expect(outer_width).to_have_value("499")
+                expect(outer_height).to_have_value("640")
+                # Revert to the original unlisted size. Ignore the inactive draft.
+                select_field(page, "desktop-window-size", "1010 × 640")
+                expect(outer_width).to_have_count(0)
         for field in ("locale", "timezoneId"):
             expect(dialog.locator("#" + field)).to_have_value(prefs[field])
         for field, label in (
@@ -631,6 +708,7 @@ def exercise(page, api, password):
         saved = post(api, "environments/detail", id=ident)
         require(prefs.items() <= saved.items())
         require(saved["browsing"] == browsing)
+        require(saved["startup"]["windowSize"] == [1010, 640])
 
     with stage("launch and read-only preview"):
         row.get_by_role("button", name="启动").click()
@@ -644,6 +722,24 @@ def exercise(page, api, password):
         page.set_viewport_size({"width": 1280, "height": 850})
         row.locator(".profile-link").click()
         expect(dialog).to_contain_text("本次启动")
+        usage = dialog.locator(".resource-usage")
+        expect(usage.get_by_role("status")).to_be_empty()
+        with page.expect_response("**/api/v1/instances/resources") as result:
+            usage.get_by_role("button", name="测量", exact=True).click()
+        response = result.value
+        require(response.request.post_data_json == target)
+        if response.status == 422 and sys.platform != "linux":
+            expect(usage).to_contain_text("当前系统不支持资源测量。")
+        else:
+            require(response.ok)
+            data = response.json()["data"]
+            require(data["processes"] > 0 and data["sampleMs"] >= 490)
+            expect(usage).to_contain_text("内存（PSS）")
+            expect(usage).to_contain_text("快照")
+            expect(usage.get_by_role("button", name="重新测量")).to_be_visible()
+            if data["pssMiB"] is not None:
+                expect(usage.get_by_role("status")).to_contain_text("MiB")
+        fit(usage)
         dialog.get_by_role("button", name="查看与接管").click()
         image = dialog.get_by_alt_text("实时浏览器画面")
         image.wait_for()

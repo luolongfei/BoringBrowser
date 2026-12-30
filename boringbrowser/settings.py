@@ -252,6 +252,8 @@ class Store:
         self.root = private_dir(Path(root).resolve())
         self.file = self.root / "settings.bin"
         self._writer = writer_lock(self.root) if exclusive else None
+        # In-memory change counter. Reopening a store invalidates console polls.
+        self.revision = secrets.randbits(128)
         self._owner = os.getpid()
         try:
             self._load()
@@ -311,13 +313,14 @@ class Store:
         if self._writer is not None:
             self.ensure_owner()
             atomic(self.file, self._encode())
-            return
-        with writer_lock(self.root):
-            current = self.file.read_bytes() if self.file.exists() else None
-            check(current == self._snapshot, "settings_changed", 409)
-            raw = self._encode()
-            atomic(self.file, raw)
-            self._snapshot = raw
+        else:
+            with writer_lock(self.root):
+                current = self.file.read_bytes() if self.file.exists() else None
+                check(current == self._snapshot, "settings_changed", 409)
+                raw = self._encode()
+                atomic(self.file, raw)
+                self._snapshot = raw
+        self.revision += 1
 
     def _encode(self):
         return self.cipher.encrypt(json.dumps(self.data, ensure_ascii=False).encode())

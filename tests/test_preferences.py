@@ -163,3 +163,43 @@ async def test_real_context_options_are_isolated(tmp_path):
             assert await first.evaluate(read) == expected
         finally:
             await primary.close()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "posix/UTC",
+        "right/UTC",
+        "posixrules",
+        "Factory",
+        "localtime",
+        "Asia//Shanghai",
+        "/UTC",
+        "UTC\x00",
+        "UTC/",
+        ".",
+        "Asia/..",
+        ".hidden",
+    ],
+)
+def test_disallow_non_region_timezone_keys(value):
+    with pytest.raises(Error, match="invalid_timezone"):
+        normalize_preferences({"timezoneId": value})
+
+
+def test_single_timezone_lookup_avoids_full_enumeration(monkeypatch):
+    from pathlib import Path
+
+    from boringbrowser import preferences
+
+    if not any((Path(root) / "UTC").is_file() for root in preferences.zoneinfo.TZPATH):
+        pytest.skip("tzdata supplies the only available time zones")
+
+    def unexpected():
+        pytest.fail("Lookup enumerated every zone file")
+
+    preferences._valid_timezone.cache_clear()
+    monkeypatch.setattr(preferences, "_timezones", unexpected)
+    assert normalize_preferences({"timezoneId": "UTC"})["timezoneId"] == "UTC"
+    with pytest.raises(Error, match="invalid_timezone"):
+        normalize_preferences({"timezoneId": "BB/InvalidZone"})

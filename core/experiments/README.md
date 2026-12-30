@@ -11,6 +11,8 @@ python -m core.experiments.measure_images --patched /path/to/patched/chrome --ro
 
 [Chromium 159 · Linux x64](https://github.com/luolongfei/BoringBrowser/actions/runs/52711972322) 的 `resource_loader.o` 在补丁前后分别为 `2c321ac2b830`、`12273f7c4fdc`（SHA-256 前缀），回退后完整哈希一致。
 
+验证包通过[驱动对照](../../tests/test_candidate_images.py)后，可设置 `BB_NATIVE_IMAGE_LIMIT=1` 并指定包内 `BB_CHROME`。只处理正阈值，媒体拦截仍走 CDP。驱动核对可执行文件摘要，不匹配时在清理环境前返回 `native_image_limit_unavailable`。设回 `0` 使用 CDP。
+
 首条命令仅编译对象并回退。其余命令用回环 SVG 验证。`measure_images` 轮换默认、CDP 和原生拦截，统计加载耗时与服务器正文写入量。写入量不等于客户端接收量。`--executable` 可对照原版与 CDP。
 
 Chromium 161.0.8219.4 · Linux arm64 容器 · 1 KiB 阈值。每组 6 轮，全通过。回环服务器每 5 ms 写 4 KiB。下表为中位数，原生补丁尚未实测。

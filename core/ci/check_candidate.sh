@@ -21,10 +21,14 @@ run_check "$image" /tests/test_desktop_linux.py /tests/test_browsing.py \
   /tests/test_image_limit.py /tests/test_proxy_check.py /tests/test_preference_lifecycle.py \
   /tests/test_controller.py /tests/test_proxy_browser.py /tests/test_context_proxy.py \
   /tests/test_context_routing.py /tests/test_proxy_events.py /tests/test_client_profiles.py \
-  /tests/test_window_layout_linux.py | tee "$report/tests.log"
+  /tests/test_window_layout_linux.py /tests/test_startup_window.py /tests/test_resources.py | tee "$report/tests.log"
 
 variant=--executable
-if [[ "${BB_IMAGE_EXPERIMENT:-false}" == true ]]; then variant=--patched; fi
+if [[ "${BB_IMAGE_EXPERIMENT:-false}" == true ]]; then
+  variant=--patched
+  run_check -e BB_TEST_NATIVE_IMAGES=1 "$image" /tests/test_candidate_images.py \
+    | tee "$report/driver-images.log"
+fi
 run_check --entrypoint python "$image" /experiments/smoke_image_limit.py \
   "$variant" "${BB_CHROME:?}" | tee "$report/image-limit.log"
 run_check -e PYTHONPATH=/app --entrypoint python "$image" /experiments/measure_images.py \

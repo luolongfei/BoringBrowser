@@ -7,6 +7,7 @@ installation, sets process-global environment variables or runs in a page.
 """
 
 import asyncio
+import os
 import shutil
 import tempfile
 from pathlib import Path
@@ -42,8 +43,11 @@ def _entrypoint(original: Path, private: Path) -> Path:
 class _Pipe(PipeTransport):
     async def connect(self):
         self._stopped_future = asyncio.get_running_loop().create_future()
+        # Bound the controller's young generation independently of Chromium.
+        compact = os.environ.get("BB_COMPACT_CONTROLLER") == "1"
         self._proc = await asyncio.create_subprocess_exec(
             self.node,
+            *(("--max-semi-space-size=2",) if compact else ()),
             self.entry,
             "run-driver",
             stdin=asyncio.subprocess.PIPE,

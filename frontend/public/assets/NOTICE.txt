@@ -5,5 +5,7 @@ Layout, styles, theme and interaction patterns adapted for browser management fr
 https://github.com/luolongfei/ColabOne/tree/7a14625161156110c8f963e27fc5a5a25b896f72/frontend/src
 
 Sarasa UI SC WOFF2 files are the unmodified ColabOne subsets of Sarasa Gothic 1.0.44.
+Boring Console is a renamed subset of these files for the Simplified Chinese UI.
+Regenerate with `uv run tools/console_fonts.py` from the repository root.
 Font copyrights and SIL Open Font License 1.1 are in Sarasa-LICENSE.txt.
 Bundled package licenses are in dependencies.txt.

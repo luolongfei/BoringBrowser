@@ -11,6 +11,7 @@ from pathlib import Path
 from warm_report import cache_stats
 
 SCRIPT = Path(__file__).with_name("shards.sh").resolve()
+LIMIT = 292 * 60
 
 
 class WarmReportTest(unittest.TestCase):
@@ -25,10 +26,17 @@ class WarmReportTest(unittest.TestCase):
         self.objects.mkdir(parents=True)
         self.summary = self.root / "summary"
         self.summary.write_text("Earlier step\n")
-        self.stub(
-            "timeout",
-            'test "$1 $2 $3 $4" = "--signal=INT --kill-after=90s 292m autoninja" || exit 42\n'
-            'exit "$FAKE_STATUS"',
+        # Replace Bash's clock and advance it in the same shell as the build.
+        self.clock = self.root / "clock.sh"
+        self.clock.write_text(
+            """unset SECONDS
+SECONDS=0
+timeout() {
+  test "$1 $2 $3 $4" = "--signal=INT --kill-after=90s ${EXPECTED_LIMIT}s autoninja" || return 42
+  SECONDS=$FAKE_ELAPSED
+  return "$FAKE_STATUS"
+}
+"""
         )
         self.stub(
             "ccache",
@@ -48,7 +56,7 @@ esac""",
         script.write_text("#!/bin/sh\n" + source + "\n")
         script.chmod(0o700)
 
-    def warm(self, code, count, *, expected=0, stats=0):
+    def warm(self, code, count, *, expected=0, stats=0, elapsed=0):
         for i in range(1, count + 1):
             (self.objects / f"private-{i}.o").touch()
         result = subprocess.run(
@@ -62,7 +70,10 @@ esac""",
                 CCACHE_TEMPDIR=str(self.root / "tmp"),
                 BB_BUILD_ROOT=str(self.root),
                 BB_PART="part-3",
+                BASH_ENV=str(self.clock),
                 GITHUB_STEP_SUMMARY=str(self.summary),
+                EXPECTED_LIMIT=str(LIMIT),
+                FAKE_ELAPSED=str(elapsed),
                 FAKE_STATUS=str(code),
                 FAKE_STATS=str(stats),
             ),
@@ -79,7 +90,7 @@ esac""",
         self.assertEqual(data["part"], "part-3")
         self.assertEqual(data["build_exit_code"], code)
         self.assertEqual((data["built"], data["selected"]), (count, 2))
-        self.assertGreaterEqual(data["elapsed_seconds"], 0)
+        self.assertEqual(data["elapsed_seconds"], elapsed)
         self.assertTrue(summary.startswith("Earlier step\n"))
         self.assertIn(f"{count}/2 selected objects", summary)
         return data, summary
@@ -94,20 +105,26 @@ esac""",
         self.assertIn("18 direct hits · 0 preprocessed hits · 3 misses", summary)
 
     def test_partial_timeout_keeps_cache_even_without_optional_stats(self):
-        data, summary = self.warm(124, 1, stats=1)
+        data, summary = self.warm(124, 1, stats=1, elapsed=LIMIT)
         self.assertEqual(data["status"], "time_limit")
         self.assertEqual(list(data["ccache"].values()), [None, None, None])
         self.assertIn("time limit", summary)
         self.assertIn("n/a direct hits", summary)
 
+    def test_inner_exit_124_before_deadline_is_a_failure(self):
+        data, summary = self.warm(124, 1, elapsed=LIMIT - 1, expected=124)
+        self.assertEqual(data["status"], "failed")
+        self.assertIn("failed (exit 124)", summary)
+
     def test_empty_timeout_and_incomplete_success_still_fail(self):
         for code, count in ((124, 0), (0, 1)):
-            data, _ = self.warm(code, count, expected=1)
+            data, _ = self.warm(code, count, expected=1, elapsed=LIMIT + 1)
             self.assertEqual(data["status"], "invalid_count")
 
     def test_hard_failure_keeps_exit_code_even_if_all_files_exist(self):
-        data, _ = self.warm(137, 2, expected=137)
-        self.assertEqual(data["status"], "failed")
+        for code in (1, 137):
+            data, _ = self.warm(code, 2, expected=code, elapsed=LIMIT + 90)
+            self.assertEqual(data["status"], "failed")
 
     def test_missing_and_invalid_optional_counters_are_unknown(self):
         path = self.report / "stats.tsv"

@@ -38,6 +38,15 @@ jobs:
             --mount "type=bind,src=$PWD/tools,dst=/app/tools,readonly" \
             --entrypoint python bb-bench -m tools.benchmark \
             --counts 1 4 8 --seconds 5 --rounds 3 | tee docker-metrics.jsonl
+      - name: Compare default and compact private controllers
+        if: github.event_name != 'pull_request'
+        run: |
+          set -eo pipefail
+          docker run --rm --init --network none --shm-size 1gb \
+            --security-opt seccomp="$PWD/deploy/seccomp_profile.json" \
+            --mount "type=bind,src=$PWD/tools,dst=/app/tools,readonly" \
+            --entrypoint python bb-bench -m tools.controller_benchmark \
+            --count 1 --rounds 4 | tee controller.jsonl
       - name: Check repeated launches, resident reuse and cleanup
         if: github.event_name != 'pull_request'
         run: |
@@ -62,6 +71,7 @@ jobs:
           name: linux-x64-headless-shell-metrics
           path: |
             docker-metrics.jsonl
+            controller.jsonl
             soak.json
             idle.json
           retention-days: 7

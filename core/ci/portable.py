@@ -55,9 +55,16 @@ def copy_licenses(source, dest):
     expected = files.pop("SHA256SUMS").read_text().splitlines(keepends=True)
     if sorted(expected) != sorted(checksum(p, source) for p in files.values()):
         raise ValueError("Source checksum mismatch")
+    advertised = (
+        "ImageResponseLimit: included, disabled by default"
+        in files["revisions.txt"].read_text().splitlines()
+    )
+    if advertised != ("0002-image-response-limit.patch" in files):
+        raise ValueError("Inconsistent image experiment source")
     dest.mkdir()
     for name in LICENSES:
         shutil.copyfile(files[name], dest / name)
+    return advertised
 
 
 def read_runtime(stream, root):
@@ -117,7 +124,7 @@ def build(packages, output):
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         root = Path(tmp) / "runtime"
         root.mkdir()
-        copy_licenses(packages / "source", root / "licenses")
+        image_limit = copy_licenses(packages / "source", root / "licenses")
         with subprocess.Popen(
             ["dpkg-deb", "--fsys-tarfile", package], stdout=subprocess.PIPE
         ) as proc:
@@ -128,6 +135,11 @@ def build(packages, output):
             if proc.wait():
                 raise ValueError("Debian payload read failed")
 
+        if image_limit:
+            runtime = root / PREFIX
+            (runtime / "image-response-limit.sha256").write_text(
+                checksum(runtime / "chrome", runtime)
+            )
         files = sorted(root.rglob("*"))
         manifest = root / "SHA256SUMS"
         manifest.write_text("".join(checksum(p, root) for p in files if p.is_file()))

@@ -27,7 +27,7 @@ bash core/build.sh --package
 
 [Partitioned build](../.github/workflows/chromium-parts.yml) warms shared dependencies, then eight disjoint sets. Objects with over 1,024 transitive object dependencies wait for the full build. On the [pinned graph](https://github.com/luolongfei/BoringBrowser/actions/runs/52707197562), replaying this split yields 1,475 shared, 45,474 parallel and 122 deferred objects. The final runner verifies all caches, builds the original `chrome` target and checks the Debian package.
 
-Cache workflows are manual and disable Clang modules. They reserve 1 GB of the [cache allowance](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#usage-limits-and-eviction-policy). Each worker records selected objects, elapsed time and compiler cache statistics in `report/warm.json`. The link job rebuilds misses.
+Cache workflows are manual and disable Clang modules. They reserve 1 GB of the [cache allowance](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#usage-limits-and-eviction-policy). Each worker reports progress and cache hits in `report/warm.json`, retained and trimmed bytes in `report/cache.txt`. The link runner uploads `chromium-link-sample-*` after its first 72 selected objects, then reuses those outputs. Sample hits include dependencies and do not predict the full build.
 
 Retry failed jobs while the inputs are retained. For a new dispatch, use at most one cache input from a completed main-branch run.
 
@@ -42,6 +42,8 @@ The partitioned build can include `image_limit` at link time. To reproduce it lo
 
 A [separate job](../.github/workflows/chromium-verify.yml) builds a portable archive with Chromium, runtime resources, notices, matching project source and upstream pins. It tests the archive in a network-isolated container. The intermediate Debian package contains upstream repository maintenance scripts. Do not install it.
 
+To repeat only packaging and tests, open **Check packaged Chromium** on `main`. Set `candidate_run` to the completed build ID. The candidate must still be retained. `origin.txt` records the build and verification revisions.
+
 ## Run a verified candidate
 
 Download `chromium-linux-amd64-portable` and `chromium-candidate-tests` from one trusted, successful run. Extract the artifacts into separate directories named below. On Linux x64 with Docker Compose, stop tasks before switching builds.
@@ -54,11 +56,13 @@ report="$artifacts/chromium-candidate-tests/candidate.txt"
 export BB_ENGINE_ROOT="$pkg/engine"
 grep -Fxq "archive=$(cut -d ' ' -f1 "$pkg/SHA256SUMS")" "$report"
 (cd "$pkg/source" && sha256sum -c SHA256SUMS)
-(cd "$pkg" && sha256sum -c SHA256SUMS && mkdir engine && tar -xJf chromium-linux-amd64-*.tar.xz -C engine)
+(cd "$pkg" && sha256sum -c SHA256SUMS && umask 022 && mkdir engine && tar -xJf chromium-linux-amd64-*.tar.xz -C engine)
 (cd "$BB_ENGINE_ROOT" && sha256sum -c --quiet SHA256SUMS)
 test -x "$BB_ENGINE_ROOT/opt/chromium.org/chromium/chrome"
 [ -f .env ] || python3 tools/init_env.py
 docker compose -f compose.yaml -f compose.candidate.yaml up -d --build --wait
 ```
+
+The driver uses CDP for positive image limits by default. Set `BB_NATIVE_IMAGE_LIMIT=1` only for a verified `image_limit` build. The driver checks the binary against its adjacent `image-response-limit.sha256` before any profile cleanup. Missing or mismatched files stop the launch. Set it back to `0` for CDP.
 
 Use a fresh extraction directory for each release. Keep `BB_ENGINE_ROOT` and both `-f` flags for subsequent commands. Add `--profile admin` before `up` for the console on 8832. Restore Headless Shell with `docker compose -f compose.yaml up -d --build --wait`.

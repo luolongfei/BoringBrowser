@@ -3,33 +3,90 @@
 import { computed } from "vue";
 import {
   Flex as AFlex,
+  Input as AInput,
   InputNumber as AInputNumber,
   Switch as ASwitch,
   Select as ASelect,
 } from "ant-design-vue";
 import { PhCaretDown } from "@phosphor-icons/vue";
-import { policies, type Browsing } from "./api";
+import { policies, type Browsing, type Startup } from "./api";
 import { t } from "./i18n";
+import { parseWindowDimension } from "./editorNumbers";
 
-type Startup = {
-  cache?: "keep" | "resources" | "all";
-  clearHistory?: boolean;
-  clearCookies?: boolean;
-  showHome?: boolean;
-  restoreTabs?: boolean;
-};
 const props = defineProps<{
   draft: {
     browsing: Browsing;
     invalidImageLimit?: string;
+    desktopDraft?: [string, string];
     startup: Startup;
     mode: string;
     policy: string;
   };
+  savedWindow?: Startup["windowSize"];
   disabled: boolean;
 }>();
+const rememberedWindow = defineModel<[string, string]>("rememberedWindow");
 const emit = defineEmits<{ clearError: [] }>();
 const temporary = computed(() => props.draft.mode === "temporary");
+const desktopSizes: [number, number][] = [
+  [1024, 768],
+  [1280, 720],
+  [1366, 768],
+  [1440, 900],
+  [1536, 864],
+  [1600, 900],
+  [1920, 1080],
+  [2560, 1440],
+  [3840, 2160],
+];
+// Keep an existing custom size selectable while the draft is open.
+const savedWindow = props.savedWindow;
+if (
+  savedWindow &&
+  !desktopSizes.some(([w, h]) => w === savedWindow[0] && h === savedWindow[1])
+)
+  desktopSizes.unshift([...savedWindow]);
+const desktopOptions = computed(() => [
+  { value: "system", label: t("跟随系统") },
+  ...desktopSizes.map((size) => ({
+    value: size.join("x"),
+    label: size.join(" × "),
+  })),
+  { value: "custom", label: t("自定义") },
+]);
+const desktopSize = computed({
+  get: () =>
+    props.draft.desktopDraft
+      ? "custom"
+      : (props.draft.startup.windowSize?.join("x") ?? "system"),
+  set(value: string) {
+    if (props.disabled) return;
+    if (value === "custom") {
+      const [w, h] = props.draft.startup.windowSize ?? [1280, 720];
+      props.draft.desktopDraft ??= rememberedWindow.value ?? [
+        String(w),
+        String(h),
+      ];
+      emit("clearError");
+      return;
+    }
+    delete props.draft.desktopDraft;
+    if (value === "system") delete props.draft.startup.windowSize;
+    else {
+      const size = desktopSizes.find((pair) => pair.join("x") === value);
+      if (!size) return;
+      props.draft.startup.windowSize = [...size];
+    }
+    emit("clearError");
+  },
+});
+function editDimension(index: number, value: string) {
+  const pair = props.draft.desktopDraft;
+  if (props.disabled || !pair) return;
+  pair[index] = value;
+  rememberedWindow.value = pair;
+  emit("clearError");
+}
 const cache = computed({
   get: () => (temporary.value ? "keep" : (props.draft.startup.cache ?? "keep")),
   set(value: NonNullable<Startup["cache"]>) {
@@ -114,7 +171,10 @@ function browsing(key: string, on: boolean) {
   emit("clearError");
 }
 
-function startup(key: Exclude<keyof Startup, "cache">, on: boolean) {
+function startup(
+  key: "showHome" | "restoreTabs" | "clearHistory" | "clearCookies",
+  on: boolean,
+) {
   if (
     props.disabled ||
     (temporary.value && (key === "restoreTabs" || key === "clearHistory"))
@@ -313,6 +373,49 @@ function startup(key: Exclude<keyof Startup, "cache">, on: boolean) {
             @change="emit('clearError')"
           />
         </label>
+        <div class="setting choice">
+          <label for="desktop-window-size">
+            {{ t("桌面窗口尺寸") }}
+            <small id="desktop-window-help">{{
+              t("仅设置本机桌面窗口的初始大小，不影响测试视口。")
+            }}</small>
+          </label>
+          <ASelect
+            id="desktop-window-size"
+            v-model:value="desktopSize"
+            :aria-label="t('桌面窗口尺寸')"
+            aria-describedby="desktop-window-help"
+            :disabled="disabled"
+            :virtual="false"
+            :options="desktopOptions"
+          />
+        </div>
+        <div v-if="draft.desktopDraft" class="window-pair">
+          <label
+            v-for="(field, i) in ['width', 'height']"
+            :key="field"
+            :for="'desktop-' + field"
+          >
+            {{ i === 0 ? t("窗口宽度（px）") : t("窗口高度（px）") }}
+            <AInput
+              :id="'desktop-' + field"
+              :value="draft.desktopDraft[i]"
+              :disabled="disabled"
+              inputmode="numeric"
+              :placeholder="i === 0 ? '500–8192' : '200–8192'"
+              :aria-invalid="
+                Number.isNaN(parseWindowDimension(draft.desktopDraft[i], i))
+              "
+              :status="
+                Number.isNaN(parseWindowDimension(draft.desktopDraft[i], i))
+                  ? 'error'
+                  : undefined
+              "
+              aria-describedby="desktop-window-help"
+              @update:value="editDimension(i, $event)"
+            />
+          </label>
+        </div>
       </details>
 
       <details class="settings-card">
@@ -349,6 +452,25 @@ function startup(key: Exclude<keyof Startup, "cache">, on: boolean) {
 </template>
 
 <style scoped>
+.window-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding-bottom: 10px;
+}
+.window-pair label {
+  display: grid;
+  align-content: space-between;
+  gap: 4px;
+  color: var(--co-secondary-text);
+  font-size: 12px;
+}
+@container (max-width: 222px) {
+  .window-pair {
+    grid-template-columns: 1fr;
+  }
+}
+
 .common-fields {
   display: grid;
   grid-template-columns: repeat(

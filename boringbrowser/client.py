@@ -133,6 +133,9 @@ class Client:
     async def instances(self):
         return await self.call("/v1/instances")
 
+    async def resources(self, session):
+        return await self.call("/v1/instances/resources", **_ref(session))
+
     async def displays(self):
         """List display work areas on an explicitly enabled X11 driver."""
         return await self.call("/alldisplays")
@@ -222,6 +225,9 @@ class RemoteSession:
     def page(self):
         check(self.context.pages, "missing_page", 409)
         return self.context.pages[0]
+
+    async def resources(self):
+        return await self.client.resources(self.info)
 
     async def checkpoint(self):
         return await self.client.checkpoint(self.info)

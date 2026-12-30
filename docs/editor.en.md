@@ -6,7 +6,7 @@ Create and edit use the same right drawer. Select a section or scroll. Back, swi
 
 | Section | Controls | Limits |
 | --- | --- | --- |
-| Basics | Name, group, tags, platform, notes, lifecycle, wait time, start URLs, copy ID | New groups and tags persist even if you discard the profile draft. Select up to three tags and 12 HTTP(S) URLs. One process per profile. |
+| Basics | Name, group, tags, platform, notes, lifecycle, wait time, start URLs, copy ID | New groups and tags persist even if you discard the profile draft. Select up to three tags and 12 HTTP(S) URLs. One instance per profile. Wait 0–3,600 s with millisecond precision. |
 | Account | Store, replace or remove a username, password and 2FA secret | Viewing requires the admin password. Hidden after 60 seconds or on tab switch. No automated login, code generation or sync. |
 | Cookies | Paste, group, validate, back up draft entries, discard pending entries | Clear on request, import before navigation, consume on successful launch. Manage running contexts separately. |
 | Proxy | Direct, HTTP(S), SOCKS5, IPv4/IPv6, authentication, paste, copy address, library and checks | Copy an address from a profile or a complete route from the encrypted library. Checks require [your endpoint](deployment.en.md). |
@@ -15,10 +15,13 @@ Create and edit use the same right drawer. Select a section or scroll. Back, swi
 | Browsing | Local start page, block images, mute, deny notifications, clipboard permissions, restore tabs, clean up on launch | Block clipboard reads or both reads and writes. |
 | Images | Block all or set a KiB threshold | Only HTTP(S) image responses with a declared size at or above the threshold are blocked. Unknown sizes pass. Bytes may already have been sent. |
 | Media | Limit autoplay with sound or block media requests | The first allows muted autoplay and preloading. The second blocks requests classified as media and preserves HTTP caching for other resources. |
+| Desktop window | System default, nine presets or custom dimensions | Affects only the initial size of a visible window. Headless viewports are independent. |
 | Performance | Hardware acceleration, Memory Saver, suppress translation and password prompts | The last three require full Chromium. Savings depend on workload and idle time. |
 | Browser settings | System info, viewport, language, time zone, appearance, motion, permissions and DNT | Only the test viewport can be randomized. Browser, hardware, graphics, media and automation identifiers remain native. |
 
 Tab enters the selected section. Pasting comma-separated start URLs offers a split preview and a literal paste.
+
+Select **Measure** in a running profile’s details for Linux browser tree PSS, CPU and process count. Missing readings show as “—”.
 
 ## Data
 

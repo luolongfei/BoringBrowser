@@ -14,7 +14,7 @@ const BB_Z_INDEX_POPCONFIRM = 1185;
 const BB_Z_INDEX_TOOLTIP = 1190;
 const BB_Z_INDEX_IMAGE_PREVIEW = 1195;
 const BB_UI_FONT_FAMILY =
-  '"Sarasa UI SC", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", sans-serif';
+  '"Boring Console", "Sarasa UI SC", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", sans-serif';
 
 const BB_LOCALE_FONT_FAMILIES: Record<string, string> = {
   "zh-CN": BB_UI_FONT_FAMILY,

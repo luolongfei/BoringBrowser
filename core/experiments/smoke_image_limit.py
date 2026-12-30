@@ -9,6 +9,8 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 
+from boringbrowser.image_features import merge_image_feature
+
 
 def svg(size):
     head = b'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><!--'
@@ -60,13 +62,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def probe(ctx, origin, executable_path, limit, patched):
-    flags = (
-        []
-        if limit is None
-        else [f"--enable-features=ImageResponseLimit:max_bytes/{limit}"]
-    )
+    options = {}
+    if limit is not None:
+        merge_image_feature(options, limit)
     browser = ctx.chromium.launch(
-        executable_path=executable_path, chromium_sandbox=True, args=flags
+        executable_path=executable_path, chromium_sandbox=True, **options
     )
     try:
         page = browser.new_page()

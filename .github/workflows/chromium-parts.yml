@@ -153,10 +153,18 @@ jobs:
           git apply "$patch"
           git diff --check -- third_party/blink/renderer/platform/loader/fetch/resource_loader.cc
           (cd "$(dirname "$patch")" && sha256sum "$(basename "$patch")") > "$BB_BUILD_ROOT/report/experiment.sha256"
-      - name: Compile remaining work and link the full graph
+      - name: Check restored caches against an initial subset of the full build
         run: |
           ccache --zero-stats
-          bash core/build.sh --compile
+          python3 core/ci/link_sample.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        continue-on-error: true
+        with:
+          name: chromium-link-sample-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/chromium/report/link-sample.json
+          retention-days: 3
+      - name: Compile remaining work and link the full graph
+        run: bash core/build.sh --compile
       - name: Build and inspect Debian package
         run: |
           bash core/build.sh --package

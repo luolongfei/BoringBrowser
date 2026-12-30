@@ -10,6 +10,7 @@ import {
   type WebPreferences,
 } from "./api";
 import { t } from "./i18n";
+import ResourceUsage from "./ResourceUsage.vue";
 const props = defineProps<{ env: Env }>();
 
 function preferences(config: Partial<WebPreferences>) {
@@ -75,6 +76,8 @@ const startup = computed(() => {
         " · " +
         (settings.cache === "all" ? t("资源及扩展包缓存") : t("仅资源缓存")),
     settings?.waitMs && t("占用时等待（秒）") + " · " + settings.waitMs / 1000,
+    settings?.windowSize &&
+      t("桌面窗口尺寸") + " · " + settings.windowSize.join(" × ") + " px",
     props.env.pendingCookieCount &&
       t("待导入 {n} 条 Cookie，内容已隐藏。", {
         n: props.env.pendingCookieCount,
@@ -87,7 +90,7 @@ const fields = computed(() => {
   const titles = [
     t("生命周期"),
     t("启动策略"),
-    t("窗口尺寸"),
+    t("测试视口"),
     t("代理"),
     t("语言和地区"),
     t("时区（IANA）"),
@@ -107,7 +110,7 @@ const fields = computed(() => {
     ? [
         t(modes[active.mode]),
         t(policies[active.policy]),
-        active.size.join(" × "),
+        active.headed ? t("跟随窗口") : active.size.join(" × "),
         proxyServer(e) || t("直连"),
         ...preferences(active.preferences),
         browsing(active.browsing),
@@ -144,6 +147,15 @@ const fields = computed(() => {
       <dt>{{ t("标签") }}</dt>
       <dd>{{ env.tagNames.join(" · ") }}</dd>
     </dl>
+    <ResourceUsage
+      v-if="
+        env.instance?.instanceId &&
+        ['running', 'pause_requested', 'paused'].includes(env.instance.state)
+      "
+      :key="env.id + ':' + env.instance.instanceId"
+      :id="env.id"
+      :instance-id="env.instance.instanceId"
+    />
     <div class="settings">
       <table>
         <thead>

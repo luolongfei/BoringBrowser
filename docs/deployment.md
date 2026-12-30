@@ -29,6 +29,8 @@ docker compose --profile admin up -d --build --wait admin
 
 点环境名查看保存值和本次启动值。[环境编辑器](editor.md)、Cookie 与接管从右侧打开，手机可向右滑动关闭。
 
+前台每 8 秒检查一次。列表未变时只返回版本号。编辑时只检查会话，切到后台暂停轮询。
+
 | 快捷键 | 操作 |
 | --- | --- |
 | `Alt + 1 / 2 / 3` | 全部环境、运行中、分组管理 |
@@ -93,9 +95,10 @@ BB_KEYS_FILE="$PWD/.env.keys" .venv/bin/boringbrowser driver
 | 场景 | 行为 |
 | --- | --- |
 | 并发 | `BB_MAX_INSTANCES` 限制同时运行的实例数，含启动中、停止中和常驻实例，默认不限。满载时 `/v1/start` 返回 429 和 `instance_limit`，也可传 `wait_ms` 等待。本地 Python 用 `Driver(max_instances=4)` |
+| 控制进程 | `BB_COMPACT_CONTROLLER=1` 缩小共享驱动和本地 Node SDK 内部控制进程的新生代内存。默认关闭，建议实测内存与 CPU |
 | 空闲 | 按需启动 Playwright，最后一个实例退出 `BB_IDLE_SECONDS` 秒后回收，默认 60 秒 |
 | 重启 API | `docker compose restart api` 保留 CDP 连接。重试前核对实例状态 |
 | 代理检测 | 默认关闭。驱动的 `BB_PROXY_CHECK_URL` 填自有 HTTP(S) 域名地址，无凭据、查询或片段。手动检测使用临时实例。启动检测在同一浏览器内用隔离上下文，先清缓存和历史，再检测，最后处理 Cookie 和导航。仅接受 12 秒内的 2xx HEAD 响应，不跟随重定向。限制代理出口。 |
-| 人工接管 | 脚本在 `checkpoint()` 暂停。断线后 `BB_RECONNECT_SECONDS` 秒内重连，默认 300 秒。超时结束已暂停任务，仅常驻实例保留页面 |
+| 人工接管 | 脚本在 `checkpoint()` 暂停。断线后 `BB_RECONNECT_SECONDS` 秒内重连，默认 300 秒。超时结束已暂停任务，释放该任务的远程上下文代理，仅常驻实例保留页面 |
 | 更新密钥 | 结束任务后重建对应服务。重启驱动会关闭所有浏览器 |
 | 恢复 | 停止写入，加密备份 `state` 或 `BB_DATA`（默认 `var/`）中的 `vault.key`、`settings.bin`、`profiles/`。一并还原到属主独占的空目录，启动单个驱动并验证测试环境 |

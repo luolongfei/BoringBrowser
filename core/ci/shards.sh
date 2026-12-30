@@ -26,15 +26,16 @@ case "${1:?select or warm}" in
     ccache --zero-stats
     code=0
     # A partial cache is valid. Never accept a compiler failure as a timeout.
+    limit=$((292 * 60))
     started=$SECONDS
-    timeout --signal=INT --kill-after=90s 292m \
+    timeout --signal=INT --kill-after=90s "${limit}s" \
       autoninja -C out/BB -j "${BB_JOBS:-4}" -f bb-shard.ninja bb_objects || code=$?
     elapsed=$((SECONDS - started))
     echo "$code" > "$report/warm-status"
     ccache --show-stats --verbose > "$report/stats.txt" || true
     ccache --print-stats > "$report/stats.tsv" || : > "$report/stats.tsv"
     report_code=0
-    python3 "$here/warm_report.py" "$report" "$elapsed" \
+    python3 "$here/warm_report.py" "$report" "$elapsed" "$limit" \
       | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}" || report_code=$?
     if [[ "$code" != 0 && "$code" != 124 ]]; then exit "$code"; fi
     if [[ "$report_code" != 0 ]]; then exit "$report_code"; fi

@@ -144,3 +144,28 @@ async def test_stop_while_remote_tab_is_open_restores_only_primary(tmp_path, cop
             (private,) = copies
             assert (private / "lib/coreBundle.js").is_file()
     assert not private.exists()
+
+
+@pytest.mark.parametrize("compact", [False, True])
+async def test_only_private_controller_may_get_compact_heap(monkeypatch, compact):
+    key = "BB_COMPACT_CONTROLLER"
+    if compact:
+        monkeypatch.setenv(key, "1")
+    else:
+        monkeypatch.delenv(key, raising=False)
+    original = asyncio.create_subprocess_exec
+    calls = []
+
+    async def capture(*args, **kwargs):
+        calls.append(args)
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", capture)
+    runtime = await controller.start_controller()
+    try:
+        assert len(calls) == 1
+        args = calls[0]
+        assert args[-1] == "run-driver" and Path(args[-2]).name == "cli.js"
+        assert args[1:-2] == (("--max-semi-space-size=2",) if compact else ())
+    finally:
+        await runtime.stop()

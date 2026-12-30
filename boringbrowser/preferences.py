@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Explicit regional and accessibility settings for standard browser contexts."""
 
+import os
 import re
-from functools import cache
+import zoneinfo
+from functools import cache, lru_cache
 from types import MappingProxyType
 from zoneinfo import available_timezones
 
@@ -15,6 +17,7 @@ PREFERENCE_DEFAULTS = MappingProxyType(
     }
 )
 
+_ZONE = re.compile(r"[A-Za-z0-9_+-]+(?:/[A-Za-z0-9_+-]+)*")
 # Limit locale input to language, optional script and optional region.
 _LOCALE = re.compile(r"([A-Za-z]{2,3})(?:-([A-Za-z]{4}))?(?:-([A-Za-z]{2}|[0-9]{3}))?")
 
@@ -25,6 +28,31 @@ def _timezones():
     # exact keys also gives consistent results on case-insensitive filesystems.
     # Some Linux tzdata packages expose host-specific files as time zones.
     return available_timezones() - {"localtime", "posixrules", "Factory"}
+
+
+@lru_cache(maxsize=128)
+def _valid_timezone(zone):
+    """Check only the requested zone. A full scan can open hundreds of files."""
+    if (
+        zone in {"localtime", "posixrules", "Factory"}
+        or zone.startswith(("posix/", "right/"))
+        or not _ZONE.fullmatch(zone)
+    ):
+        return False
+    try:
+        zoneinfo.ZoneInfo.no_cache(zone)
+        # Keep exact casing even on case-insensitive filesystems.
+        for root in zoneinfo.TZPATH:
+            if os.path.isfile(os.path.join(root, zone)):
+                for part in zone.split("/"):
+                    if part not in os.listdir(root):
+                        return False
+                    root = os.path.join(root, part)
+                return True
+        # If tzdata supplied the zone, check its canonical spelling too.
+        return zone in _timezones()
+    except (zoneinfo.ZoneInfoNotFoundError, OSError, ValueError):
+        return False
 
 
 def normalize_preferences(profile, overrides=None):
@@ -53,7 +81,7 @@ def normalize_preferences(profile, overrides=None):
     zone = values["timezoneId"]
     check(
         isinstance(zone, str)
-        and (not zone or (len(zone) <= 128 and zone in _timezones())),
+        and (not zone or (len(zone) <= 128 and _valid_timezone(zone))),
         "invalid_timezone",
     )
     check(values["colorScheme"] in ("system", "light", "dark"), "invalid_color_scheme")

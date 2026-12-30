@@ -22,14 +22,15 @@ def cache_stats(path):
     return stats
 
 
-def report(directory, elapsed):
+def report(directory, elapsed, limit):
     part = os.getenv("BB_PART")
     if part not in PARTS:
         raise SystemExit("Invalid warm-up partition")
     code = int((directory / "warm-status").read_text())
     targets = (directory / "targets.txt").read_text().splitlines()
     built = sum((Path("out/BB") / target).is_file() for target in targets)
-    if code not in (0, 124):
+    # GNU timeout also passes through 124 when the child exits early.
+    if code not in (0, 124) or (code == 124 and elapsed < limit):
         status = "failed"
     elif not built or (code == 0 and built != len(targets)):
         status = "invalid_count"
@@ -63,10 +64,12 @@ def report(directory, elapsed):
     )
     if status == "invalid_count":
         raise SystemExit("Unexpected object count")
+    if status == "failed":
+        raise SystemExit(code)
 
 
 if __name__ == "__main__":
     try:
-        report(Path(sys.argv[1]), int(sys.argv[2]))
+        report(Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]))
     except (OSError, ValueError):
         raise SystemExit("Could not read or write the warm-up report") from None

@@ -1,11 +1,29 @@
 import { Client } from "./dist/index.js";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { createServer } from "node:http";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inspect } from "node:util";
+
+// Check public declarations as a strict consumer, without emitting test code.
+execFileSync(
+  process.execPath,
+  [
+    createRequire(import.meta.url).resolve("typescript/bin/tsc"),
+    "--strict",
+    "--noEmit",
+    "--target",
+    "ES2022",
+    "--module",
+    "NodeNext",
+    "test-types.ts",
+  ],
+  { cwd: new URL(".", import.meta.url), stdio: "inherit" },
+);
 
 function readPreferences(page) {
   return page.evaluate(() => [
@@ -192,19 +210,54 @@ try {
     limitAutoplay: true,
     doNotTrack: true,
   };
-  const startup = { waitMs: 35, showHome: true };
-  const { id } = await client.create({
+  const startup = { waitMs: 35, showHome: true, windowSize: [1366, 768] };
+  const server = "http://127.0.0.1:1";
+  const created = await client.create({
     name: "Local test",
     mode: "resident",
     platform: "Testing",
     tags: ["local"],
+    proxy: {
+      server,
+      username: "local",
+      password: randomBytes(16).toString("hex"),
+    },
     startup,
     browsing: { ...browsing, muteAudio: true },
     locale: "de-DE",
     timezoneId: "UTC",
     colorScheme: "dark",
   });
-  await client.edit(id, { reducedMotion: "reduce" });
+  const { id } = created;
+  assert.deepEqual(await client.groups(), [
+    { id: created.groupId, groupName: created.groupName },
+  ]);
+  assert.equal(created.groupId, "default");
+  assert.equal(created.seq, 1);
+  assert.equal(created.effectivePolicy, "fixed");
+  assert.equal(created.instance, null);
+  assert.deepEqual(created.proxy, { server, authenticated: true });
+  assert.deepEqual(await client.detail(id), created);
+  assert.deepEqual(await client.environments(), [created]);
+  for (const filters of [
+    { groupId: "other" },
+    { name: "other" },
+    { ids: ["other"] },
+  ])
+    assert.deepEqual(await client.environments(filters), []);
+  assert.deepEqual(await client.edit(id, { proxy: { server } }), {
+    ...created,
+    proxy: { server, authenticated: false },
+  });
+  const edited = await client.edit(id, {
+    reducedMotion: "reduce",
+    proxy: null,
+  });
+  assert.deepEqual(edited, {
+    ...created,
+    reducedMotion: "reduce",
+    proxy: null,
+  });
   await assert.rejects(client.displays(), /desktop_disabled/);
   await assert.rejects(
     client.arrangeWindows({ type: "box", col: 2, width: 600, height: 360 }),
@@ -225,6 +278,7 @@ try {
     directories: 0,
   });
   const saved = await client.detail(id);
+  assert.deepEqual(saved, edited);
   assert.equal(saved.platform, "Testing");
   assert.deepEqual(saved.tags, ["local"]);
   assert.deepEqual(saved.startup, startup);
@@ -248,6 +302,25 @@ try {
     preferences: { locale: "en-gb", timezoneId: "Asia/Tokyo" },
     browsing: { muteAudio: false },
   });
+  const [active] = await client.instances();
+  assert.equal(active.state, "running");
+  assert(!("ws" in active));
+  assert.deepEqual({ ...active, ws: "" }, s.info);
+  assert.deepEqual((await client.detail(id)).instance, active);
+  assert.deepEqual(await client.environments({ ids: [id] }), [
+    { ...saved, instance: active },
+  ]);
+  if (process.platform === "linux") {
+    const sample = await s.resources();
+    assert.equal(sample.id, id);
+    assert.equal(sample.instanceId, active.instanceId);
+    assert(Number.isInteger(sample.processes) && sample.processes > 0);
+    assert(Number.isFinite(sample.sampleMs) && sample.sampleMs > 0);
+    for (const value of [sample.pssMiB, sample.cpuPercent])
+      assert(value === null || (Number.isFinite(value) && value >= 0));
+  } else {
+    await assert.rejects(s.resources(), /resources_unavailable/);
+  }
   assert.equal(await s.page.title(), "BoringBrowser");
   assert.deepEqual(s.info.browsing, browsing);
   await checkBrowsing(s);
@@ -340,6 +413,7 @@ try {
   assert.equal(await again.page.inputValue("input"), "original");
   await again.stop();
   await again.stop();
+  await assert.rejects(s.resources(), /not_running/);
   const temp = await client.launch(id, { mode: "temporary", ignoreUrls: true });
   assert.equal(temp.info.policy, "random");
   assert.notEqual(await temp.page.title(), "BoringBrowser");
@@ -352,6 +426,7 @@ try {
     true,
   ]);
   await assert.rejects(again.stop(), /instance_changed/);
+  await assert.rejects(client.resources(active), /instance_changed/);
   await temp.finish();
   const fixed = await client.launch(id, { mode: "temporary", policy: "fixed" });
   assert.equal(fixed.info.policy, "fixed");
@@ -359,7 +434,7 @@ try {
   const [next] = await Promise.all([
     client.launch(id, { mode: "temporary", waitMs: 3000 }),
     (async () => {
-      const [active] = await client.call("/v1/instances");
+      const [active] = await client.instances();
       assert.equal(active.instanceId, fixed.info.instanceId);
       await fixed.finish();
     })(),
@@ -367,7 +442,7 @@ try {
   assert.notEqual(next.info.instanceId, fixed.info.instanceId);
   await next.stop();
   await checkInheritedProxy(client, id);
-  assert.deepEqual(await client.call("/v1/instances"), []);
+  assert.deepEqual(await client.instances(), []);
   assert.deepEqual(await client.detail(id), saved);
   await client.launch(id, { mode: "temporary" });
   const interrupted = assert.rejects(
@@ -389,6 +464,15 @@ await assert.rejects(failed.call("/v1/groups"), /driver_disconnected/);
 await failed.close();
 
 const layoutRequests = [];
+const resourceRequests = [];
+const ref = { id: "environment", instanceId: "current" };
+const sample = {
+  ...ref,
+  processes: 3,
+  pssMiB: null,
+  cpuPercent: 0,
+  sampleMs: 502,
+};
 const server = createServer(async (req, res) => {
   if (req.url === "/slow") return;
   if (req.url === "/bad") return res.end("bad response");
@@ -397,6 +481,12 @@ const server = createServer(async (req, res) => {
       .writeHead(401)
       .end(JSON.stringify({ success: false, code: "unauthorized" }));
   res.setHeader("Content-Type", "application/json");
+  if (req.url === "/v1/instances/resources") {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    resourceRequests.push(JSON.parse(body));
+    return res.end(JSON.stringify({ success: true, data: sample }));
+  }
   if (req.url === "/alldisplays" || req.url.startsWith("/windowbounds")) {
     let body = "";
     for await (const chunk of req) body += chunk;
@@ -414,10 +504,21 @@ const server = createServer(async (req, res) => {
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const base = "http://127.0.0.1:" + server.address().port;
+for (const missing of [undefined, "", " "])
+  assert.throws(() => Client.remote(base, missing), /invalid_api_key/);
 const remote = Client.remote(base, "synthetic-credential");
 try {
   assert(!inspect(remote).includes("synthetic-credential"));
   assert.deepEqual(await remote.call("/v1/health"), { ok: true });
+  assert.deepEqual(
+    await remote.resources({
+      ...ref,
+      state: "running",
+      ws: "synthetic-ticket",
+    }),
+    sample,
+  );
+  assert.deepEqual(resourceRequests, [ref]);
   const diagonal = {
     type: "diagonal",
     width: 600,

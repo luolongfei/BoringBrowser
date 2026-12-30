@@ -24,6 +24,9 @@ Linux x64，4 个逻辑 CPU，Playwright 1.66.1。每实例独立进程、固定
 python -m tools.benchmark --counts 1 4 8 --seconds 5 --rounds 3
 python -m tools.soak --count 4 --rounds 5 --seconds 3
 python -m tools.idle_benchmark --rounds 3 --idle-seconds 1
+python -m tools.controller_benchmark --count 1 --rounds 4
 ```
+
+控制进程对照交替运行默认和节省内存模式。每实例读取 200 行文本 180 次，截图 3 次。总 PSS 包含驱动和浏览器。控制进程内存由多个实例共享。
 
 使用非 root 账户并保留沙箱。通过 `BB_CHROME` 指定对照版本，保持机器、参数和负载一致。[历史 ARM64 记录](https://github.com/luolongfei/BoringBrowser/blob/e677605/docs/benchmark.md)

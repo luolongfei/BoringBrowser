@@ -12,6 +12,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from playwright.async_api import async_playwright
 
+from boringbrowser.image_features import merge_image_feature
 from boringbrowser.resource_limits import enable_resource_limits
 from tools.benchmark import snapshot
 
@@ -125,12 +126,14 @@ async def measure(page, pid, group, batch, mode, turn):
 
 
 async def sample(engine, executable, mode, turn):
-    flags = [
-        "--no-proxy-server",
-        "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
-    ]
+    options = {
+        "args": [
+            "--no-proxy-server",
+            "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+        ]
+    }
     if mode == "native":
-        flags.append("--enable-features=ImageResponseLimit:max_bytes/1024")
+        merge_image_feature(options, 1024)
     app = web.Application()
     app.router.add_get("/", index)
     batches = {"small": Batch(32, 512), "large": Batch(8, 128 * 1024)}
@@ -138,7 +141,7 @@ async def sample(engine, executable, mode, turn):
         app.router.add_get("/" + group + "/{index}", batch.serve)
     async with TestServer(app) as site, AsyncExitStack() as stack:
         browser = await engine.launch(
-            executable_path=executable, chromium_sandbox=True, args=flags
+            executable_path=executable, chromium_sandbox=True, **options
         )
         stack.push_async_callback(browser.close)
         expected = os.environ.get("BB_EXPECTED_VERSION")

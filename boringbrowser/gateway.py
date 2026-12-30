@@ -11,6 +11,16 @@ from pathlib import Path
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, UnixConnector, web
 
+HTTP_ERRORS = {
+    400: "invalid_request",
+    401: "unauthorized",
+    403: "forbidden",
+    413: "request_too_large",
+    415: "unsupported_media_type",
+    429: "too_many_requests",
+    503: "driver_unavailable",
+}
+
 
 def secret(name):
     file = os.getenv(name + "_FILE")
@@ -25,12 +35,32 @@ def tls():
     return context
 
 
+def _failure(code):
+    return {"success": False, "msg": code, "code": code}
+
+
 def envelope(data=None, err=None):
-    return (
-        {"success": False, "msg": err.code, "code": err.code}
-        if err
-        else {"success": True, "data": data}
+    return _failure(err.code) if err else {"success": True, "data": data}
+
+
+def api_error(status, code=None):
+    return web.json_response(
+        _failure(code or HTTP_ERRORS.get(status, "operation_failed")),
+        status=status,
+        headers={"Cache-Control": "no-store"},
     )
+
+
+def json_errors(handler):
+    """Wrap only API POST handlers. Never forward parser or framework error text."""
+
+    async def wrapped(req):
+        try:
+            return await handler(req)
+        except web.HTTPClientError as exc:
+            return api_error(exc.status)
+
+    return wrapped
 
 
 def desktop_mode(host="127.0.0.1", url=None):
@@ -63,6 +93,7 @@ def frontend(sock, static=None, password=None, *, desktop=False):
     client_key = web.AppKey("driver", ClientSession)
     app.cleanup_ctx.append(transport)
 
+    @json_errors
     async def forward(req):
         if req.content_type != "application/json":
             raise web.HTTPUnsupportedMediaType()
@@ -110,11 +141,7 @@ def frontend(sock, static=None, password=None, *, desktop=False):
                 if not valid:
                     failures[req.remote] = recent + [now]
                     if reveal:
-                        return web.json_response(
-                            {"success": False, "code": "verification_failed"},
-                            status=403,
-                            headers={"Cache-Control": "no-store"},
-                        )
+                        return api_error(403, "verification_failed")
                     raise web.HTTPUnauthorized()
                 if reveal:
                     if not isinstance(body.get("id"), str):
@@ -163,6 +190,8 @@ def frontend(sock, static=None, password=None, *, desktop=False):
                 headers=headers,
                 allow_redirects=False,
             ) as result:
+                if result.content_type != "application/json":
+                    return api_error(result.status if result.status >= 400 else 502)
                 return web.Response(
                     body=await result.read(),
                     status=result.status,
@@ -170,12 +199,7 @@ def frontend(sock, static=None, password=None, *, desktop=False):
                     headers={"Cache-Control": "no-store"},
                 )
         except (ClientError, TimeoutError):
-            return web.json_response(
-                dict(
-                    success=False, msg="driver_unavailable", code="driver_unavailable"
-                ),
-                status=503,
-            )
+            return api_error(503)
 
     if admin:
         app.router.add_post("/api/{path:.*}", forward)

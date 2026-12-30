@@ -24,6 +24,9 @@ Linux x64, 4 logical CPUs, Playwright 1.66.1. Each instance has a separate proce
 python -m tools.benchmark --counts 1 4 8 --seconds 5 --rounds 3
 python -m tools.soak --count 4 --rounds 5 --seconds 3
 python -m tools.idle_benchmark --rounds 3 --idle-seconds 1
+python -m tools.controller_benchmark --count 1 --rounds 4
 ```
+
+The controller test alternates default and compact mode. Each browser reads 200 rows 180 times and captures three JPEGs. Total PSS includes the driver and browser. Controller PSS is shared across instances.
 
 Run as a non-root user with the sandbox enabled. Set `BB_CHROME` to compare builds on the same machine with identical flags and workloads.

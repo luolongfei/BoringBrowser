@@ -8,6 +8,7 @@ import json
 import os
 import secrets
 import time
+import weakref
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -20,7 +21,7 @@ from aiohttp import (
 from . import context_proxy
 from .api import API
 from .driver import Driver
-from .gateway import desktop_mode, envelope
+from .gateway import api_error, desktop_mode, envelope, json_errors
 from .gateway import frontend as frontend
 from .gateway import secret as secret
 from .gateway import tls as tls
@@ -88,7 +89,20 @@ class Relay:
 
     def grant(self, s):
         token = secrets.token_urlsafe(32)
-        self.tickets[token] = (s, time.monotonic() + self._lifetime, self._binding(s))
+        loop = asyncio.get_running_loop()
+
+        def revoke(_):
+            # Cyclic GC can run off the event-loop thread.
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(self.tickets.pop, token, None)
+
+        # Driver.running owns live sessions. An unused grant must never pin a
+        # stopped browser's object graph for the rest of the discovery window.
+        self.tickets[token] = (
+            weakref.ref(s, revoke),
+            time.monotonic() + self._lifetime,
+            self._binding(s),
+        )
         if self._expiry is None:
             self._expire()
         return {"ws": self._url(token)}
@@ -142,8 +156,12 @@ class Relay:
         ):
             raise web.HTTPForbidden()
         token = request.match_info["ticket"]
-        entry = self.tickets.pop(token, None) if consume else self.tickets.get(token)
-        if entry is None or not self._valid(entry):
+        grant = self.tickets.pop(token, None) if consume else self.tickets.get(token)
+        if grant is None or (s := grant[0]()) is None:
+            raise web.HTTPForbidden()
+        # Keep a strong reference across both sides of the WebSocket handshake.
+        entry = (s, grant[1], grant[2])
+        if not self._valid(entry):
             raise web.HTTPForbidden()
         return entry
 
@@ -222,6 +240,7 @@ async def handle(api, path, body, scope, admin):
 def unix_app(api, keys):
     desktop = getattr(api, "desktop", False)
 
+    @json_errors
     async def route(req):
         admin = req.headers.get("X-Internal-Admin") == "1"
         if (desktop and admin) or desktop != (
@@ -234,10 +253,12 @@ def unix_app(api, keys):
             raise web.HTTPForbidden()
         try:
             scope = "*" if admin else scope_for(keys, req.headers.get("X-Api-Key", ""))
+            if req.content_type != "application/json":
+                raise web.HTTPUnsupportedMediaType()
             data = await req.json()
         except Error as e:
-            return web.json_response(envelope(err=e), status=e.status)
-        except (ValueError, UnicodeError, RecursionError):
+            return api_error(e.status, e.code)
+        except (ValueError, LookupError, RecursionError):
             raise web.HTTPBadRequest() from None
         res, status = await handle(api, req.path, data, scope, admin)
         return web.json_response(

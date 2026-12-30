@@ -39,7 +39,9 @@ async def _timeout(s):
         s.id = new_id()
         s.ready.set()
         await asyncio.gather(
-            *(ws.close(code=1008) for ws in list(s.connections)), return_exceptions=True
+            s.revoke_remote_routes(),
+            *(ws.close(code=1008) for ws in list(s.connections)),
+            return_exceptions=True,
         )
         if not s.stopping:
             s.phase = "ended"

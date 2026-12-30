@@ -60,6 +60,11 @@ import {
 } from "./proxyFields";
 import { cookiePayload } from "./cookieFields";
 import { maxStartUrls, previewUrlPaste, startUrls } from "./startUrls";
+import {
+  parseDimension,
+  parseWaitSeconds,
+  parseWindowDimension,
+} from "./editorNumbers";
 
 const props = defineProps<{
   selected?: Env;
@@ -124,6 +129,7 @@ const preferenceErrors: Record<string, keyof WebPreferences> = {
   invalid_preferences: "locale",
 };
 
+type NumberField = "wait" | "width" | "height";
 function makeDraft(e?: Env) {
   return {
     ...preferences(e),
@@ -142,11 +148,15 @@ function makeDraft(e?: Env) {
     startup: { ...(e?.startup ?? {}) } as Startup,
     browsing: { ...(e?.browsing ?? {}) } as Browsing,
     invalidImageLimit: undefined as string | undefined,
+    desktopDraft: undefined as [string, string] | undefined,
+    invalidNumbers: {} as Partial<Record<NumberField, string>>,
     cookieRows: [{ text: "", hostname: "" }],
     clearCookies: false,
   };
 }
 const draft = ref(makeDraft(props.selected));
+// Privacy mode remounts CommonFields. Retain inactive edits only in this drawer.
+const rememberedWindow = ref<[string, string]>();
 function groupLabel({ id, groupName }: Group) {
   return id === "default" && groupName === "未分组" ? t("未分组") : groupName;
 }
@@ -191,16 +201,23 @@ const presetSizes = [
   [390, 844],
   [412, 915],
 ];
-const quick = computed(() => draft.value.size.join("x"));
+const sizeRevision = ref(0);
+const quick = computed(() => {
+  const { width, height } = draft.value.invalidNumbers;
+  return width === undefined && height === undefined
+    ? draft.value.size.join("x")
+    : "";
+});
 
 const sites = computed(() => [
   ...new Set(props.profiles.map((e) => e.platform).filter(Boolean)),
 ]);
 const seconds = computed({
   get: () => (draft.value.startup.waitMs ?? 0) / 1000,
-  set: (value: number) => {
-    if (value == null || !value) delete draft.value.startup.waitMs;
-    else draft.value.startup.waitMs = Math.round(Number(value) * 1000);
+  set: (value: number | null) => {
+    if (value === 0) delete draft.value.startup.waitMs;
+    else if (value !== null)
+      draft.value.startup.waitMs = Math.round(value * 1000);
   },
 });
 const permissions = computed(() => [
@@ -330,9 +347,16 @@ watch(masked, async (hidden) => {
   jump(tab.value, saved?.width === window.innerWidth ? saved.offset : 4);
   (field ?? activeTab())?.focus({ preventScroll: true });
 });
+function replaceSize(size: number[]) {
+  draft.value.size = size;
+  delete draft.value.invalidNumbers.width;
+  delete draft.value.invalidNumbers.height;
+  // A preset can match the old numbers even when the visible text is invalid.
+  sizeRevision.value++;
+}
 function setPreset(value: unknown) {
   const size = String(value);
-  if (size) draft.value.size = size.split("x").map(Number);
+  if (size) replaceSize(size.split("x").map(Number));
   clearError();
 }
 function navigateOnScroll() {
@@ -411,13 +435,42 @@ function fieldState(id: string, hint?: string) {
   };
 }
 
+function numberField(id: NumberField) {
+  const parser = id === "wait" ? parseWaitSeconds : parseDimension;
+  const raw = draft.value.invalidNumbers;
+  const bad = raw[id] !== undefined || invalid.value === id;
+  return {
+    ...fieldState(id, id === "wait" ? "wait-help" : undefined),
+    "aria-invalid": bad,
+    status: bad ? ("error" as const) : undefined,
+    parser,
+    formatter: (
+      value: string | number,
+      info: { userTyping: boolean; input: string },
+    ) => raw[id] ?? (info.userTyping ? info.input : String(value)),
+    onInput(text: string) {
+      if (Number.isNaN(parser(text))) raw[id] = text;
+      else delete raw[id];
+    },
+    onChange() {
+      // The arrow keys and step buttons change the value without an input event.
+      delete raw[id];
+      clearError();
+    },
+  };
+}
+
 async function report(message: string, index?: number, field?: string) {
   error.value = message;
   invalid.value = field || "";
   await nextTick();
   if (index !== undefined) jump(index);
-  if (field) document.getElementById(field)?.focus();
-  else if (index === undefined)
+  if (field) {
+    const control = document.getElementById(field);
+    const section = control?.closest("details");
+    if (section) section.open = true;
+    control?.focus();
+  } else if (index === undefined)
     document.getElementById("editor-error")?.focus();
 }
 function clearError() {
@@ -539,9 +592,9 @@ async function randomize() {
   clearError();
   operation.value = "preview";
   try {
-    draft.value.size = (
-      await api<{ size: number[] }>("v1/preview", {}, controller.signal)
-    ).size;
+    replaceSize(
+      (await api<{ size: number[] }>("v1/preview", {}, controller.signal)).size,
+    );
     draft.value.policy = "fixed";
     await nextTick();
     jump(4);
@@ -608,12 +661,19 @@ async function save() {
   } = draft.value;
   const addresses = startUrls(urls);
   if (!name.trim()) return report(t("请填写环境名称。"), 0, "env-name");
+  const invalidNumbers = draft.value.invalidNumbers;
+  const waitMs = startup.waitMs ?? 0;
   if (
-    !Number.isFinite(seconds.value) ||
-    seconds.value < 0 ||
-    seconds.value > 3600
+    invalidNumbers.wait !== undefined ||
+    !Number.isInteger(waitMs) ||
+    waitMs < 0 ||
+    waitMs > 3_600_000
   )
-    return report(new ApiError("invalid_wait").message, 0, "wait");
+    return report(
+      t("请填写 0 至 3600 秒，用小数点分隔，最多三位小数。"),
+      0,
+      "wait",
+    );
   if (addresses.length > maxStartUrls)
     return report(t("最多填写 12 个启动网址。"), 0, "urls");
   const cookieError = cookieFields.value?.validate();
@@ -623,8 +683,23 @@ async function save() {
   if (proxyError) return report(t(proxyError), 2);
   if (draft.value.invalidImageLimit !== undefined)
     return report(t("拦截阈值须为 0 至 2097151 的整数。"), 3, "image-limit");
+  const settings = { ...startup };
+  if (draft.value.desktopDraft) {
+    const [width, height] = draft.value.desktopDraft.map(parseWindowDimension);
+    if (Number.isNaN(width) || Number.isNaN(height))
+      return report(
+        t("桌面窗口宽度须为 500–8192，高度须为 200–8192，请填写整数。"),
+        3,
+        Number.isNaN(width) ? "desktop-width" : "desktop-height",
+      );
+    settings.windowSize = [width, height];
+  }
   const bad = size.findIndex(
-    (n) => !Number.isInteger(n) || n < 320 || n > 4096,
+    (n, i) =>
+      invalidNumbers[i === 0 ? "width" : "height"] !== undefined ||
+      !Number.isInteger(n) ||
+      n < 320 ||
+      n > 4096,
   );
   if (bad >= 0)
     return report(
@@ -643,7 +718,7 @@ async function save() {
     remark,
     urls: addresses,
     browsing,
-    startup,
+    startup: settings,
   };
   const pending = cookiePayload(cookieRows);
   if (pending.length || clearCookies)
@@ -865,12 +940,12 @@ async function save() {
                   <AInputNumber
                     id="wait"
                     v-model:value="seconds"
+                    v-bind="numberField('wait')"
                     :disabled="loading"
                     :min="0"
                     :max="3600"
                     :step="1"
                     inputmode="decimal"
-                    aria-describedby="wait-help"
                   />
                   <small id="wait-help">{{
                     t("独占运行，0 表示立即返回占用提示。")
@@ -988,6 +1063,8 @@ async function save() {
             <section id="section-3" data-section="3" aria-labelledby="common-h">
               <h3 id="common-h">{{ t("常用设置") }}</h3>
               <CommonFields
+                v-model:remembered-window="rememberedWindow"
+                :saved-window="selected?.startup?.windowSize"
                 :draft="draft"
                 :disabled="loading"
                 @clear-error="clearError"
@@ -1046,10 +1123,11 @@ async function save() {
                 <div class="preference">
                   <label for="width">{{ t("固定宽度（px）") }}</label>
                   <AInputNumber
+                    :key="'width' + sizeRevision"
                     id="width"
                     v-model:value="draft.size[0]"
                     :disabled="loading"
-                    v-bind="fieldState('width')"
+                    v-bind="numberField('width')"
                     :min="320"
                     :max="4096"
                     :precision="0"
@@ -1059,10 +1137,11 @@ async function save() {
                 <div class="preference">
                   <label for="height">{{ t("固定高度（px）") }}</label>
                   <AInputNumber
+                    :key="'height' + sizeRevision"
                     id="height"
                     v-model:value="draft.size[1]"
                     :disabled="loading"
-                    v-bind="fieldState('height')"
+                    v-bind="numberField('height')"
                     :min="320"
                     :max="4096"
                     :precision="0"

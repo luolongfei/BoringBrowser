@@ -114,6 +114,38 @@ class PortableTest(unittest.TestCase):
                 | {"SHA256SUMS"},
             )
 
+    def test_only_matching_experiment_builds_include_capability_checksum(self):
+        (self.source / "revisions.txt").write_text(
+            "ImageResponseLimit: included, disabled by default\n"
+        )
+        (self.source / "SHA256SUMS").write_text(manifest(self.source))
+        with self.assertRaisesRegex(ValueError, "Inconsistent image experiment"):
+            portable.copy_licenses(self.source, self.root / "other")
+        (self.source / "0002-image-response-limit.patch").write_text("fixture")
+        (self.source / "SHA256SUMS").write_text(manifest(self.source))
+        with (
+            patch(
+                "portable.check_archive",
+                return_value=("test.deb", "159.0.0.1", "digest"),
+            ),
+            patch("portable.subprocess.Popen") as popen,
+        ):
+            process = popen.return_value.__enter__.return_value
+            process.stdout = self.payload()
+            process.wait.return_value = 0
+            archive = portable.build(self.packages, self.output)
+        with tarfile.open(archive) as tar:
+            name = portable.PREFIX + "image-response-limit.sha256"
+            digest = hashlib.sha256(
+                tar.extractfile(portable.PREFIX + "chrome").read()
+            ).hexdigest()
+            data = tar.extractfile(name).read()
+            self.assertEqual(data.decode(), f"{digest}  ./chrome\n")
+            self.assertIn(
+                f"{hashlib.sha256(data).hexdigest()}  ./{name}\n",
+                tar.extractfile("SHA256SUMS").read().decode(),
+            )
+
     def test_rejects_unsafe_members_and_missing_sandbox(self):
         for i, (name, kind) in enumerate(
             [

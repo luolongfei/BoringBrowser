@@ -36,7 +36,10 @@ runs:
     - name: Verify local cache and allocation
       id: seal
       shell: bash
-      run: python3 core/ci/parts.py seal --part "$BB_PART" --budget "$BB_BUDGET"
+      run: |
+        set -eo pipefail
+        python3 core/ci/parts.py seal --part "$BB_PART" --budget "$BB_BUDGET" | tee "$BB_BUILD_ROOT/report/cache.txt"
+        grep -E '^(cache_bytes|trimmed_bytes|leaf_mb)=[0-9]+$' "$BB_BUILD_ROOT/report/cache.txt" >> "$GITHUB_STEP_SUMMARY"
     - uses: ./core/ci/cache-part
       with:
         operation: save
