@@ -17,3 +17,22 @@ python -m tools.benchmark --counts 1 4 8 --seconds 30 --rounds 3 > result.jsonl
 | `cpu_percent` | 采样期间浏览器进程树用户态和内核态 CPU 时间增量除以实际时长。100% 表示占满一个核心，多核可超过 100%。起止进程集合或启动时间变化时返回 `null`。 |
 
 Linux 通过 `/proc` 追踪浏览器主进程及其可见后代。采样不含 Python、Playwright 驱动与后台开销，无法覆盖两次采样之间已经退出的短命进程。非 Linux 系统进程指标为 `null`。权限不足时保留缺测记录，切勿为获得数据关闭沙箱。保留测试失败率与样本数，单次内存快照不能代表峰值，合成页面也无法证明业务并发容量。
+
+## 开发预览基线
+
+以下记录来自提交 [10cd151](https://github.com/luolongfei/BoringBrowser/commit/10cd151) 的本地合成负载。每轮采样 5 秒，各档同时启动指定数量的独立进程树。多轮时先计算单轮数值，再对各轮取中位数。PSS 是所有实例合计值，CPU 百分比按单核为 100% 计算。
+
+| 运行环境 | 并发 | 成功 / 尝试 | PSS 合计 MiB | CPU | 启动 P95 毫秒 | 就绪 P95 毫秒 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Linux x64 · 系统 Chrome | 1 | 1 / 1 | 377.99 | 4.99% | 326 | 397 |
+| Linux x64 · 系统 Chrome | 4 | 4 / 4 | 918.31 | 22.73% | 923 | 1060 |
+| Linux x64 · 系统 Chrome | 8 | 8 / 8 | 1625.56 | 48.06% | 1945 | 2118 |
+| Linux ARM64 · Headless Shell | 1 | 3 / 3 | 201.54 | 15.36% | 678 | 975 |
+| Linux ARM64 · Headless Shell | 4 | 12 / 12 | 422.51 | 61.66% | 1697 | 2003 |
+| Linux ARM64 · Headless Shell | 8 | 24 / 24 | 724.05 | 120.50% | 2327 | 2799 |
+
+[GitHub Actions x64 运行记录](https://github.com/luolongfei/BoringBrowser/actions/runs/52685944986)使用 4 个逻辑 CPU，宿主机的沙箱策略要求使用系统 Chrome 158.0.8127.88。ARM64 测试使用本地 Docker 的 10 个逻辑 CPU、1 GiB 共享内存和 Chromium Headless Shell 161.0.8219.4，禁用容器外部网络。两者均使用 Playwright 1.66.1。
+
+两组的架构、浏览器版本和机器负载均不同，不能据此计算优化百分比。下一轮比较需要在同一台机器上、同一版本下，控制相同的渲染、启动配置及任务时长。单轮最多 8 个样本，P95 在这里等于该轮最慢实例的耗时。生产容量还需纳入驱动、脚本、内存峰值以及长期运行中的清理成本。
+
+后续的 [Docker 工作流](../.github/workflows/docker.yml)另行测量 Linux x64 容器中实际交付的 Headless Shell，产物名为 `linux-x64-headless-shell-metrics`。数据文件是 JSON Lines，可直接按上表口径复核。

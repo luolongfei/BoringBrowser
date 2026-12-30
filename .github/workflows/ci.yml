@@ -80,6 +80,28 @@ jobs:
           npm --prefix sdk/node ci --ignore-scripts --no-audit --no-fund
           npm --prefix sdk/node run build
           PYTHON=python node sdk/node/test.mjs
+      - name: Build the tested SDKs with matching source and checksums
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/boringbrowser-preview"
+          mkdir -p "$bundle"
+          python -m pip wheel --no-deps --wheel-dir "$bundle" .
+          python -m venv --system-site-packages "$RUNNER_TEMP/check"
+          "$RUNNER_TEMP/check/bin/python" -m pip install --ignore-installed --no-deps "$bundle"/*.whl
+          (cd "$RUNNER_TEMP" && check/bin/python -I -c 'import sys, boringbrowser._socks5 as native; assert native.__file__.startswith(sys.prefix + "/")')
+          cp LICENSE sdk/node/LICENSE
+          (cd sdk/node && npm pack --ignore-scripts --pack-destination "$bundle")
+          cp LICENSE deploy/constraints.txt "$bundle/"
+          git archive --format=zip --prefix=BoringBrowser/ -o "$bundle/BoringBrowser-source.zip" HEAD
+          (cd "$bundle" && sha256sum *.whl *.tgz *.zip LICENSE constraints.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: boringbrowser-linux-x64-preview
+          path: ${{ runner.temp }}/boringbrowser-preview
+          retention-days: 7
+          if-no-files-found: error
 
   admin:
     runs-on: ubuntu-24.04

@@ -21,9 +21,11 @@ services:
       - run:/home/bb/run
     healthcheck:
       test: ["CMD", "python", "-c", "import socket; s=socket.socket(socket.AF_UNIX); s.connect('/home/bb/run/driver.sock')"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
+      interval: 30s
+      start_period: 20s
+      start_interval: 2s
+      timeout: 4s
+      retries: 3
   api:
     build:
       context: .
@@ -36,6 +38,21 @@ services:
       - "${BB_BIND:-127.0.0.1}:8831:8831"
     volumes:
       - run:/home/bb/run:ro
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import http.client
+          conn = http.client.HTTPConnection("127.0.0.1", 8831, timeout=3)
+          conn.request("POST", "/health", "{}", {"Content-Type": "application/json"})
+          raise SystemExit(conn.getresponse().status != 401)
+      interval: 30s
+      start_period: 20s
+      start_interval: 2s
+      timeout: 4s
+      retries: 3
   admin:
     profiles: ["admin"]
     build:
@@ -52,6 +69,21 @@ services:
       - "127.0.0.1:8832:8832"
     volumes:
       - run:/home/bb/run:ro
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import http.client
+          conn = http.client.HTTPConnection("127.0.0.1", 8832, timeout=3)
+          conn.request("HEAD", "/")
+          raise SystemExit(conn.getresponse().status != 200)
+      interval: 30s
+      start_period: 20s
+      start_interval: 2s
+      timeout: 4s
+      retries: 3
 volumes:
   state:
   run:

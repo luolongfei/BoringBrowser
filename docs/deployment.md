@@ -12,7 +12,7 @@
 
 ## 用 Docker Compose 启动
 
-在仓库根目录使用 Docker Compose v2。先确认 8830、8831 空闲，启用后台还需 8832。下面的首次配置生成两个不同的随机凭据，只允许程序管理未分组环境。已有 `.env` 时脚本拒绝覆盖。
+在仓库根目录使用支持健康检查 `start_interval` 的 Docker Compose 与 Docker Engine。先确认 8830、8831 空闲，启用后台还需 8832。下面的首次配置生成两个不同的随机凭据，只允许程序管理未分组环境。已有 `.env` 时脚本拒绝覆盖。
 
 ```sh
 python3 - <<'PY'
@@ -29,7 +29,7 @@ docker compose up -d --build --wait
 docker compose ps
 ```
 
-默认启动 `driver` 和 `api`。需要人工操作时再运行下列命令。使用 `.env` 中的 `BB_ADMIN_PASSWORD` 登录 [管理后台](http://127.0.0.1:8832/)。通过本地受信任编辑器读取凭据，避免把文件内容或展开变量后的 Compose 配置贴进日志。
+默认启动 `driver` 和 `api`。驱动先就绪，API 健康检查确认无密钥请求能得到预期的 401，后台检查首页是否可访问。需要人工操作时再运行下列命令。使用 `.env` 中的 `BB_ADMIN_PASSWORD` 登录 [管理后台](http://127.0.0.1:8832/)。通过本地受信任编辑器读取凭据，避免把文件内容或展开变量后的 Compose 配置贴进日志。
 
 ```sh
 docker compose --profile admin up -d --build --wait admin
@@ -92,3 +92,18 @@ BB_KEYS_FILE="$PWD/.env.keys" .venv/bin/boringbrowser driver
 代理地址和用户名、密码分别提供。带认证的 SOCKS5 使用驱动进程内的回环适配器，只支持 TCP CONNECT，无需外部 Xray。它尚未直接集成到 Chromium 网络栈。[RFC 1929](https://www.rfc-editor.org/rfc/rfc1929) 认证本身不加密密码，须保护到代理服务器的网络链路。
 
 **备份与还原。** 先结束任务并停止写入，备份 Compose 的 `state` 卷或本机 `BB_DATA`。保留同一时间点的 `settings.bin`、`vault.key` 和 `profiles/`，另行保护部署凭据。密钥与配置同卷，备份必须加密并限制访问。不要复用 `run` 卷中的旧套接字。恢复到空数据目录后核对属主和权限，启动单个驱动，验证环境列表与测试环境后再恢复业务。不要用 `docker compose down -v` 做日常重启。
+
+## 从 GitHub Actions 获取预览包
+
+[运行时工作流](https://github.com/luolongfei/BoringBrowser/actions/workflows/ci.yml)成功后，在对应提交的制品列表选择 `boringbrowser-linux-x64-preview`。预览包保留 7 天，包含 Linux x64 CPython 3.12 wheel、TypeScript SDK 压缩包、对应版本的源码、开源许可、Python 依赖约束和校验文件。它不含浏览器可执行文件。其他平台请使用源码安装。
+
+解压后在该目录使用空的 Python 3.12 虚拟环境。确认运行记录属于本仓库的目标提交。
+
+```sh
+sha256sum -c SHA256SUMS
+python -m pip install -c constraints.txt ./*.whl
+python -c 'import boringbrowser._socks5'
+python -m playwright install --with-deps --only-shell chromium
+```
+
+在 Node.js 项目目录使用 `npm install /path/to/boringbrowser-sdk-0.1.0.tgz` 后可从 `@boringbrowser/sdk` 导入 `Client`。使用本机模式时将 `PYTHON` 指向装有 BoringBrowser 的解释器。远程模式直接连接独立的 HTTP 服务。

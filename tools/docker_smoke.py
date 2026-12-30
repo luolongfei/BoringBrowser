@@ -67,6 +67,17 @@ def test_stack(compose, key, password):
         page.set_content(
             '<input><button onclick="this.textContent=Number(this.textContent)+1">0</button>'
         )
+        print(
+            "Checking administrator Cookie changes from the attached page", flush=True
+        )
+        ref = {"id": env["id"], "instanceId": window["instanceId"]}
+        cookie = {"name": "smoke", "value": "example", "url": "https://probe.test/"}
+        post(admin, "/api/v1/cookies/set", **ref, cookies=[cookie])
+        require(any(c["name"] == "smoke" for c in page.context.cookies()))
+        exported = post(admin, "/api/v1/cookies/get", **ref)
+        require(any(c["name"] == "smoke" and c["value"] == "example" for c in exported))
+        post(admin, "/api/v1/cookies/clear", **ref)
+        require(not page.context.cookies())
         page.fill("input", "unsaved")
         print("Operating on the same CDP page while the API is offline", flush=True)
         compose("stop", "api")
@@ -129,7 +140,7 @@ def main():
     env.update(BB_KEYS=json.dumps({key: "*"}), BB_ADMIN_PASSWORD=password)
     try:
         print("Starting isolated services", flush=True)
-        compose("up", "--wait", "--wait-timeout", "90", "--no-build")
+        compose("up", "-d", "--wait", "--wait-timeout", "90", "--no-build")
         test_stack(compose, key, password)
     finally:
         compose("down", "--volumes", "--rmi", "local", "--timeout", "15")
