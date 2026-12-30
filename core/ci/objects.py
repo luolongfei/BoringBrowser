@@ -2,6 +2,7 @@
 """Select cacheable targets in the transitive closure of a Siso build."""
 
 import argparse
+import gzip
 import hashlib
 import json
 import re
@@ -28,7 +29,66 @@ class Partition(NamedTuple):
         return select(self.objects, part)
 
 
-def partition(lines, root="chrome"):
+def topology(edges, found, reachable):
+    """Keep only generated dependency edges in the selected build.
+
+    Object IDs come first, in partition order. The remaining nodes are
+    anonymous: no command lines, environment or source paths leave the runner.
+    """
+    nodes = found + sorted((edges.keys() & reachable) - set(found))
+    index = {name: i for i, name in enumerate(nodes)}
+    return [[index[d] for d in edges[node] if d in index] for node in nodes]
+
+
+def demand(dependencies, seeds):
+    """Propagate a bit per consumer shard, even through cycles and aliases."""
+    consumers = [0] * len(dependencies)
+    pending = []
+    for i, mask in seeds.items():
+        consumers[i] = mask
+        pending.append(i)
+    while pending:
+        i = pending.pop()
+        for dep in dependencies[i]:
+            union = consumers[dep] | consumers[i]
+            if union != consumers[dep]:
+                consumers[dep] = union
+                pending.append(dep)
+    return consumers
+
+
+def write_plan(path, groups, dependencies, count=8):
+    ids = {name: i for i, name in enumerate(groups.objects)}
+    mask = demand(
+        dependencies, {ids[x]: 1 << (i % count) for i, x in enumerate(groups.leaves)}
+    )
+    needed = [mask[ids[x]] for x in groups.common]
+    stats = {
+        "shards": count,
+        "common_by_fanout": [
+            sum(x.bit_count() == n for x in needed) for n in range(count + 1)
+        ],
+        "common_per_shard": [
+            sum(bool(x & (1 << i)) for x in needed) for i in range(count)
+        ],
+    }
+    print(json.dumps(stats))
+    with gzip.open(path, "wt", encoding="utf-8", compresslevel=4) as out:
+        json.dump(
+            dict(
+                version=1,
+                objects=groups.objects,
+                common=[ids[x] for x in groups.common],
+                deps=dependencies,
+                stats=stats,
+            ),
+            out,
+            separators=(",", ":"),
+        )
+    return stats
+
+
+def partition(lines, root="chrome", *, plan=None):
     edges = {}
     candidates = set()
     for line in lines:
@@ -59,6 +119,8 @@ def partition(lines, root="chrome"):
     found = sorted(visited & candidates)
     if not found:
         raise ValueError("no cacheable objects in target")
+    if plan is not None:
+        deps = topology(edges, found, visited)
     del visited, candidates
 
     # Start at objects, never at unrelated siblings under the build root.
@@ -81,7 +143,10 @@ def partition(lines, root="chrome"):
             pending.append(dep)
     common = [name for name in found if owners[name] is None]
     leaves = [name for name in found if owners[name] is not None]
-    return Partition(found, common, leaves)
+    result = Partition(found, common, leaves)
+    if plan is not None:
+        write_plan(plan, result, deps)
+    return result
 
 
 def cached_objects(lines, root="chrome"):
@@ -121,10 +186,17 @@ def main():
     parser.add_argument("part", help="sample, N/M, common or leaf:N/M (zero-based)")
     parser.add_argument("--out", type=Path, default=Path("out/BB"))
     parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument(
+        "--plan",
+        action="store_true",
+        help="Record the anonymous dependency graph and shard demand",
+    )
     args = parser.parse_args()
-    groups = partition(sys.stdin)
-    chosen = groups.select(args.part)
     args.report.mkdir(exist_ok=True, parents=True)
+    groups = partition(
+        sys.stdin, plan=args.report / "plan.json.gz" if args.plan else None
+    )
+    chosen = groups.select(args.part)
     summary = dict(
         total=len(groups.objects),
         common=len(groups.common),

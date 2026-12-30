@@ -2,6 +2,11 @@ name: Chromium Linux
 on:
   workflow_dispatch:
     inputs:
+      plan:
+        description: "Measure object sharing on the cached graph without compiling (use alone)"
+        required: true
+        type: boolean
+        default: false
       compile:
         description: "Attempt a clean Chromium build when at least 100 GB is free"
         required: true
@@ -20,6 +25,7 @@ jobs:
     timeout-minutes: 350
     env:
       BB_JOBS: "4"
+      BB_CACHE_BUILD: ${{ inputs.plan && !inputs.compile && !inputs.probe && '1' || '0' }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -28,8 +34,19 @@ jobs:
         run: |
           bash core/build.sh --check | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Prepare pinned Chromium source and generate GN files
-        if: inputs.compile || inputs.probe
+        if: inputs.compile || inputs.probe || inputs.plan
         uses: ./core/ci/prepare
+      - name: Measure package and object dependencies without running the compiler
+        if: inputs.plan && !inputs.compile && !inputs.probe
+        run: |
+          set -eo pipefail
+          python3 -m unittest discover -s core/ci
+          project=$PWD
+          cd "$BB_BUILD_ROOT/src"
+          report="$BB_BUILD_ROOT/report"
+          gn desc out/BB //chrome/installer/linux:stable_deb outputs > "$report/package-target.txt"
+          siso query graph -C out/BB | python3 "$project/core/ci/objects.py" 0/1 --report "$report" --plan | tee -a "$GITHUB_STEP_SUMMARY"
+          cat "$report/package-target.txt" "$report/summary.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Compile the experimental object and verify rollback
         if: inputs.probe
         env:
@@ -60,7 +77,7 @@ jobs:
           if-no-files-found: error
           retention-days: 3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always() && (inputs.compile || inputs.probe)
+        if: always() && (inputs.compile || inputs.probe || inputs.plan)
         with:
           name: chromium-build-report
           path: |

@@ -4,10 +4,11 @@
 
 | Workflow input | Work |
 | --- | --- |
-| Neither | Inspect runner resources |
+| None | Inspect runner resources |
+| `plan` alone | Check the Debian target and measure how many shared objects each shard needs. The compressed report contains object names and dependency indices only. |
 | `probe` | Compile the original C++ object, apply the [experiment](experiments/README.md), rebuild, revert and compare object hashes |
 | `compile` | Build the full `chrome` target, then inspect the stable amd64 Debian package |
-| Both | Verify the experiment, restore upstream defaults, then build |
+| `probe` and `compile` | Verify the experiment, restore upstream defaults, then build |
 
 Use a clean Ubuntu x64 machine, at least 100 GB free and a non-root user with sudo for build dependencies. [Upstream requirements](https://chromium.googlesource.com/chromium/src/+/main/docs/linux/build_instructions.md)
 

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+import gzip
 import hashlib
 import json
 import subprocess
@@ -7,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from objects import cached_objects, partition, select
+from objects import cached_objects, demand, partition, select
 
 
 def build(name, **kwargs):
@@ -19,6 +20,48 @@ def obj(name, **kwargs):
 
 
 class GraphTest(unittest.TestCase):
+    def test_dependency_plan_preserves_aliases_cycles_and_selects_only_objects(self):
+        edges = [
+            build("chrome", inputs=["obj/a.o", "obj/b.o", "obj/c.o", "obj/unshared.o"]),
+            obj("obj/a.o", implicit_inputs=["gen/api.h", "not-generated.h"]),
+            obj("obj/b.o", validation_inputs=["gen/api.h"]),
+            obj("obj/c.o", order_only_inputs=["obj/tool.o"]),
+            obj("obj/unshared.o"),
+            build("gen/api.h", inputs=["alias"]),
+            obj("obj/tool.o", extra_outputs=["alias"], inputs=["back"]),
+            build("back", inputs=["obj/tool.o"]),
+            obj("obj/unreachable.o"),
+        ]
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "plan.json.gz"
+            groups = partition(edges, plan=path)
+            self.assertEqual(groups, partition(edges))
+            with gzip.open(path, "rt") as f:
+                content = f.read()
+            for field in (
+                "not-generated",
+                "gen/api.h",
+                "clang",
+                "unreachable",
+                "test.cc",
+            ):
+                self.assertNotIn(field, content)
+            actual = json.loads(content)
+            self.assertEqual(
+                [actual["objects"][i] for i in actual["common"]], ["obj/tool.o"]
+            )
+            self.assertEqual(
+                actual["stats"]["common_per_shard"], [1, 1, 1, 0, 0, 0, 0, 0]
+            )
+            self.assertEqual(actual["stats"]["common_by_fanout"][3], 1)
+
+    def test_bit_masks_include_zero_fanout_and_deep_chains(self):
+        graph = [[i + 1] for i in range(5000)] + [[], []]
+        masks = demand(graph, {0: 1, 3200: 2})
+        self.assertEqual(
+            (masks[0], masks[4999], masks[5000], masks[5001]), (1, 3, 3, 0)
+        )
+
     def test_dependencies_and_aliases(self):
         sample = [
             build(
