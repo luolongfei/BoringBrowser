@@ -21,7 +21,7 @@ run_check "$image" /tests/test_desktop_linux.py /tests/test_browsing.py \
   /tests/test_image_limit.py /tests/test_proxy_check.py /tests/test_preference_lifecycle.py \
   /tests/test_controller.py /tests/test_proxy_browser.py /tests/test_context_proxy.py \
   /tests/test_context_routing.py /tests/test_proxy_events.py /tests/test_client_profiles.py \
-  /tests/test_client_cdp_live.py /tests/test_control_tabs_live.py \
+  /tests/test_client_cdp_live.py /tests/test_borrow_running.py /tests/test_control_tabs_live.py \
   /tests/test_window_layout_linux.py /tests/test_startup_window.py /tests/test_resources.py | tee "$report/tests.log"
 
 variant=--executable

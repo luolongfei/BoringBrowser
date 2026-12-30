@@ -34,7 +34,6 @@ const seconds = computed(() => lease.value.reconnectSeconds.value);
 const renewAfter = computed(() => heartbeatDelay(seconds.value));
 const unavailable = ref(false),
   state = ref(""),
-  image = ref(""),
   commandError = ref(""),
   heartbeatError = ref(""),
   frameError = ref(""),
@@ -42,6 +41,22 @@ const unavailable = ref(false),
   visible = ref(false),
   verified = ref(false),
   sending = ref(false);
+// Ownership describes a particular snapshot. Only the lease can authorize input.
+const currentFrame = shallowRef<{
+  src: string;
+  operatorOnly: boolean;
+  ready: boolean;
+}>();
+const frameImage = shallowRef<HTMLImageElement>();
+const image = computed(() => currentFrame.value?.src ?? "");
+// Compare against the displayed frame only. Never keep a second JPEG for polling.
+const quietAfter = 3;
+let stillFrames = 0;
+let offline = window.navigator?.onLine === false;
+function clearFrame() {
+  stillFrames = 0;
+  currentFrame.value = undefined;
+}
 interface ViewerTab {
   id: string;
   position: number;
@@ -102,7 +117,8 @@ function loseTab() {
   parkTabFocus();
   frames.stop();
   cancelWheel();
-  image.value = text.value = frameError.value = "";
+  clearFrame();
+  text.value = frameError.value = "";
   tab.value = undefined;
   missingTab.value = true;
 }
@@ -117,7 +133,8 @@ function switchTab(id: string | null) {
   parkTabFocus();
   frames.stop();
   cancelWheel();
-  image.value = text.value = frameError.value = "";
+  clearFrame();
+  text.value = frameError.value = "";
   tab.value = undefined;
   missingTab.value = false;
   targetTab = id ?? undefined;
@@ -133,9 +150,13 @@ const warning = computed(
 const controlling = computed(
   () => active() && verified.value && !!token.value && state.value === "paused",
 );
-const interactive = computed(() => controlling.value && !!image.value);
+const interactive = computed(
+  () => controlling.value && !!currentFrame.value?.ready,
+);
 const canRequest = computed(
   () =>
+    active() &&
+    !!currentFrame.value?.ready &&
     !sending.value &&
     !token.value &&
     !missingTab.value &&
@@ -151,12 +172,19 @@ const status = computed(() => {
         })
       : t("可滚动或用方向键 · 关闭画面后限时重连");
   if (controlling.value) return t("正在获取画面…");
-  if (token.value) return t("等待脚本确认暂停，确认前只能查看。");
+  if (token.value || lease.value.requesting.value) {
+    if (verified.value && currentFrame.value?.operatorOnly === false)
+      return t("等待脚本确认暂停，确认前只能查看。");
+    return t("正在确认接管，确认前只能查看。");
+  }
+  if (!currentFrame.value?.ready || !state.value) return t("正在获取画面…");
   if (state.value === "paused" || state.value === "pause_requested")
     return t("实例正在接管中。");
   if (state.value === "ended" || state.value === "expiring")
     return t("任务已结束");
-  return t("只读查看 · 自动化继续运行");
+  return currentFrame.value.operatorOnly
+    ? t("只读查看 · 申请接管后可操作")
+    : t("只读查看 · 自动化继续运行");
 });
 let generation = 0,
   lastFrame = 0,
@@ -239,6 +267,8 @@ const renewal = viewerPoll(
       renewAfter.value,
     ),
   (data) => {
+    if (data.state !== "paused" && data.state !== "pause_requested")
+      throw new Error();
     heartbeatError.value = "";
     lease.value.renew(data.reconnectSeconds);
     verified.value = true;
@@ -265,6 +295,7 @@ const frames = viewerPoll(
       state: string;
       tab?: ViewerTab;
       pendingControl?: boolean;
+      operatorOnly?: boolean;
     }>(
       "snapshot",
       { tabs: true, ...(targetTab ? { tabId: targetTab } : {}) },
@@ -284,6 +315,37 @@ const frames = viewerPoll(
           selected.position > selected.count))
     )
       return loseTab();
+    if (typeof snap.image !== "string" || !snap.image) throw new Error();
+    const src = "data:image/jpeg;base64," + snap.image;
+    const phase = snap.pendingControl ? "pause_requested" : snap.state;
+    const preview =
+      snap.operatorOnly === true &&
+      phase === "running" &&
+      active() &&
+      !offline &&
+      !token.value &&
+      !lease.value.requesting.value &&
+      !sending.value &&
+      !warning.value;
+    const prior = tab.value;
+    const unchanged =
+      preview &&
+      selected &&
+      prior?.id === selected.id &&
+      prior.count === selected.count &&
+      prior.position === selected.position &&
+      prior.previous === selected.previous &&
+      prior.next === selected.next &&
+      currentFrame.value?.operatorOnly &&
+      currentFrame.value.ready &&
+      image.value === src;
+    if (!preview || !selected) stillFrames = 0;
+    else stillFrames = unchanged ? Math.min(quietAfter, stillFrames + 1) : 1;
+    // Preserve the decoded page and its input focus during regular refreshes.
+    // Identical pixels do not trigger another native load event.
+    const ready =
+      !!currentFrame.value?.ready &&
+      (state.value === phase || image.value === src);
     tab.value = selected;
     targetTab = selected?.id;
     if (
@@ -291,36 +353,82 @@ const frames = viewerPoll(
       !snap.pendingControl &&
       ["running", "ended", "expiring"].includes(snap.state)
     ) {
-      // Automation has resumed. Keep this frame as the first read-only snapshot.
+      // The lease has ended. Keep this frame as the first read-only snapshot.
       lease.value.clear(token.value);
       frames.schedule();
     }
     lastFrame = performance.now();
-    state.value = snap.pendingControl ? "pause_requested" : snap.state;
-    image.value = "data:image/jpeg;base64," + snap.image;
-    retryDelay = 0;
-    frameError.value = "";
+    state.value = phase;
+    if (!unchanged)
+      currentFrame.value = {
+        src,
+        operatorOnly: snap.operatorOnly === true,
+        ready,
+      };
   },
-  (error) => {
-    image.value = "";
-    retryDelay = Math.min(15000, retryDelay * 2 || 1500);
-    failed(error, frameError);
-  },
+  frameFailed,
   () =>
     active() && !sending.value && !missingTab.value
-      ? retryDelay || (token.value ? 800 : 1500)
+      ? retryDelay ||
+        (token.value ? 800 : stillFrames >= quietAfter ? 3000 : 1500)
       : undefined,
 );
+
+function frameFailed(error: unknown) {
+  clearFrame();
+  retryDelay = Math.min(15000, retryDelay * 2 || 1500);
+  failed(error, frameError);
+}
+
+function resumePreview() {
+  const wasQuiet = stillFrames >= quietAfter;
+  stillFrames = 0;
+  if (wasQuiet) frames.schedule(offline ? undefined : 0);
+}
+function wentOffline() {
+  offline = true;
+  resumePreview();
+  cancelWheel();
+}
+function imageResult(event: Event) {
+  const node = frameImage.value;
+  const frame = currentFrame.value;
+  if (event.type === "load" && frame?.ready) return;
+  if (
+    !node ||
+    !frame ||
+    node !== event.currentTarget ||
+    !node.complete ||
+    node.src !== frame.src
+  )
+    return;
+  // The same <img> can already be showing a newer frame when an error arrives.
+  if (event.type === "error") {
+    if (node.naturalWidth) return;
+    frameFailed(new Error());
+    frames.schedule();
+  } else if (node.naturalWidth) {
+    currentFrame.value = { ...frame, ready: true };
+    frameError.value = "";
+    if (retryDelay) {
+      retryDelay = 0;
+      frames.schedule();
+    }
+  }
+}
 
 // A LAN service may still work while the OS reports no internet connectivity.
 // Retry reads on reconnection without replaying a command or delaying a lease.
 function online() {
+  offline = false;
+  resumePreview();
   if (!active()) return;
   if (heartbeatError.value) renewal.schedule(0);
   if (frameError.value) frames.schedule(0);
 }
 function refresh() {
   if (!active() || sending.value) return;
+  stillFrames = 0;
   if (heartbeatError.value) renewal.schedule(0);
   void frames.start();
 }
@@ -334,7 +442,8 @@ watch(
     cancelInput();
     resetConnection();
     verified.value = false;
-    state.value = image.value = text.value = "";
+    clearFrame();
+    state.value = text.value = "";
     if (token.value) void renewal.start();
     frames.schedule(0);
   },
@@ -347,6 +456,7 @@ async function send(op: string, body: Record<string, unknown> = {}) {
     if (!canRequest.value) return;
   } else if (op === "release" ? !token.value : !interactive.value) return;
   if (op === "text" && !body.text) return;
+  stillFrames = 0;
   const turn = generation;
   const owner = lease.value;
   const ticket = token.value;
@@ -641,7 +751,8 @@ function suspend() {
   frames.stop();
   cancelInput();
   resetConnection();
-  state.value = image.value = "";
+  clearFrame();
+  state.value = "";
   verified.value = false;
 }
 function visibilityChanged() {
@@ -673,7 +784,7 @@ watch(
 );
 onMounted(() => {
   window.addEventListener("online", online);
-  window.addEventListener("offline", cancelWheel);
+  window.addEventListener("offline", wentOffline);
   window.addEventListener("blur", cancelWheel);
   window.visualViewport?.addEventListener("resize", viewportChanged);
   document.addEventListener("visibilitychange", visibilityChanged);
@@ -681,7 +792,7 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
   window.removeEventListener("online", online);
-  window.removeEventListener("offline", cancelWheel);
+  window.removeEventListener("offline", wentOffline);
   window.removeEventListener("blur", cancelWheel);
   window.visualViewport?.removeEventListener("resize", viewportChanged);
   document.removeEventListener("visibilitychange", visibilityChanged);
@@ -777,15 +888,25 @@ onBeforeUnmount(() => {
     <p v-if="warning" class="viewer-error" role="alert">
       <PhWarningCircle :size="17" aria-hidden="true" />{{ warning }}
     </p>
-    <div v-if="!unavailable" class="screen" data-co-no-drawer-swipe="true">
+    <div
+      v-if="!unavailable"
+      class="screen"
+      data-co-no-drawer-swipe="true"
+      @pointerdown.capture.passive="resumePreview"
+      @wheel.capture.passive="resumePreview"
+      @keydown.capture="resumePreview"
+    >
       <img
         v-if="image"
+        ref="frameImage"
         :key="tab?.id"
         :src="image"
         :class="{ interactive, swipe: interactive && !!tab && !zoomed }"
         :tabindex="interactive ? 0 : undefined"
         :alt="t('实时浏览器画面')"
         draggable="false"
+        @load="imageResult"
+        @error="imageResult"
         @click="click"
         @wheel="wheel"
         @pointerdown="startTouch"

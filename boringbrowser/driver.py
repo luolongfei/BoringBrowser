@@ -14,7 +14,7 @@ from pathlib import Path
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
-from ._lifecycle import acquire_context, protected, rollback
+from ._lifecycle import acquire_context, exit_scope, protected, rollback
 from .browsing import (
     configure_context,
     launch_options,
@@ -156,6 +156,8 @@ class Session:
         self._remote_routes = set()
         self.stack.push_async_callback(self._close_routes)
         self.control = None
+        # Only an explicit operator launch can skip a program checkpoint.
+        self.control_source = None
         self.control_lock = asyncio.Lock()
         self.paused_until = None
         self.timeout_task = None
@@ -424,6 +426,7 @@ class Session:
         """Cooperative boundary before an automated step."""
         generation = self.id
         if self.phase == "pause_requested":
+            self.control_source = "automation"
             # A confirmed human handoff claims the task, even if it is
             # released before the initial connection ticket expires.
             self.attachment_pending = False
@@ -435,6 +438,7 @@ class Session:
             self.ready.clear()
         await self.ready.wait()
         check(self.phase == "running" and generation == self.id, "task_ended", 409)
+        self.control_source = "automation"
 
     async def finish(self):
         if self.mode != "resident":
@@ -473,8 +477,8 @@ class Session:
     async def __aenter__(self):
         return self
 
-    async def __aexit__(self, *_):
-        await self.finish()
+    async def __aexit__(self, _type, failure, _traceback):
+        await exit_scope(self.finish(), failure)
 
 
 def _capacity_limit(value, name, code):
@@ -550,13 +554,13 @@ class Driver:
         if self.idle_seconds is None:
             try:
                 await self._ensure_runtime()
-            except BaseException:
-                await self.close()
+            except BaseException as failure:
+                await rollback(self.close(), failure)
                 raise
         return self
 
-    async def __aexit__(self, *_):
-        await self.close()
+    async def __aexit__(self, _type, failure, _traceback):
+        await exit_scope(self.close(), failure)
 
     def _cancel_idle(self):
         if self._timer is not None:

@@ -1,0 +1,107 @@
+# 借用运行中的浏览器
+
+[English](sdk.en.md) · **简体中文**
+
+使用 0.3.7 SDK 和[共享驱动](deployment.md)。设置 `BB_API_KEY`，服务地址 `BB_API_URL` 默认是 `http://127.0.0.1:8831`。无需 Web 后台。
+
+先不带参数运行脚本。每行显示环境 `id` 和本次启动的 `instanceId`。从同一行复制两项，分别填入下方命令的 `ID` 和 `INSTANCE_ID`。
+
+| 操作 | 效果 |
+| --- | --- |
+| `pages` | 用 Playwright 统计默认上下文的页面数，退出只断开连接 |
+| `cdp` | Python 直接统计 CDP 页面目标，范围可能包含其他上下文 |
+| `finish` | 结束任务，临时和持久化实例停止，常驻实例保留 |
+| `stop` | 关闭指定实例，含常驻实例，无需连接 CDP |
+
+环境重启后，旧 `instanceId` 会触发 `instance_changed`。重新核对列表，勿自动改用新实例。人工接管不会更改实例 ID，显式结束前请确认使用权。
+
+## Python
+
+保存为 `active.py`。运行 `python active.py` 查看列表，再运行 `python active.py pages ID INSTANCE_ID`。将 `pages` 换成 `cdp` 可免去客户端 Playwright 进程。
+
+```python
+import asyncio
+import os
+import sys
+
+from boringbrowser import Client
+
+
+async def main():
+    url = os.getenv("BB_API_URL", "http://127.0.0.1:8831")
+    async with Client(url, os.environ["BB_API_KEY"]) as api:
+        if len(sys.argv) == 1:
+            for row in await api.instances():
+                print(row["id"], row["instanceId"])
+            return
+
+        if len(sys.argv) != 4 or not all(sys.argv[1:]):
+            raise SystemExit("Pass an action, id and instanceId")
+        action, env, instance = sys.argv[1:]
+        ref = {"id": env, "instanceId": instance}
+        if action == "pages":
+            async with api.connection(env, instance_id=instance) as session:
+                await session.checkpoint()
+                print(len(session.context.pages))
+        elif action == "cdp":
+            async with api.cdp_connection(env, instance_id=instance) as link:
+                await link.checkpoint()
+                result = await link.send("Target.getTargets")
+                print(sum(t["type"] == "page" for t in result["targetInfos"]))
+        elif action == "finish":
+            await api.finish(ref)
+        elif action == "stop":
+            await api.stop(ref)
+        else:
+            raise SystemExit("Use pages, cdp, finish or stop")
+
+
+asyncio.run(main())
+```
+
+在 `task` 或 `cdp_task` 中，同一客户端成功对同一实例执行 `stop` 或 `finish` 后，退出时不会再次发送 `finish`。
+
+## Node.js
+
+[构建 SDK](../sdk/node/README.md) 后，将脚本保存为 `sdk/node/active.mjs`。在该目录运行 `node active.mjs` 查看列表，再运行 `node active.mjs pages ID INSTANCE_ID`。
+
+```js
+import { Client } from "./dist/index.js";
+
+const client = Client.remote(
+  process.env.BB_API_URL ?? "http://127.0.0.1:8831",
+  process.env.BB_API_KEY,
+);
+const [action, id, instanceId] = process.argv.slice(2);
+try {
+  if (action === undefined) {
+    for (const row of await client.instances()) {
+      console.log(row.id, row.instanceId);
+    }
+  } else if (process.argv.length !== 5 || !id || !instanceId) {
+    throw new Error("Pass an action, id and instanceId");
+  } else if (action === "stop") {
+    await client.stop({ id, instanceId });
+  } else if (action === "pages" || action === "finish") {
+    await client.withConnection(
+      id,
+      async (session) => {
+        if (action === "finish") return session.finish();
+        await session.checkpoint();
+        console.log(session.context.pages().length);
+      },
+      { instanceId },
+    );
+  } else {
+    throw new Error("Use pages, finish or stop");
+  }
+} finally {
+  await client.close();
+}
+```
+
+Node 的 `finish` 通过借用的会话执行。每个实例同时只允许一个 CDP 连接。先断开原连接，再借用。退出借用或任务后再关闭客户端。
+
+在 `client.task` 回调里，同一客户端通过 `session.stop()`、`session.finish()` 或 `client.stop(row)` 成功结束原实例后，可以立即启动替代实例。旧任务退出时只断开连接。
+
+参见[启动与自动清理](api.md#http)。

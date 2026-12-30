@@ -366,3 +366,32 @@ async def test_waiting_viewer_does_not_own_a_different_tabs_capture(cancel):
                 await waiting
             b.screenshot.assert_not_awaited()
             s.context.pages[1].screenshot.assert_not_awaited()
+
+
+async def test_operator_snapshot_follows_program_claim_and_rejects_input_after_release():
+    s = Viewer()
+    s.phase, s.control, s.control_source = "running", None, "operator"
+    s.connections, s.ready = set(), asyncio.Event()
+    s.ready.set()
+    pending = await control(s, "request", {"deferUntilHeartbeat": True}, 30)
+    frame = await s.snapshot()
+    assert frame["operatorOnly"] and frame["pendingControl"]
+    assert frame["state"] == "running"
+    page = s.page
+    key = {"ticket": pending["ticket"], "key": "PageDown", "tabId": frame["tab"]["id"]}
+    with pytest.raises(Error, match="pause_not_confirmed"):
+        await control(s, "key", key, 30)
+    assert (await s.send("heartbeat"))["state"] == "paused"
+    await control(s, "key", key, 30)
+    page.keyboard.press.assert_awaited_once_with("PageDown")
+    await s.send("release")
+    with pytest.raises(Error, match="control_expired"):
+        await control(s, "key", key, 30)
+    assert (await s.snapshot())["operatorOnly"]
+
+    async def attach(**_):
+        s.control_source = "automation"
+        return b"attached"
+
+    page.screenshot.side_effect = attach
+    assert "operatorOnly" not in await s.snapshot()

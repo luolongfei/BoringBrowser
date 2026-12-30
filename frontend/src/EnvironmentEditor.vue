@@ -6,6 +6,7 @@ import {
   onBeforeUnmount,
   onMounted,
   ref,
+  useId,
   watch,
 } from "vue";
 import {
@@ -100,6 +101,7 @@ const newGroup = ref<{ name: string; error: string }>();
 const creatingGroup = ref(false);
 const proxyFields = ref<InstanceType<typeof ProxyFields>>();
 const cookieFields = ref<InstanceType<typeof CookieFields>>();
+const cookiePrefix = useId();
 const metaReady = ref(false);
 const saveBlocked = ref(false);
 let createToken: string | undefined;
@@ -205,6 +207,7 @@ function makeDraft(e?: Env) {
     invalidNumbers: {} as Partial<Record<NumberField, string>>,
     cookieRows: [{ text: "", hostname: "" }],
     clearCookies: false,
+    replaceCookies: false,
   };
 }
 const draft = ref(makeDraft(props.selected));
@@ -372,6 +375,31 @@ function controls(area: HTMLElement) {
       el.getClientRects().length,
   );
 }
+// A mobile keyboard can shrink just the visual viewport, leaving the drawer
+// unchanged. Only move the focused error, never a page the user has zoomed.
+function fitError() {
+  const viewport = window.visualViewport;
+  const root = scroller.value;
+  const field = document.activeElement;
+  if (
+    !viewport ||
+    viewport.scale !== 1 ||
+    !invalid.value ||
+    !root ||
+    !field ||
+    field.id !== invalid.value ||
+    !root.contains(field)
+  )
+    return;
+  const area = root.getBoundingClientRect(),
+    input = field.getBoundingClientRect();
+  const top = Math.max(area.top, viewport.offsetTop);
+  const bottom = Math.min(area.bottom, viewport.offsetTop + viewport.height);
+  if (bottom <= top) return;
+  if (input.top < top) root.scrollTop += input.top - top;
+  else if (input.bottom > bottom)
+    root.scrollTop += Math.min(input.bottom - bottom, input.top - top);
+}
 // Ant can finish resizing the drawer after the form returns from privacy mode.
 watch(scroller, (root, _, cleanup) => {
   if (!root) return;
@@ -383,12 +411,21 @@ watch(scroller, (root, _, cleanup) => {
       !active.closest("dialog")
     )
       active.scrollIntoView({ block: "nearest" });
+    fitError();
     navigateOnScroll();
   });
   observer.observe(root);
-  cleanup(() => observer.disconnect());
+  window.visualViewport?.addEventListener("resize", fitError);
+  cleanup(() => {
+    observer.disconnect();
+    window.visualViewport?.removeEventListener("resize", fitError);
+  });
 });
-// Privacy mode unmounts the form. Keep positions only, never detached fields or values.
+// Unlocked account fields will be gone when the form returns. Exclude them
+// from both position counts, never storing detached inputs or their values.
+function restorableControls(root: HTMLElement) {
+  return controls(root).filter((el) => !el.closest("[data-account-reveal]"));
+}
 let position:
   | { width: number; offset: number; field: number; expanded: boolean[] }
   | undefined;
@@ -405,7 +442,7 @@ watch(masked, async (hidden) => {
     const area = section(tab.value);
     if (root && area) {
       // A visible field can belong to the next section after a resize.
-      const fields = controls(root);
+      const fields = restorableControls(root);
       const active = fields.indexOf(focused as HTMLElement);
       const rect = fields[active]?.getBoundingClientRect();
       const bounds = root.getBoundingClientRect();
@@ -421,6 +458,7 @@ watch(masked, async (hidden) => {
     return;
   }
   await nextTick();
+  if (masked.value) return;
   const saved = position;
   position = undefined;
   const root = scroller.value;
@@ -429,7 +467,14 @@ watch(masked, async (hidden) => {
   root.querySelectorAll("details").forEach((el, i) => {
     el.open = saved?.expanded[i] ?? false;
   });
-  const field = controls(root)[saved?.field ?? -1];
+  const focused = document.activeElement;
+  if (
+    focused &&
+    focused !== document.body &&
+    focused !== root.closest(".ant-drawer")
+  )
+    return;
+  const field = restorableControls(root)[saved?.field ?? -1];
   jump(tab.value, saved?.width === window.innerWidth ? saved.offset : 4);
   (field ?? activeTab())?.focus({ preventScroll: true });
 });
@@ -550,14 +595,36 @@ async function report(message: string, index?: number, field?: string) {
   error.value = message;
   invalid.value = field || "";
   await nextTick();
+  if (
+    masked.value ||
+    controller.signal.aborted ||
+    error.value !== message ||
+    invalid.value !== (field || "") ||
+    newGroup.value ||
+    urlPaste.value
+  )
+    return;
+  // The parent owns both operations: jumping after a child focuses a late
+  // Cookie row would scroll the invalid input out of the viewport again.
   if (index !== undefined) jump(index);
-  if (field) {
-    const control = document.getElementById(field);
-    const section = control?.closest("details");
-    if (section) section.open = true;
-    control?.focus();
-  } else if (index === undefined)
-    document.getElementById("editor-error")?.focus();
+  const control = field && document.getElementById(field);
+  if (
+    !control ||
+    !scroller.value?.contains(control) ||
+    control.matches(":disabled")
+  ) {
+    document.getElementById("editor-error")?.focus({ preventScroll: true });
+    return;
+  }
+  for (
+    let fold = control.closest("details");
+    fold;
+    fold = fold.parentElement?.closest("details") ?? null
+  )
+    fold.open = true;
+  control.focus();
+  control.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  fitError();
 }
 function clearError() {
   if (!saveBlocked.value) error.value = "";
@@ -698,12 +765,16 @@ function dropDeletedRoute() {
   const id = selectedProxyId(draft.value);
   meta.value.proxies = meta.value.proxies.filter((item) => item.id !== id);
 }
+function proxyIssue() {
+  return proxyFields.value
+    ? proxyFields.value.validate()
+    : validateProxyDraft(draft.value);
+}
 async function checkProxy() {
   if (loading.value || masked.value) return;
   clearError();
-  const issue =
-    proxyFields.value?.validate() ?? validateProxyDraft(draft.value)?.message;
-  if (issue) return report(t(issue), 2);
+  const issue = proxyIssue();
+  if (issue) return report(t(issue.message), 2, issue.field);
   if (!meta.value.canCheckProxy)
     return report(t("需先配置自有检测地址 BB_PROXY_CHECK_URL。"), 2);
   operation.value = "check";
@@ -721,7 +792,11 @@ async function checkProxy() {
       n: Math.round(elapsedMs),
     });
   } catch (e) {
-    if (e instanceof ApiError && e.code === "proxy_missing") dropDeletedRoute();
+    if (e instanceof ApiError && e.code === "proxy_missing") {
+      dropDeletedRoute();
+      operation.value = undefined;
+      return report(e.message, 2, "proxy-source");
+    }
     await report((e as Error).message, 2);
   } finally {
     operation.value = undefined;
@@ -770,10 +845,9 @@ async function save() {
   if (addresses.length > maxStartUrls)
     return report(t("最多填写 12 个启动网址。"), 0, "urls");
   const cookieError = cookieFields.value?.validate();
-  if (cookieError) return report(t(cookieError), 1);
-  const proxyError =
-    proxyFields.value?.validate() ?? validateProxyDraft(draft.value)?.message;
-  if (proxyError) return report(t(proxyError), 2);
+  if (cookieError) return report(t(cookieError.message), 1, cookieError.field);
+  const proxyError = proxyIssue();
+  if (proxyError) return report(t(proxyError.message), 2, proxyError.field);
   if (draft.value.invalidImageLimit !== undefined)
     return report(t("拦截阈值须为 0 至 2097151 的整数。"), 3, "image-limit");
   const settings = { ...startup };
@@ -870,6 +944,9 @@ async function save() {
         return report(err.message, 2, "proxy-source");
       }
       if (err.code === "invalid_url") return report(err.message, 0, "urls");
+      if (err.code === "invalid_platform")
+        return report(err.message, 0, "env-platform");
+      if (err.code === "invalid_account") return report(err.message, 0);
       if (err.code === "invalid_cookies") return report(err.message, 1);
       if (
         err.code === "invalid_proxy" ||
@@ -896,6 +973,7 @@ async function save() {
     :title="selected ? t('编辑环境') : t('新建环境')"
     :busy="loading || creatingGroup"
     :dirty="dirty"
+    @closing="cookieFields?.cancelBackup()"
     @dismiss="emit('dismiss')"
   >
     <template v-if="selected" #titleActions>
@@ -1060,6 +1138,7 @@ async function save() {
                   <AInput
                     id="env-platform"
                     v-model:value="draft.platform"
+                    v-bind="fieldState('env-platform')"
                     :maxlength="128"
                     list="profile-sites"
                     :placeholder="t('平台名称或域名')"
@@ -1072,6 +1151,8 @@ async function save() {
                   :draft="draft"
                   :selected="selected"
                   :disabled="loading"
+                  :invalid="invalid === 'platform-user'"
+                  @keep="invalid === 'platform-user' && clearError()"
                 />
                 <div class="preference">
                   <label for="env-mode">{{ t("生命周期") }}</label>
@@ -1154,7 +1235,9 @@ async function save() {
               <div class="editor-card">
                 <CookieFields
                   ref="cookieFields"
+                  :input-prefix="cookiePrefix"
                   :draft="draft"
+                  :invalid="invalid"
                   :saved-count="selected?.pendingCookieCount ?? 0"
                   :disabled="loading"
                   @clear-error="clearError"

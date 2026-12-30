@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 <script setup lang="ts">
 import { submitOnEnter } from "./keyboard";
-import { ref, onBeforeUnmount, onMounted } from "vue";
+import { ref, nextTick, onBeforeUnmount, onMounted } from "vue";
 import {
   Button as AButton,
   Input as AInput,
@@ -16,7 +16,10 @@ const props = defineProps<{
   selected?: Env;
   draft: { account: Account; accountMode: "keep" | "replace" | "clear" };
   disabled: boolean;
+  invalid: boolean;
 }>();
+const emit = defineEmits<{ keep: [] }>();
+const accountState = ref<HTMLElement>();
 const challenge = ref(false);
 const password = ref("");
 const waiting = ref(false);
@@ -48,9 +51,20 @@ function cancel() {
 }
 onBeforeUnmount(cancel);
 function edit(mode: "replace" | "keep" | "clear") {
+  if (props.disabled) return;
+  const restoring = mode === "keep" && props.draft.accountMode === "replace";
   lock();
   props.draft.account = {};
   props.draft.accountMode = mode;
+  if (restoring) {
+    emit("keep");
+    nextTick(() => {
+      if (document.activeElement === document.body)
+        accountState.value
+          ?.querySelector<HTMLButtonElement>(".replace-account")
+          ?.focus();
+    });
+  }
 }
 async function unlock() {
   if (waiting.value || !password.value || !props.selected) return;
@@ -80,6 +94,7 @@ async function unlock() {
 <template>
   <div
     v-if="selected?.hasAccount && draft.accountMode !== 'replace'"
+    ref="accountState"
     class="account-state full"
   >
     <div class="account-controls">
@@ -100,15 +115,18 @@ async function unlock() {
         <AButton size="small" @click="revealed ? lock() : (challenge = true)">{{
           revealed ? t("隐藏敏感信息") : t("查看账号")
         }}</AButton>
-        <AButton size="small" @click="edit('replace')">{{
-          t("替换账号")
-        }}</AButton>
+        <AButton
+          class="replace-account"
+          size="small"
+          @click="edit('replace')"
+          >{{ t("替换账号") }}</AButton
+        >
         <AButton size="small" danger @click="edit('clear')">{{
           t("移除账号")
         }}</AButton>
       </template>
     </div>
-    <div class="fields" v-if="revealed">
+    <div class="fields" v-if="revealed" data-account-reveal>
       <div class="preference">
         <label for="saved-username">{{ t("平台用户名") }}</label><AInput
           id="saved-username"
@@ -140,6 +158,8 @@ async function unlock() {
       <label for="platform-user">{{ t("平台用户名") }}</label>
       <AInput
         id="platform-user"
+        :aria-invalid="invalid"
+        :aria-describedby="invalid ? 'editor-error' : undefined"
         autocomplete="off"
         :maxlength="1024"
         v-model:value="draft.account.username"

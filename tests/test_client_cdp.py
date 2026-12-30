@@ -364,3 +364,52 @@ async def test_malformed_guard_cannot_downgrade_to_unconditional_stop(relay, inv
         "/v1/start", id="local", requireAttachment=True
     )
     assert not relay.requests
+
+
+@pytest.mark.parametrize("method", ["stop", "finish"])
+@pytest.mark.parametrize("guard", [True, False])
+async def test_successful_explicit_end_finishes_only_that_scope(relay, method, guard):
+    client = relay.api
+    if guard:
+        relay.info["startId"] = "2" * 32
+    async with client.cdp_task("local") as session:
+        session.info.update(id="mutated", instanceId="another")
+        await getattr(client, method)(session.info)
+    assert client.call.await_args_list == [
+        call("/v1/start", id="local", requireAttachment=True),
+        call("/v1/" + method, **OWNER),
+    ]
+    assert not client._unfinished
+
+
+@pytest.mark.parametrize("other", [True, False])
+async def test_unrelated_or_failed_stop_never_suppresses_cleanup(relay, other):
+    client = relay.api
+    start = "a" * 32
+    relay.info["startId"] = start
+    client.call.side_effect = [
+        relay.info,
+        {} if other else Error("instance_changed", 409),
+        Error("not_running", 409),
+    ]
+    with pytest.raises(Error, match="not_running"):
+        async with client.cdp_task("local") as session:
+            if other:
+                await client.stop({"id": "local", "instanceId": "previous"})
+            else:
+                with pytest.raises(Error, match="instance_changed"):
+                    await client.stop(session)
+    assert client.call.await_args_list[-1] == call(
+        "/v1/finish", **OWNER, ifStartId=start
+    )
+    assert not client._unfinished
+
+
+async def test_stop_then_callback_failure_preserves_original_failure(relay):
+    client = relay.api
+    with pytest.raises(RuntimeError, match="callback"):
+        async with client.cdp_task("local") as session:
+            await client.stop(session)
+            raise RuntimeError("callback")
+    assert client.call.await_count == 2
+    assert not client._unfinished

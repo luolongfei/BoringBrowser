@@ -143,6 +143,10 @@ class Relay:
         return result
 
     async def __aenter__(self):
+        if not self.url:
+            check(self.host == "127.0.0.1", "public_cdp_url_required")
+        context = tls()
+
         async def protect(request, response):
             response.headers["Cache-Control"] = "no-store"
             response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
@@ -158,12 +162,12 @@ class Relay:
             )
         self.runner = web.AppRunner(app, access_log=None)
         await self.runner.setup()
-        site = web.TCPSite(self.runner, self.host, self.port, ssl_context=tls())
+        site = web.TCPSite(self.runner, self.host, self.port, ssl_context=context)
         await site.start()
         self.port = self.runner.addresses[0][1]
         if not self.url:
-            check(self.host == "127.0.0.1", "public_cdp_url_required")
-            self.url = f"ws://127.0.0.1:{self.port}"
+            scheme = "wss" if context is not None else "ws"
+            self.url = f"{scheme}://127.0.0.1:{self.port}"
         return self
 
     async def __aexit__(self, *exc):
@@ -246,6 +250,7 @@ class Relay:
                     asyncio.create_task(pipe(upstream, downstream)),
                 ]
                 s.connections.add(downstream)
+                s.control_source = "automation"
                 owner = getattr(s, "start_owner", None)
                 if owner is not None:
                     # Issuing a second ticket or looking up its URL is not a
@@ -312,6 +317,7 @@ def unix_app(api, keys):
         # A delivery failure must not interrupt a committed stop or data edit.
         if req.path in (
             "/v1/start",
+            "/v1/console/start",
             "/browser/open",
             "/v1/checkpoint",
             "/v1/ack-pause",

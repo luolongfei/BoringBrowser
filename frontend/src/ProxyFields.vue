@@ -68,7 +68,6 @@ const savedAuth = computed(
       !!props.draft.server &&
       props.selected?.proxy?.authenticated),
 );
-const errorField = ref("");
 const badPaste = computed(() => props.draft.proxyFields.badPaste);
 const protocols = computed(() => [
   { label: t("直连"), value: "direct" },
@@ -108,7 +107,6 @@ const sources = computed(() => {
 
 function clearError() {
   copyFallback.value = "";
-  errorField.value = "";
   emit("clearError");
 }
 function openWithEnter(event: KeyboardEvent) {
@@ -200,34 +198,22 @@ function paste(event: ClipboardEvent | DragEvent) {
   event.preventDefault();
   if (text) importAddress(text);
 }
-function state(id: ProxyIssue["field"]) {
-  const invalid =
-    (badPaste.value ? "server" : errorField.value || props.invalid) === id;
+function state(id: ProxyIssue["field"] | "proxy-source") {
+  const pasted = badPaste.value && id === "server";
+  const invalid = pasted || props.invalid === id;
   return {
     "aria-invalid": invalid,
     "aria-describedby": invalid
-      ? badPaste.value
+      ? pasted
         ? "proxy-paste-error"
         : "editor-error"
       : "proxy-help",
   };
 }
-function validate(): string {
-  if (missing.value) {
-    nextTick(() =>
-      root.value?.querySelector<HTMLElement>("#proxy-source")?.focus(),
-    );
-    return "代理已删除，请重新选择。";
-  }
-  const issue = validateProxyDraft(props.draft);
-  errorField.value = issue?.field ?? "";
-  if (issue) {
-    nextTick(() =>
-      root.value?.querySelector<HTMLElement>("#" + issue.field)?.focus(),
-    );
-    return issue.message;
-  }
-  return "";
+function validate() {
+  if (missing.value)
+    return { field: "proxy-source", message: "代理已删除，请重新选择。" };
+  return validateProxyDraft(props.draft);
 }
 defineExpose({ validate });
 </script>
@@ -238,6 +224,7 @@ defineExpose({ validate });
       <label for="proxy-source">{{ t("代理来源") }}</label>
       <ASelect
         id="proxy-source"
+        v-bind="state('proxy-source')"
         :value="source"
         :options="sources"
         :disabled="disabled"

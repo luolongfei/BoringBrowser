@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
 <script setup lang="ts">
-import { computed, nextTick, ref, useId, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, useId, watch } from "vue";
 import {
   Button as AButton,
   Input as AInput,
@@ -8,6 +8,7 @@ import {
 } from "ant-design-vue";
 import { PhPlus } from "@phosphor-icons/vue";
 import { t } from "./i18n";
+import Modal from "./Modal.vue";
 import {
   maxCookieGroups,
   parseCookieRows,
@@ -17,42 +18,70 @@ import {
 } from "./cookieFields";
 
 const props = defineProps<{
-  draft: CookieDraft;
+  draft: CookieDraft & { replaceCookies: boolean };
   savedCount: number;
   disabled: boolean;
+  invalid?: string;
+  inputPrefix?: string;
 }>();
 const emit = defineEmits<{ clearError: [] }>();
 const root = ref<HTMLElement>();
-const prefix = useId();
+// Keep error associations across a privacy remount of the same editor.
+const prefix = props.inputPrefix ?? useId();
 const hasInput = computed(() =>
   props.draft.cookieRows.some((row) => row.text.trim() || row.hostname.trim()),
 );
-const replacing = ref(hasInput.value);
-const invalid = ref<CookieIssue>();
+// An empty replacement must survive a privacy remount until explicitly cancelled.
+const replacing = computed(() => props.draft.replaceCookies || hasInput.value);
+const backupIssue = ref<CookieIssue>();
 const notice = ref("");
+const backupCount = ref(0);
 let revision = 0;
 
-function changed() {
+function cancelBackup() {
   revision++;
+  backupCount.value = 0;
+}
+onBeforeUnmount(cancelBackup);
+function changed() {
+  cancelBackup();
   notice.value = "";
-  invalid.value = undefined;
+  backupIssue.value = undefined;
   emit("clearError");
 }
+watch(() => props.draft, changed, { flush: "sync" });
 watch(
-  () => props.draft,
-  () => {
-    replacing.value = hasInput.value;
-    changed();
-  },
-);
-watch(
-  () => props.disabled,
-  () => revision++,
+  [
+    () => props.disabled,
+    () => props.savedCount,
+    () => props.draft.clearCookies,
+    () => props.draft.replaceCookies,
+    () => props.draft.cookieRows,
+  ],
+  cancelBackup,
+  { deep: true, flush: "sync" },
 );
 
+function fieldId(index: number, key: keyof CookieRow) {
+  return `${prefix}-${key}-${index}`;
+}
+function fieldState(index: number, key: keyof CookieRow) {
+  const id = fieldId(index, key);
+  const local =
+    backupIssue.value?.index === index && backupIssue.value.field === key;
+  return {
+    id,
+    "aria-invalid": local || props.invalid === id,
+    "aria-describedby": local
+      ? prefix + "-notice"
+      : props.invalid === id
+        ? "editor-error"
+        : undefined,
+  };
+}
 function field(index: number, key: keyof CookieRow) {
   return root.value?.querySelector<HTMLInputElement | HTMLTextAreaElement>(
-    `[id="${prefix}-${key}-${index}"]`,
+    `[id="${fieldId(index, key)}"]`,
   );
 }
 function focus(index: number, key: keyof CookieRow = "text") {
@@ -60,14 +89,14 @@ function focus(index: number, key: keyof CookieRow = "text") {
 }
 function replace() {
   changed();
-  replacing.value = true;
+  props.draft.replaceCookies = true;
   focus(0);
 }
 function reset(remove = false) {
   changed();
   props.draft.cookieRows = [{ text: "", hostname: "" }];
   props.draft.clearCookies = remove;
-  replacing.value = false;
+  props.draft.replaceCookies = false;
   if (!props.savedCount) focus(0);
 }
 function add() {
@@ -114,36 +143,74 @@ async function paste(index: number) {
 
 function checked() {
   const result = parseCookieRows(props.draft.cookieRows);
-  invalid.value = !Array.isArray(result)
-    ? result
-    : props.savedCount && replacing.value && !result.length
-      ? { index: 0, field: "text", message: "请填写 Cookie，或取消替换。" }
-      : undefined;
-  if (invalid.value) focus(invalid.value.index, invalid.value.field);
+  if (
+    Array.isArray(result) &&
+    props.savedCount &&
+    replacing.value &&
+    !result.length
+  )
+    return {
+      index: 0,
+      field: "text",
+      message: "请填写 Cookie，或取消替换。",
+    } satisfies CookieIssue;
   return result;
 }
 function validate() {
-  revision++;
+  cancelBackup();
   notice.value = "";
-  checked();
-  return invalid.value?.message ?? "";
+  backupIssue.value = undefined;
+  const result = checked();
+  if (!Array.isArray(result))
+    return {
+      message: result.message,
+      field: fieldId(result.index, result.field),
+    };
 }
-defineExpose({ validate });
+defineExpose({ validate, cancelBackup });
 
-function backup() {
-  const values = checked();
-  if (!Array.isArray(values)) {
-    notice.value = values.message;
-    return;
+function backupValues() {
+  const result = checked();
+  if (Array.isArray(result)) {
+    backupIssue.value = undefined;
+    return result;
   }
-  if (!values.length) return;
+  backupIssue.value = result;
+  notice.value = result.message;
+  focus(result.index, result.field);
+}
+function canBackup() {
+  return (
+    root.value?.isConnected &&
+    !props.disabled &&
+    !props.draft.clearCookies &&
+    (!props.savedCount || replacing.value)
+  );
+}
+function backup() {
+  if (!canBackup() || backupCount.value) return;
+  revision++; // Ignore clipboard reads that resolve after confirmation opens.
+  notice.value = "";
+  // Keep only a count while the dialog is open.
+  backupCount.value = backupValues()?.length ?? 0;
+}
+function confirmBackup() {
+  const count = backupCount.value;
+  cancelBackup();
+  if (!count || !canBackup()) return;
+  const values = backupValues();
+  if (!values || values.length !== count) return;
   const link = document.createElement("a");
-  link.href = URL.createObjectURL(
+  const url = URL.createObjectURL(
     new Blob([JSON.stringify(values, null, 2)], { type: "application/json" }),
   );
-  link.download = "startup-cookies.json";
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  try {
+    link.href = url;
+    link.download = "startup-cookies.json";
+    link.click();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 }
 </script>
 
@@ -203,7 +270,7 @@ function backup() {
         class="cookie-row preference"
       >
         <div class="toolbar">
-          <label :for="`${prefix}-text-${index}`">{{
+          <label :for="fieldId(index, 'text')">{{
             t("第 {n} 组 Cookie", { n: index + 1 })
           }}</label>
           <AButton
@@ -226,11 +293,10 @@ function backup() {
           >
         </div>
         <ATextarea
-          :id="`${prefix}-text-${index}`"
+          v-bind="fieldState(index, 'text')"
           v-model:value="row.text"
           :rows="3"
           :disabled="disabled"
-          :aria-invalid="invalid?.index === index && invalid.field === 'text'"
           :placeholder="t('JSON 对象、数组或 Cookie 请求头')"
           autocomplete="off"
           autocorrect="off"
@@ -239,16 +305,13 @@ function backup() {
           @input="changed"
         />
         <div class="hostname">
-          <label :for="`${prefix}-hostname-${index}`">{{
+          <label :for="fieldId(index, 'hostname')">{{
             t("域名（请求头必填）")
           }}</label>
           <AInput
-            :id="`${prefix}-hostname-${index}`"
+            v-bind="fieldState(index, 'hostname')"
             v-model:value="row.hostname"
             :disabled="disabled"
-            :aria-invalid="
-              invalid?.index === index && invalid.field === 'hostname'
-            "
             placeholder="example.test"
             autocomplete="off"
             autocorrect="off"
@@ -258,7 +321,9 @@ function backup() {
           />
         </div>
       </div>
-      <p v-if="notice" class="alert" role="alert">{{ t(notice) }}</p>
+      <p v-if="notice" :id="prefix + '-notice'" class="alert" role="alert">
+        {{ t(notice) }}
+      </p>
       <div class="toolbar bottom">
         <AButton
           html-type="button"
@@ -274,6 +339,7 @@ function backup() {
           {{ t("添加一组 Cookie") }}
         </AButton>
         <AButton
+          class="cookie-backup-open"
           html-type="button"
           type="link"
           size="small"
@@ -300,6 +366,37 @@ function backup() {
       </p>
     </template>
   </div>
+  <Teleport v-if="backupCount" to="body">
+    <Modal :title="t('备份本次输入')" @dismiss="cancelBackup">
+      <section class="dialog-body">
+        <p>
+          {{
+            t("将本次输入的 {n} 条 Cookie 导出为明文 JSON 文件。", {
+              n: backupCount,
+            })
+          }}
+        </p>
+        <p class="note">{{ t("导出文件可能包含登录凭据，请妥善保管。") }}</p>
+      </section>
+      <div class="actions">
+        <AButton
+          class="cookie-backup-cancel"
+          html-type="button"
+          autofocus
+          @click="cancelBackup"
+          >{{ t("取消") }}</AButton
+        >
+        <AButton
+          class="cookie-backup-confirm"
+          html-type="button"
+          type="primary"
+          :disabled="disabled"
+          @click="confirmBackup"
+          >{{ t("确认导出") }}</AButton
+        >
+      </div>
+    </Modal>
+  </Teleport>
 </template>
 
 <style scoped>

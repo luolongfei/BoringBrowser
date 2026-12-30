@@ -80,12 +80,26 @@ await client.updateTags(id, { add: [tag.id] });
 
 List with `groups()` and `tags()`. Update with `editGroup()` and `editTag()`. Move profiles or remove tag assignments before `deleteGroup()` or `deleteTag()`.
 
+## Stop one instance
+
+Select a running instance and keep its `instanceId` through confirmation. No CDP connection is needed.
+
+```ts
+const selected = (await client.instances()).find((row) => row.id === id);
+if (selected) await client.stop(selected);
+```
+
+`client.stop({ id, instanceId })` sends only those two fields. It also stops resident instances. If the driver reports `instance_changed`, confirm the replacement before issuing another stop.
+
 ## Usage
 
+- Close the client in the outermost `finally`, after `task()` or `withConnection()` returns.
 - `groups()`, `environments({ groupId, name, ids })` and `instances()` list authorized groups, profiles and active instances. All filters are optional.
 - `create`, `detail` and `edit` return one profile. Its `proxy` is `null` or `{ server, authenticated }`. Instance summaries omit CDP tickets.
 - `await client.withConnection(id, session => session.page.title(), { instanceId })` borrows a running browser and disconnects when the callback ends, including on failure. Omit `instanceId` to use the current instance. With manual `connect()`, call `disconnect()` in `finally`.
-- `task(id, callback, options)` returns the callback result and calls `finish()` on success or failure. A callback error takes priority over cleanup errors. Temporary and persistent browsers stop. Resident browsers stay open. The driver reclaims a task after 60 seconds if neither CDP nor a human operator took control.
+- `task(id, callback, options)` returns the callback result and finishes on success or failure. A callback error takes priority over cleanup errors. Temporary and persistent browsers stop. Resident browsers stay open. The driver reclaims a task after 60 seconds if neither CDP nor a human operator took control.
+- If the same client successfully ends the same instance with `session.stop()`, `session.finish()` or `client.stop(instance)`, task exit only disconnects. You can start a replacement before the callback returns.
+- If another client stops the instance, automatic finish reports `not_running` or `instance_changed` after a restart. Explicit `session.stop()` and `session.finish()` still accept `not_running`.
 - Automatic cleanup skips instances claimed by another client or operator. This protection requires both SDK and driver 0.3.6 or later. Manual `stop()` and `finish()` still target the selected instance.
 - `delete(id)` permanently removes a stopped profile and its data directory. Active profiles return `environment_busy`.
 - `await session.resources()` or `await client.resources(instance)` samples the Linux process tree for about 0.5 s. Missing `pssMiB` or `cpuPercent` values are `null`. Other driver platforms return `resources_unavailable`.

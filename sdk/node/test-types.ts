@@ -39,6 +39,8 @@ async function checkTypes(env: NodeJS.ProcessEnv) {
   const instances: InstanceInfo[] = await client.instances();
   const live: InstanceInfo | null = detail.instance;
   const sample: InstanceResources = await client.resources(instances[0]);
+  const stopped: Record<string, never> = await client.stop(instances[0]);
+  await client.stop({ id: created.id, instanceId: instances[0].instanceId });
   const title: Promise<string> = client.withConnection(
     created.id,
     (session) => session.page.title(),
@@ -59,6 +61,14 @@ async function checkTypes(env: NodeJS.ProcessEnv) {
   await session.finish({ ifStartId: "other" });
   // @ts-expect-error A profile ID alone does not identify a running instance.
   await client.resources({ id: created.id });
+  // @ts-expect-error Stopping requires the exact instance generation.
+  await client.stop({ id: created.id });
+  // @ts-expect-error Stopping requires the environment ID.
+  await client.stop({ instanceId: instances[0].instanceId });
+  // @ts-expect-error A generation must be a string.
+  await client.stop({ id: created.id, instanceId: 1 });
+  // @ts-expect-error Explicit stops do not accept automatic cleanup guards.
+  await client.stop({ id: created.id, instanceId: "x", ifStartId: "y" });
   // @ts-expect-error Reconnecting cannot change launch options.
   await client.withConnection(created.id, () => {}, { mode: "resident" });
   // @ts-expect-error An instance ID must be a string.

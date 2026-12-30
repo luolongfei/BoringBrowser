@@ -1,6 +1,6 @@
 # Python and HTTP API
 
-**English** · [简体中文](api.md)
+**English** · [简体中文](api.md) · [Connect to a running instance](sdk.en.md)
 
 Use [`Driver`](../README.md) locally. For a [shared service](deployment.en.md), set `BB_API_KEY` to one key from `BB_KEYS`.
 
@@ -25,6 +25,8 @@ asyncio.run(main())
 Estimate cache with `await api.cache_usage(env_id)`. Clear it with `await api.clear_cache(env_id)`. Both accept one or more stopped profile IDs.
 
 On Linux, `await task.resources()` or `await api.resources(instance)` samples for about 0.5 s. Read `processes`, `pssMiB`, `cpuPercent` (100% per core) and `sampleMs`. Missing measurements are `null`. Other platforms return `resources_unavailable`.
+
+When `stop` or `finish` succeeds through the same Python client inside a task, the scope sends no second finish request. Close the client after leaving the task.
 
 ## Direct CDP
 
@@ -123,8 +125,10 @@ The API driver and local Node client use a [private Playwright dispatcher](../bo
 
 ## Handoff
 
-The console requests a pause on its first heartbeat after receiving the control ticket. An unconfirmed reservation expires within 10 seconds without interrupting the script.
+The console’s admin-only `/v1/console/start` accepts only `id` and issues no CDP ticket. After requesting control, the operator can interact on the first confirmed heartbeat. Release or timeout restores read-only access and keeps the window open.
+
+Program launches and instances that have accepted CDP or a `checkpoint()` call require a script to confirm the pause. The first heartbeat requests it. Unconfirmed reservations expire within 10 seconds without interrupting the script.
 
 Call `checkpoint()` before each operation that can safely pause. After control returns, read the page again. A confirmed handoff expires after `BB_RECONNECT_SECONDS` (default 300 seconds) without a heartbeat. Expiry stops the task. Resident pages remain available through `connect`.
 
-After a script pauses, the operator can scroll with the mouse, trackpad, Page Up/Down, arrow keys or a vertical one-finger swipe.
+During handoff, the operator can scroll with the mouse, trackpad, Page Up/Down, arrow keys or a vertical one-finger swipe.

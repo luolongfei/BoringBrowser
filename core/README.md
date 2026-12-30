@@ -15,12 +15,14 @@ The omnibox probe also compiles the companion browser test. It does not link or 
 Use a clean Ubuntu x64 machine, at least 100 GB free and a non-root user with sudo for build dependencies. [Upstream requirements](https://chromium.googlesource.com/chromium/src/+/main/docs/linux/build_instructions.md)
 
 ```sh
+set -eu
 export BB_BUILD_ROOT="$PWD/core/work"
 bash core/build.sh --check
 bash core/build.sh --prepare
 bash core/build.sh --probe
 bash core/build.sh --compile
 bash core/build.sh --package
+bash core/ci/record_source.sh
 ```
 
 `--prepare` applies `core/patches/*.patch` in filename order. Experiments remain opt-in. Reports go to `$BB_BUILD_ROOT/report`, candidate packages to `$BB_BUILD_ROOT/packages`. Validate launch, licensing and matching source before release.
@@ -40,11 +42,21 @@ Retry failed jobs while the inputs are retained. For a new dispatch, use at most
 
 Both modes verify the source pins, compiler, flags, object list and cache digests.
 
-The partitioned build can include `image_limit` at link time. To reproduce it locally, run `git -C "$BB_BUILD_ROOT/src" apply "$PWD/core/experiments/0002-image-response-limit.patch"` after preparation and set `BB_CACHE_BUILD=1` for every stage.
+For a local `image_limit` build, install `ccache` and export `BB_CACHE_BUILD=1` before preparation. Keep it set through packaging. Insert these commands after any probe has rolled back and before `--compile`.
+
+```sh
+patch=0002-image-response-limit.patch
+git -C "$BB_BUILD_ROOT/src" apply "$PWD/core/experiments/$patch"
+(cd core/experiments && sha256sum "$patch") > "$BB_BUILD_ROOT/report/image-limit-applied.sha256"
+```
+
+`record_source.sh` requires a fresh `packages/source` path. It checks the patch in both directions and requires the matching marker only for patched source. The probe's object hashes in `experiment.sha256` serve a separate purpose.
 
 A [separate job](../.github/workflows/chromium-verify.yml) builds a portable archive with Chromium, runtime resources, notices, matching project source and upstream pins. It tests the archive in a network-isolated container. The intermediate Debian package contains upstream repository maintenance scripts. Do not install it.
 
-To repeat only packaging and tests, open **Check packaged Chromium** on `main`. Set `candidate_run` to the completed build ID. The candidate must still be retained. Enable `measure` for image and browser resource benchmarks after functional verification. `origin.txt` records the build and verification revisions.
+To repeat only packaging and tests, open **Check packaged Chromium** on `main`. Set `candidate_run` to the completed build ID. The candidate must still be retained. Enable `measure` for image and browser resource benchmarks after functional verification. `origin.txt` records the build and verification revisions. The bundled source stays at the build revision. Run the driver, SDK and console from the verified application checkout to use its newer APIs.
+
+[Chromium 159.0.8154.112 · Linux x64](https://github.com/luolongfei/BoringBrowser/actions/runs/52743869739) built on standard hosted runners with `image_limit` included and disabled by default. The original build passed 168 functional tests and two native image tests. Common objects through linking took 3 h 5 min. The final ccache counters recorded 46,945 hits in 47,068 cacheable calls, including the sample. [Headless measurements](../docs/benchmark.en.md) cover the full browser.
 
 ## Run a verified candidate
 
@@ -59,12 +71,19 @@ export BB_ENGINE_ROOT="$pkg/engine"
 grep -Fxq "archive=$(cut -d ' ' -f1 "$pkg/SHA256SUMS")" "$report"
 (cd "$pkg/source" && sha256sum -c SHA256SUMS)
 (cd "$pkg" && sha256sum -c SHA256SUMS && umask 022 && mkdir engine && tar -xJf chromium-linux-amd64-*.tar.xz -C engine)
-(cd "$BB_ENGINE_ROOT" && sha256sum -c --quiet SHA256SUMS)
-test -x "$BB_ENGINE_ROOT/opt/chromium.org/chromium/chrome"
+python3 tools/verify_engine.py "$BB_ENGINE_ROOT" --report "$report" --manifest "$pkg/SHA256SUMS"
 [ -f .env ] || python3 tools/init_env.py
 docker compose -f compose.yaml -f compose.candidate.yaml up -d --build --wait
 ```
 
+Run the [offline check](../tools/verify_engine.py) from this checkout with Python 3.11 or later. It checks file hashes, runtime resources, licenses, executable modes and ELF architecture. `report_bound` requires a trusted report with an inner manifest digest. Older reports lack that field. Keep the archive check before extraction.
+
 The driver uses CDP for positive image limits by default. Set `BB_NATIVE_IMAGE_LIMIT=1` only for a verified `image_limit` build. The driver checks the binary against its adjacent `image-response-limit.sha256` before any profile cleanup. Missing or mismatched files stop the launch. Set it back to `0` for CDP.
 
-Use a fresh extraction directory for each release. Keep `BB_ENGINE_ROOT` and both `-f` flags for subsequent commands. Add `--profile admin` before `up` for the console on 8832. Restore Headless Shell with `docker compose -f compose.yaml up -d --build --wait`.
+Use a fresh extraction directory for each release. Keep `BB_ENGINE_ROOT` and both `-f` flags for candidate commands. Once the driver is healthy, start the optional console on 8832 without recreating the driver.
+
+```sh
+docker compose -f compose.yaml -f compose.candidate.yaml --profile admin up -d --build --no-deps --wait admin
+```
+
+To restore Headless Shell, stop running browser tasks and run `docker compose -f compose.yaml up -d --build --wait driver api`. This keeps the data volume.

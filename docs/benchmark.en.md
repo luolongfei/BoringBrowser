@@ -9,10 +9,14 @@ Linux x64, 4 logical CPUs, Playwright 1.66.1. Each instance has a separate proce
 | Headless Shell 161 · Docker | 1 | 3 / 3 | 216.68 | 3.60% | 124 | 173 |
 | Headless Shell 161 · Docker | 4 | 12 / 12 | 444.93 | 17.78% | 359 | 462 |
 | Headless Shell 161 · Docker | 8 | 24 / 24 | 743.14 | 38.54% | 686 | 876 |
+| Chromium 159 · full headless | 1 | 3 / 3 | 514.87 | 11.59% | 344 | 403 |
+| Chromium 159 · full headless | 4 | 12 / 12 | 1083.01 | 53.33% | 1493 | 1625 |
+| Chromium 159 · full headless | 8 | 24 / 24 | 1963.86 | 121.17% | 3015 | 3338 |
 | Chrome 158 · host | 1 | 1 / 1 | 379.58 | 4.59% | 231 | 272 |
 | Chrome 158 · host | 4 | 4 / 4 | 925.77 | 19.16% | 739 | 792 |
 | Chrome 158 · host | 8 | 8 / 8 | 1622.63 | 36.91% | 1269 | 1402 |
 
+- [Custom Chromium 159.0.8154.112](https://github.com/luolongfei/BoringBrowser/actions/runs/52743869739) ran the full browser headless with the native image limit disabled. All 39 starts across three rounds returned complete readings.
 - PSS covers browser trees at the end of sampling, excluding the driver and console. CPU uses 100% per core. Missing readings are `null`.
 - At most eight samples per round make P95 the slowest observation. Different browser versions preclude a savings estimate. Real workloads need separate capacity tests.
 - **Idle release** · Across three rounds the driver tree, including Python, released a median 132.27 MiB PSS after the last browser closed. Median relaunch to ready took 483 ms. The test used a 1 s timeout. The service defaults to 60 s.

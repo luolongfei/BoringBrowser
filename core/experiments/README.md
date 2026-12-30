@@ -6,7 +6,9 @@
 BB_EXPERIMENT=omnibox bash core/build.sh --probe
 ```
 
-`--probe` 分别编译实现和[浏览器测试](tests/omnibox-on-demand.patch)的对象文件，撤回后核对哈希。运行测试须同时应用两个补丁并链接 `browser_tests`。筛选 `Classic/OmniboxWebUIPopupDemandParamBrowserTest.CreationAndFirstMatch/*`，检查两帧后、聚焦后、首条建议和再次收起的状态。
+[Chromium 159 · Linux x64](https://github.com/luolongfei/BoringBrowser/actions/runs/52764473021) 的实现对象由 `cea5e303913e` 变为 `ebf313f4d33d`，[测试对象](tests/omnibox-on-demand.patch)由 `4363480a45dd` 变为 `dbee3d147d11`（SHA-256 前缀）。回退后两者完整哈希均一致。
+
+运行测试须同时应用两个补丁并链接 `browser_tests`。筛选 `Classic/OmniboxWebUIPopupDemandParamBrowserTest.CreationAndFirstMatch/*`，检查两帧后、聚焦后、首条建议和再次收起的状态。
 
 Linux ARM64 原版 Chromium 161，单窗口空白页与 200 行页面各 3 次。Top Chrome WebUI 私有页中位数 29.17 MiB。启动跟踪显示原版立即加载建议，改成聚焦时加载也在启动期间触发。该进程的占用不能当作补丁收益。
 
@@ -29,7 +31,20 @@ python -m core.experiments.measure_images --patched /path/to/patched/chrome --ro
 
 首条命令仅编译对象并回退。其余命令用回环 SVG 验证。`measure_images` 轮换默认、CDP 和原生拦截，统计加载耗时与服务器正文写入量。写入量不等于客户端接收量。`--executable` 可对照原版与 CDP。
 
-Chromium 161.0.8219.4 · Linux arm64 容器 · 1 KiB 阈值。每组 6 轮，全通过。回环服务器每 5 ms 写 4 KiB。下表为中位数，原生补丁尚未实测。
+[自编译 Chromium 159.0.8154.112 · Linux x64](https://github.com/luolongfei/BoringBrowser/actions/runs/52743869739) 通过驱动与边界测试。阈值 1 KiB。每 5 ms 写 4 KiB。每组 6 轮，36 轮均成功。下表为中位数。
+
+| SVG 负载 | 模式 | 耗时 | 服务器写入 | 进程树 PSS | CPU 时间 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 32 × 512 B | 默认 | 93.50 ms | 16 KiB | 509.42 MiB | 290 ms |
+| 32 × 512 B | CDP | 110.90 ms | 16 KiB | 510.97 MiB | 330 ms |
+| 32 × 512 B | 原生 | 95.10 ms | 16 KiB | 509.54 MiB | 285 ms |
+| 8 × 128 KiB | 默认 | 336.65 ms | 1,024 KiB | 516.18 MiB | 180 ms |
+| 8 × 128 KiB | CDP | 14.15 ms | 44 KiB | 511.89 MiB | 40 ms |
+| 8 × 128 KiB | 原生 | 19.10 ms | 120 KiB | 510.47 MiB | 30 ms |
+
+小图放行时原生更快。大图拦截时 CDP 更早结束，服务器写入更少。保持 CDP 默认值。未观察到稳定的内存优势。
+
+Chromium 161.0.8219.4 · Linux arm64 容器 · 同一阈值。每组 6 轮，全通过。
 
 | SVG 负载 | 模式 | 耗时 | 正文写入 | 进程树 PSS | CPU 时间 |
 | --- | --- | ---: | ---: | ---: | ---: |

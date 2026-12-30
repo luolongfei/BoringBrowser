@@ -58,6 +58,7 @@ export async function configureBrowsing(
           setting: "denied",
           browserContextId,
         });
+      if (context.isClosed()) return await detach();
       context.once("close", detach);
     } catch (error) {
       await detach();

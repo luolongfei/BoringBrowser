@@ -21,8 +21,10 @@ docker compose up -d --build --wait
 docker compose ps
 ```
 
+Once the driver is healthy, start the optional console separately.
+
 ```sh
-docker compose --profile admin up -d --build --wait admin
+docker compose --profile admin up -d --build --no-deps --wait admin
 ```
 
 Sign in with `BB_ADMIN_PASSWORD`. Sessions expire after eight hours or on the next login. The console follows the browser language and supports six locales. Right-click or hold the theme button to follow the system.
@@ -38,7 +40,7 @@ The visible console polls every 8 seconds. Unchanged lists return a revision onl
 | `Ctrl / ⌘ + Shift + M` | Hide profile names, group names and proxies |
 | `Ctrl / ⌘ + J` | Show the last 100 actions. Reload or sign out to clear the log |
 
-Keep `.env` private (`0600`). [Shell variables override the file](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/). For [mounted secrets](https://docs.docker.com/compose/how-tos/use-secrets/), set `BB_KEYS_FILE` on the driver and `BB_ADMIN_PASSWORD_FILE` on the console, then remove the plaintext variables.
+Keep `.env` private (`0600`). [Shell variables override the file](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/). For [Compose secrets](https://docs.docker.com/compose/how-tos/use-secrets/), mount the files in the Compose configuration, set `BB_KEYS_FILE` on the driver and `BB_ADMIN_PASSWORD_FILE` on the console, then remove the plaintext variables.
 
 [Mount a verified Chromium build](../core/README.md#run-a-verified-candidate) from its portable archive on Linux x64. Do not install the intermediate `.deb`. Its scripts modify system repositories. The default image uses Headless Shell.
 
@@ -73,7 +75,7 @@ with os.fdopen(fd, "w") as f:
 PY
 ```
 
-Use two terminals in the same directory.
+Use two terminals as the same user on one host in the same directory. The driver and API share `BB_SOCKET` (default `var/run/driver.sock`, mode `0600`, parent `0700`). Set the same `BB_DATA` on both processes or specify the same absolute socket path. Only the driver needs the API keys.
 
 ```sh
 BB_KEYS_FILE="$PWD/.env.keys" .venv/bin/boringbrowser driver
@@ -83,13 +85,19 @@ BB_KEYS_FILE="$PWD/.env.keys" .venv/bin/boringbrowser driver
 .venv/bin/boringbrowser api
 ```
 
+## Private network access
+
+- Compose publishes ports on loopback by default. `BB_BIND` changes both 8830 and 8831 on the host. Port 8832 stays on loopback. Limit the container network to trusted services. For container-only clients, use `http://api:8831` and set `BB_CDP_URL=ws://driver:8830` on the driver.
+- Across hosts, keep loopback bindings and terminate TLS at a host reverse proxy. Forward private HTTPS API requests to 8831. Set the driver's `BB_CDP_URL` to a reachable base such as `wss://cdp.example.test`. This only sets the advertised address. Proxy `/connect/<ticket>` and its `/json/version[/]` endpoints to 8830. Strip any base prefix, support WebSocket upgrades, preserve Origin checks and suppress ticket paths in logs.
+- The console uses the private driver socket. For console-only access, proxy just 8832 at the root of a separate HTTPS site and set `BB_SECURE_COOKIE=1`.
+- For direct TLS on standalone services, set `BB_HOST` to a private address. Set both `BB_TLS_CERT` (certificate chain) and `BB_TLS_KEY` (key file) in each process. Clients must trust the certificate and match its hostname. Override ports with `BB_CDP_PORT` and `BB_API_PORT`. With TLS, local CDP defaults to `wss://`. For any bind address other than `127.0.0.1`, the driver requires `BB_CDP_URL`, for example `wss://driver.example.test:8830`. The default Compose file does not pass certificate settings.
+
 ## Access and recovery
 
 - `BB_KEYS` maps API keys of at least 24 ASCII characters to lists of group IDs. The initial key covers `default` only. Use `"*"` for all groups. `/browser/close/all` affects all authorized windows, including those opened manually.
 - POST `{}` to `/health` with `Content-Type: application/json` and `X-Api-Key`. Expect `success=true`. Without a key, expect HTTP 401.
 - Connect to `data.ws` from `/v1/start` within 60 seconds. For a new single-use ticket, disconnect and call `/v1/connect`. Never log tickets, credentials or cookies.
-- Keep ports on loopback and the `run` socket volume private. In Compose, use `http://api:8831` and `BB_CDP_URL=ws://driver:8830` for internal clients only.
-- Across hosts, use private HTTPS/WSS endpoints. Set `BB_CDP_URL` to the reachable WSS base and `BB_SECURE_COOKIE=1` behind HTTPS. Suppress ticket paths in proxy logs.
+- Restrict the `run` volume to the driver, API and console. It contains the trusted control socket.
 - Protect the proxy link because [SOCKS5 password authentication](https://www.rfc-editor.org/rfc/rfc1929) sends credentials in cleartext.
 
 | Operation | Behavior |
@@ -98,7 +106,7 @@ BB_KEYS_FILE="$PWD/.env.keys" .venv/bin/boringbrowser driver
 | Concurrent starts | `BB_MAX_STARTING` releases a slot at readiness or after rollback. Full capacity returns HTTP 429 with `startup_limit`. Both limits default to unlimited and share one `wait_ms` deadline with the profile lock. Local example `Driver(max_instances=8, max_starting=2)`. |
 | Controller | `BB_COMPACT_CONTROLLER=1` uses a smaller Node young generation in the shared driver and local Node SDK. Off by default. Check memory and CPU with your workload. |
 | Idle driver | Start Playwright on demand. Release it `BB_IDLE_SECONDS` (default 60) after the last browser exits. |
-| Restart API | `docker compose restart api` preserves CDP connections. Check instance state before retrying requests. |
+| Restart API | `docker compose restart api` preserves browsers, established CDP connections and the console. Pending HTTP starts or checkpoints may disconnect. Check `id` and `instanceId` after recovery before retrying. |
 | Proxy check | Off by default. Set the driver's `BB_PROXY_CHECK_URL` to your own HTTP(S) DNS endpoint without credentials, query or fragment. Manual checks use a temporary instance. Launch checks use an isolated context after cache and history cleanup, before cookies or navigation. HEAD must return 2xx within 12 seconds. Redirects fail. Restrict proxy egress. |
 | Human takeover | Scripts pause at `checkpoint()`. Reconnect within `BB_RECONNECT_SECONDS` (default 300). On timeout, confirmed tasks end and release their remote context proxies. Only resident instances keep their pages. |
 | Rotate keys | Finish tasks, then recreate the affected service. Restarting the driver closes every browser. |

@@ -99,6 +99,9 @@ const error = ref(""),
 watch(
   masked,
   (value) => {
+    // Drawers and keyboard shortcuts share the same privacy boundary.
+    confirmClear.value = false;
+    nextContext.value = query.value = "";
     try {
       if (value) sessionStorage.setItem(maskKey, "yes");
       else sessionStorage.removeItem(maskKey);
@@ -117,6 +120,34 @@ const groups = ref<Group[]>([]),
 
 const search = ref<HTMLInputElement>();
 const preset = shallowRef<ReusableSettings>();
+type DetailsOrigin = { id: string; action: "edit" | "reuse"; top: number };
+let editorOrigin: DetailsOrigin | undefined;
+let returning: DetailsOrigin | undefined;
+const detailsActions = ref<HTMLElement>();
+watch(
+  [query, masked, section, group],
+  () => {
+    returning = undefined;
+  },
+  { flush: "sync" },
+);
+watch(
+  detailsActions,
+  (actions) => {
+    const back = returning;
+    if (!actions || !back || selected.value?.id !== back.id || masked.value)
+      return;
+    returning = undefined;
+    const body = actions
+      .closest(".ant-drawer-content")
+      ?.querySelector<HTMLElement>(".ant-drawer-body");
+    if (body) body.scrollTop = back.top;
+    actions
+      .querySelector<HTMLElement>('[data-detail-action="' + back.action + '"]')
+      ?.focus({ preventScroll: true });
+  },
+  { flush: "post" },
+);
 type Action =
   "details" | "view" | "cookies" | "stop" | "cache" | "delete" | "edit" | "id";
 const modal = ref<
@@ -185,8 +216,6 @@ watch(
   { flush: "post" },
 );
 function toggleMask() {
-  confirmClear.value = false;
-  nextContext.value = query.value = "";
   masked.value = !masked.value;
 }
 function present(e: Env): Env {
@@ -286,6 +315,7 @@ function allowDetails() {
   return false;
 }
 function close() {
+  editorOrigin = returning = undefined;
   modal.value = "";
   error.value = "";
   selected.value = undefined;
@@ -310,10 +340,27 @@ function show(e: Env | undefined, key: Action) {
   modal.value = key;
   context.value = "default";
 }
-function reuseSettings(env: Env) {
-  if (!allowDetails() || loading.value) return;
-  show(undefined, "edit");
-  preset.value = reusableSettings(env);
+function editFromDetails(
+  env: Env,
+  action: DetailsOrigin["action"],
+  event: MouseEvent,
+) {
+  if (
+    !allowDetails() ||
+    loading.value ||
+    modal.value !== "details" ||
+    selected.value?.id !== env.id
+  )
+    return;
+  if (action === "edit" && env.instance) return;
+  const body = (event.currentTarget as HTMLElement | null)
+    ?.closest(".ant-drawer-content")
+    ?.querySelector<HTMLElement>(".ant-drawer-body");
+  const top = body?.scrollTop ?? 0;
+  show(action === "edit" ? env : undefined, "edit");
+  if (action === "reuse") preset.value = reusableSettings(env);
+  // Keep the navigation target in memory, never the draft in browser history.
+  editorOrigin = { id: env.id, action, top };
 }
 function openBatch(rows: Env[], kind: "organize" | "cache" | "browsing") {
   if (!allowDetails() || loading.value || !rows.length) return;
@@ -386,6 +433,7 @@ async function refresh(probe = false, incremental = false) {
       read.signal,
     );
     if (read !== refreshController) return;
+    read.signal.throwIfAborted();
     if (next.groups) {
       catalogRevision = next.catalogRevision;
       groups.value = next.groups;
@@ -396,6 +444,7 @@ async function refresh(probe = false, incremental = false) {
     revision = next.revision;
     auth.value = true;
     stale.value = false;
+    return true;
   } catch (e) {
     if (read === refreshController) {
       stale.value = true;
@@ -509,7 +558,7 @@ async function start(e: Env) {
   if (loading.value) return;
   starting.value = e.id;
   try {
-    await run(() => api("v1/start", { id: e.id }), true, "已启动环境");
+    await run(() => api("v1/console/start", { id: e.id }), true, "已启动环境");
   } finally {
     starting.value = "";
   }
@@ -537,9 +586,24 @@ function catalogChanged() {
   cancelRefresh();
   catalogRevision = "";
 }
-function dismissEditor() {
+async function dismissEditor() {
+  const back = modal.value === "edit" ? editorOrigin : undefined;
   close();
-  if (!catalogRevision && auth.value) void run(refresh, false);
+  if (!back || !auth.value || masked.value) {
+    if (!catalogRevision && auth.value) void run(refresh, false);
+    return;
+  }
+  returning = back;
+  const synced = await refresh(false, !!catalogRevision).catch(() => false);
+  // A superseded refresh or another user action invalidates this navigation.
+  if (returning !== back) return;
+  returning = undefined;
+  if (!synced || modal.value || !auth.value || masked.value) return;
+  const current = envs.value.find((row) => row.id === back.id);
+  if (current) {
+    show(current, "details");
+    returning = back;
+  }
 }
 function groupCreated(item: Group) {
   catalogChanged();
@@ -1007,14 +1071,23 @@ const blankTitle = computed(() =>
           <p class="hint">{{ t("导出文件可能包含登录凭据，请妥善保管。") }}</p>
         </div>
         <template v-if="modal !== 'view'" #footer="{ dismiss }">
-          <div v-if="modal === 'details'" class="actions">
+          <div v-if="modal === 'details'" ref="detailsActions" class="actions">
             <AButton @click="dismiss">{{ t("关闭") }}</AButton>
-            <AButton :disabled="loading" @click="reuseSettings(selected)">{{
-              t("复用设置")
-            }}</AButton>
+            <AButton
+              data-detail-action="reuse"
+              :disabled="loading"
+              @click="editFromDetails(selected, 'reuse', $event)"
+              >{{ t("复用设置") }}</AButton
+            >
             <AButton
               type="primary"
-              @click="show(selected, selected?.instance ? 'view' : 'edit')"
+              :data-detail-action="selected.instance ? 'view' : 'edit'"
+              :disabled="loading"
+              @click="
+                selected.instance
+                  ? show(selected, 'view')
+                  : editFromDetails(selected, 'edit', $event)
+              "
             >
               {{ selected.instance ? t("查看与接管") : t("编辑环境") }}
             </AButton>

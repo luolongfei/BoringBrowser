@@ -26,6 +26,10 @@ def _forget(s):
         timer.cancel()
 
 
+def _operator_only(s):
+    return getattr(s, "control_source", None) == "operator"
+
+
 async def _timeout(s):
     """End a confirmed handoff. An unacknowledged request never owned the page."""
     _forget(s)
@@ -34,6 +38,11 @@ async def _timeout(s):
     if s.phase == "pause_requested":
         s.phase = "running"
     elif s.phase == "paused":
+        if _operator_only(s):
+            # No program is waiting to resume. Keep the page available read-only.
+            s.phase = "running"
+            s.ready.set()
+            return
         if s.mode != "resident":
             await s.stop()
             return
@@ -187,6 +196,8 @@ async def _snapshot(s, data):
                 page = _first_page(s)
             if frame.matches(s, page):
                 result = {"image": frame.task.result(), "state": s.phase}
+                if _operator_only(s):
+                    result["operatorOnly"] = True
                 if s.phase == "running" and getattr(s, "control", None):
                     result["pendingControl"] = True
                 if tabs:
@@ -212,6 +223,7 @@ async def control(s, action, data, grace):
         if action == "request":
             deferred = data.get("deferUntilHeartbeat", False)
             check(type(deferred) is bool)
+            deferred = deferred or _operator_only(s)
             check(s.phase == "running" and not s.control, "control_busy", 409)
             page = _first_page(s, required=False)
             try:
@@ -234,7 +246,11 @@ async def control(s, action, data, grace):
         )
         if action == "heartbeat":
             if s.phase == "running":
-                s.phase = "pause_requested"
+                if _operator_only(s) and not s.connections:
+                    s.phase = "paused"
+                    s.ready.clear()
+                else:
+                    s.phase = "pause_requested"
             s.paused_until = now + grace
             return {"state": s.phase, "reconnectSeconds": grace}
         if action == "release":

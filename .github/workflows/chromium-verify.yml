@@ -56,11 +56,13 @@ jobs:
             mkdir "$RUNNER_TEMP/engine"
             tar -xJf chromium-linux-amd64-*.tar.xz -C "$RUNNER_TEMP/engine"
           )
-          (cd "$RUNNER_TEMP/engine" && sha256sum -c --quiet SHA256SUMS)
           {
             python3 "$GITHUB_WORKSPACE/core/ci/candidate.py" "$RUNNER_TEMP/packages" "$RUNNER_TEMP/engine"
             echo "archive=$(cut -d ' ' -f1 SHA256SUMS)"
+            echo "engine_manifest=$(sha256sum "$RUNNER_TEMP/engine/SHA256SUMS" | cut -d ' ' -f1)"
           } | tee "$RUNNER_TEMP/candidate.txt" >> "$GITHUB_OUTPUT"
+          python3 "$GITHUB_WORKSPACE/tools/verify_engine.py" "$RUNNER_TEMP/engine" \
+            --report "$RUNNER_TEMP/candidate.txt" --manifest "$PWD/SHA256SUMS"
           cp -R "$RUNNER_TEMP/packages/source" .
           if [[ -f "$RUNNER_TEMP/candidate-report/origin.txt" ]]; then
             cp "$RUNNER_TEMP/candidate-report/origin.txt" .

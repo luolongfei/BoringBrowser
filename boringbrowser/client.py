@@ -27,7 +27,7 @@ from aiohttp import (
 )
 
 from ._cdp import CDPConnection
-from ._lifecycle import acquire_context, protected, rollback
+from ._lifecycle import acquire_context, exit_scope, protected, rollback
 from .preferences import context_options
 from .settings import Error, check, proxy_config
 
@@ -94,6 +94,7 @@ class Client:
         self._wait_pools = None
         self._one_shots = set()
         self._opening_cdp = {}
+        self._unfinished: set[tuple[str, str]] = set()
         self._closing = None
         self._generation = object()
 
@@ -154,10 +155,7 @@ class Client:
                     self._closing = None
 
     async def __aexit__(self, _type, failure, _traceback):
-        if failure is not None:
-            await rollback(self.close(), failure)
-        else:
-            await self.close()
+        await exit_scope(self.close(), failure)
 
     async def call(self, path, **payload):
         check(
@@ -334,12 +332,20 @@ class Client:
         info = await self.call("/v1/connect", id=env, **options)
         return _check_instance(info, env, instance_id)
 
+    async def _end(self, path, session):
+        ref = _ref(session)
+        result = await self.call(path, **ref)
+        # Only a successful explicit call for this exact generation replaces
+        # the scope's cleanup. An unrelated disconnect is still an error.
+        self._unfinished.discard((ref["id"], ref["instanceId"]))
+        return result
+
     async def stop(self, session):
-        return await self.call("/v1/stop", **_ref(session))
+        return await self._end("/v1/stop", session)
 
     async def finish(self, session):
         """End a task using the instance's selected lifecycle."""
-        return await self.call("/v1/finish", **_ref(session))
+        return await self._end("/v1/finish", session)
 
     async def checkpoint(self, session):
         """Wait at a safe boundary before the next automated action."""
@@ -400,6 +406,24 @@ class Client:
         else:
             await protected(link._close())
 
+    def connection(self, env, *, instance_id=None, proxy=None):
+        """Borrow a running instance through Playwright. Disconnect on exit."""
+        return self._connection(env, instance_id, proxy, self.attach)
+
+    def cdp_connection(self, env, *, instance_id=None, proxy=None):
+        """Borrow a running instance for direct CDP commands. Disconnect on exit."""
+        return self._connection(env, instance_id, proxy, self.attach_cdp)
+
+    @asynccontextmanager
+    async def _connection(self, env, instance_id, proxy, attach):
+        generation = self._generation
+        info = await self.connect(env, instance_id=instance_id, proxy=proxy)
+        # A late ticket from before close() must not initiate a fresh handshake.
+        self._check_opening(generation)
+        async with attach(info) as session:
+            self._check_opening(generation)
+            yield session
+
     def task(self, env, **options):
         """Launch and finish automatically. Release a failed new attachment."""
         return self._task(env, options, self.attach)
@@ -426,12 +450,17 @@ class Client:
                 502,
             )
 
-        def release(delivered):
+        key = (identity["id"], identity["instanceId"])
+
+        async def release(delivered):
+            if delivered and key not in self._unfinished:
+                return
+            self._unfinished.discard(key)
             if start is not None:
                 path = "/v1/finish" if delivered else "/v1/stop"
-                return self.call(path, **identity, ifStartId=start)
+                return await self.call(path, **identity, ifStartId=start)
             # Drivers before 0.3.6 only support generation-pinned cleanup.
-            return (self.finish if delivered else self.stop)(identity)
+            return await (self.finish if delivered else self.stop)(identity)
 
         attached = False
         try:
@@ -439,6 +468,7 @@ class Client:
             async with attach(info) as session:
                 self._check_opening(generation)
                 attached = True
+                self._unfinished.add(key)
                 yield session
         except BaseException as primary:
             await rollback(release(attached), primary)

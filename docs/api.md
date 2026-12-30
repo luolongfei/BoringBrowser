@@ -1,6 +1,6 @@
 # Python 与 HTTP API
 
-[English](api.en.md) · **简体中文**
+[English](api.en.md) · **简体中文** · [用 SDK 连接已有实例](sdk.md)
 
 本机使用 [Driver](../README.zh-CN.md)。共享驱动按[部署指南](deployment.md)启动，客户端将 `BB_KEYS` 中的一个密钥设为 `BB_API_KEY`。
 
@@ -25,6 +25,8 @@ asyncio.run(main())
 用 `await api.cache_usage(env_id)` 估算缓存，`await api.clear_cache(env_id)` 清理。两者都可传多个已停止环境的 ID。
 
 Linux 下，`await task.resources()` 或 `await api.resources(instance)` 测量约 0.5 秒，返回进程数 `processes`、总内存 `pssMiB`、单核百分比 `cpuPercent` 和采样时长 `sampleMs`。缺测返回 `null`。其他系统返回 `resources_unavailable`。
+
+在 Python 任务中，用同一个客户端显式 `stop` 或 `finish` 成功后，退出任务不会再发结束请求。等任务退出后再关闭客户端。
 
 ## 直接 CDP
 
@@ -123,8 +125,10 @@ async with api.task(env_id, preferences=prefs) as task:
 
 ## 人工接管
 
-后台先领取接管票据，收到票据后才用首次心跳请求暂停。未确认的票据最多保留 10 秒，脚本继续运行。
+后台「启动」使用管理员专用的 `/v1/console/start`，只接收 `id`，不发放 CDP 票据。申请接管后，首次心跳确认收票即可操作。交还或断线超时后恢复只读，窗口保留。
+
+程序启动的实例、曾建立 CDP 连接或调用过 `checkpoint()` 的实例需要脚本确认暂停。后台在收到接管票据后才用首次心跳请求暂停。未确认收票的申请最多保留 10 秒，脚本继续运行。
 
 在可暂停的步骤前调用 `checkpoint()`。交还后重新读取页面。已确认接管的任务断线超过 `BB_RECONNECT_SECONDS`（默认 300 秒）后结束，仅常驻实例保留页面，可用 `connect` 接回。
 
-脚本确认暂停后，可用滚轮、触控板、翻页键和方向键滚动。触屏可在画面上单指上下滑动。
+接管后可用滚轮、触控板、翻页键和方向键滚动。触屏可在画面上单指上下滑动。

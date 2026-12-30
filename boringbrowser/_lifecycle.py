@@ -17,6 +17,14 @@ async def rollback(operation, cause):
         cause.add_note(f"Cleanup failed: {type(failure).__name__}")
 
 
+async def exit_scope(operation, failure):
+    """Surface a cleanup error only when the caller completed normally."""
+    if failure is None:
+        await operation
+    else:
+        await rollback(operation, failure)
+
+
 async def protected(operation, undo=None):
     task = asyncio.ensure_future(operation)
     try:

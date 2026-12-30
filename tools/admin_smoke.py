@@ -592,11 +592,24 @@ def exercise(page, api, password):
         dialog.locator("#platform-password").fill("synthetic-sample")
         dialog.locator("#platform-totp").fill("dummy-fixture")
         dialog.locator(".tabs").get_by_role("button", name="Cookie", exact=True).click()
-        dialog.locator(".cookie-row textarea").fill(
-            json.dumps(
-                [{"name": "stage", "value": "synthetic", "domain": "probe.test"}]
-            )
+        sample = json.dumps(
+            [{"name": "stage", "value": "synthetic", "domain": "probe.test"}]
         )
+        draft = dialog.locator(".cookie-row textarea")
+        draft.fill(sample)
+        dialog.locator(".cookie-backup-open").click()
+        expect(prompt.locator(".cookie-backup-cancel")).to_be_focused()
+        expect(prompt).to_contain_text("1 条 Cookie")
+        expect(prompt).not_to_contain_text("synthetic")
+        expect(prompt).not_to_contain_text("probe.test")
+        page.keyboard.press("Escape")
+        prompt.wait_for(state="detached")
+        dialog.locator(".bb-drawer-privacy").click()
+        expect(draft).to_have_count(0)
+        expect(dialog.locator("#platform-user")).to_have_count(0)
+        dialog.get_by_role("button", name="显示敏感信息").click()
+        expect(draft).to_have_value(sample)
+        expect(dialog.locator("#platform-user")).to_have_value("sample-only-user")
         dialog.get_by_role("button", name="常用设置").click()
         dialog.locator(".setting").filter(has_text="禁止加载图片").get_by_role(
             "switch"
@@ -691,9 +704,20 @@ def exercise(page, api, password):
         page.keyboard.press("Escape")
         dialog.wait_for(state="hidden")
 
+    with stage("return to the source details after discarding a nested edit"):
+        row.locator(".profile-link").click()
+        dialog.locator('[data-detail-action="edit"]').click()
+        expect(dialog).to_have_accessible_name("编辑环境")
+        dialog.locator("#env-name").fill("Uncommitted-" + secrets.token_hex(4))
+        dialog.get_by_role("button", name="取消", exact=True).click()
+        prompt.get_by_role("button", name="放弃更改").click()
+        prompt.wait_for(state="detached")
+        expect(dialog).to_have_accessible_name("环境详情")
+        expect(dialog).to_contain_text(ident)
+        expect(dialog.locator('[data-detail-action="edit"]')).to_be_focused()
+
     with stage("reuse browsing settings without account or pending cookies"):
         reused = "Reuse-" + secrets.token_hex(5)
-        row.locator(".profile-link").click()
         dialog.get_by_role("button", name="复用设置", exact=True).click()
         expect(dialog).to_have_accessible_name("新建环境")
         for field in (
@@ -923,7 +947,7 @@ def exercise(page, api, password):
             fit(dialog)
             fit(dialog.locator(".tabs"))
             if setting == "常用设置":
-                more.click()
+                more.locator("summary").click()
                 expect(autoplay).to_have_attribute("aria-checked", "true")
                 expect(clipboard.locator(".ant-select-selection-item")).to_have_text(
                     "禁止读取剪贴板"
@@ -964,8 +988,10 @@ def exercise(page, api, password):
         require(saved["browsing"] == browsing)
         require(saved["startup"]["windowSize"] == [1010, 640])
 
-    with stage("launch and read-only preview"):
-        row.get_by_role("button", name="启动").click()
+    with stage("console launch and read-only preview"):
+        with page.expect_request(ADMIN + "/api/v1/console/start") as launching:
+            row.get_by_role("button", name="启动").click()
+        require(launching.value.post_data_json == {"id": ident})
         view = row.get_by_title("查看与接管")
         view.wait_for(timeout=45000)
         current = post(api, "environments/detail", id=ident)["instance"]
@@ -1030,6 +1056,27 @@ def exercise(page, api, password):
         require(
             image.evaluate("image => image.decode().then(() => image.naturalWidth > 0)")
         )
+        expect(dialog.locator(".viewer-controls")).to_have_count(0)
+
+    with stage("manual control without a connected program"):
+        status = dialog.locator(".viewer-status")
+        expect(status).to_contain_text("申请接管后可操作")
+        request = dialog.get_by_role("button", name="申请接管")
+        request.click()
+        down = dialog.get_by_role("button", name="向下翻页")
+        expect(down).to_be_enabled(timeout=15000)
+        with page.expect_response("**/api/v1/window/key") as delivered:
+            down.click()
+        require(delivered.value.ok)
+        body = delivered.value.request.post_data_json
+        require(target.items() <= body.items() and body["key"] == "PageDown")
+        require(isinstance(body.get("tabId"), str) and bool(body["tabId"]))
+        with page.expect_response("**/api/v1/window/release") as released:
+            dialog.get_by_role("button", name="交还控制权").click()
+        require(released.value.ok)
+        expect(request).to_be_enabled(timeout=15000)
+        expect(status).to_contain_text("申请接管后可操作")
+        expect(dialog.locator(".viewer-controls")).to_have_count(0)
         dialog.get_by_title("关闭", exact=True).click()
 
     with stage("Cookie import and clear"):
@@ -1100,6 +1147,7 @@ def exercise(page, api, password):
         expect(dialog).to_contain_text("UTC")
         dialog.get_by_role("button", name="查看与接管").click()
         image.wait_for()
+        expect(status).to_contain_text("自动化继续运行")
         post(api, "stop", id=ident, instanceId=live["instanceId"])
         expect(dialog.get_by_role("alert")).to_be_visible(timeout=15000)
         expect(image).to_have_count(0)

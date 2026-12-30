@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
-from aiohttp import ClientSession, web
+from aiohttp import ClientSession, WSServerHandshakeError, web
 from aiohttp.test_utils import TestClient, TestServer
 
 from boringbrowser import Client, Driver, Error, Session
@@ -424,3 +424,125 @@ async def test_scoped_cleanup_respects_confirmed_control_and_release(
         finally:
             waiting.cancel()
             await asyncio.gather(waiting, return_exceptions=True)
+
+
+@pytest.mark.parametrize("mode", ["temporary", "persistent", "resident"])
+@pytest.mark.parametrize("end", ["release", "expire"])
+async def test_operator_only_needs_receipt_then_returns_to_preview(service, mode, end):
+    api, _ = service
+    ident = api.driver.configure(mode=mode)
+    launched = await api.dispatch("/v1/console/start", {"id": ident}, "*", True)
+    s = api.driver.running[ident]
+    assert launched == s.info() and not api.relay.tickets
+    assert not s.start_owner and not s.attachment_pending
+    ref = {"id": ident, "instanceId": s.id}
+
+    async def window(op, **extra):
+        return await api.dispatch("/v1/window/" + op, ref | extra, "*", True)
+
+    ticket = await window("request")
+    assert s.phase == "running" and s.ready.is_set()
+    with pytest.raises(Error, match="pause_not_confirmed"):
+        await window("key", key="Enter", **ticket)
+    with pytest.raises(Error, match="control_expired"):
+        await window("heartbeat", ticket="wrong")
+    assert (await window("heartbeat", **ticket))["state"] == "paused"
+    assert not s.ready.is_set()
+    with pytest.raises(Error, match="instance_busy"):
+        await api.dispatch("/v1/connect", ref, "*")
+    if end == "release":
+        await window("release", **ticket)
+    else:
+        s.paused_until = 0
+        with pytest.raises(Error, match="control_expired"):
+            await window("heartbeat", **ticket)
+    assert s.control is None and s.timeout_task is None
+    assert s.ready.is_set() and s.info() == launched
+    with pytest.raises(Error, match="control_expired"):
+        await window("release", **ticket)
+    await window("release", **await window("request"))
+
+
+@pytest.mark.parametrize("claim", ["socket", "checkpoint", "plain", "detached"])
+async def test_operator_only_cannot_bypass_program_checkpoint(service, claim):
+    api, sock = service
+    ident = api.driver.configure()
+    path = "/v1/start" if claim == "plain" else "/v1/console/start"
+    await api.dispatch(path, {"id": ident}, "*", True)
+    s = api.driver.running[ident]
+    ref = {"id": ident, "instanceId": s.id}
+    ticket = await control(s, "request", {"deferUntilHeartbeat": True}, 30)
+    async with gateway(sock) as client, ClientSession() as http:
+        if claim == "checkpoint":
+            await client.call("/v1/checkpoint", **ref)
+        if claim in ("socket", "detached"):
+            connection = await client.call("/v1/connect", **ref)
+            ws = await http.ws_connect(connection["ws"])
+            await ws.send_str("claim")
+            assert await ws.receive_str(timeout=2) == "claim"
+            if claim == "detached":
+                await ws.close()
+                await until(lambda: not s.connections)
+        renewed = await control(s, "heartbeat", ticket, 30)
+        assert renewed["state"] == "pause_requested" and s.ready.is_set()
+        checkpoint = asyncio.create_task(client.call("/v1/checkpoint", **ref))
+        await until(lambda: s.phase == "paused")
+        assert not checkpoint.done()
+        await control(s, "release", ticket, 30)
+        assert (await asyncio.wait_for(checkpoint, 2))["state"] == "running"
+        if claim == "socket":
+            await ws.close()
+
+
+async def test_operator_only_denies_late_upgrade_and_never_grants_by_lookup(service):
+    api, sock = service
+    ident = api.driver.configure()
+    await api.dispatch("/v1/console/start", {"id": ident}, "*", True)
+    s = api.driver.running[ident]
+    async with gateway(sock) as client, ClientSession() as http:
+        conn = await client.call("/v1/connect", id=ident, instanceId=s.id)
+        url = conn["ws"].replace("ws://", "http://", 1) + "/json/version"
+        async with http.get(url) as response:
+            assert response.ok
+        ticket = await control(s, "request", {}, 30)
+        assert (await control(s, "heartbeat", ticket, 30))["state"] == "paused"
+        with pytest.raises(WSServerHandshakeError) as failed:
+            await http.ws_connect(conn["ws"])
+        assert failed.value.status == 403 and not s.connections
+        await control(s, "release", ticket, 30)
+
+
+async def test_operator_only_start_requires_console_and_saved_settings(
+    service, tmp_path
+):
+    api, sock = service
+    ident = api.driver.configure()
+    path = "/v1/console/start"
+    profile = {"id": ident}
+    (tmp_path / "assets").mkdir()
+    password = "synthetic-console-password"
+    headers = {"X-BB-Request": "1"}
+    async with (
+        gateway(sock) as client,
+        TestClient(TestServer(frontend(sock, tmp_path, password))) as ui,
+    ):
+        with pytest.raises(Error, match="forbidden"):
+            await client.call(path, **profile)
+        with pytest.raises(Error, match="forbidden"):
+            await api.dispatch(path, profile, [], True)
+        assert (
+            await ui.post("/api" + path, json=profile, headers=headers)
+        ).status == 401
+        assert (
+            await ui.post("/api/login", json={"password": password}, headers=headers)
+        ).ok
+        for extra in ({"proxy": {}}, {"headed": True}, {"requireAttachment": False}):
+            denied = await ui.post("/api" + path, json=profile | extra, headers=headers)
+            assert denied.status == 400
+        assert not api.driver.running
+        response = await ui.post("/api" + path, json=profile, headers=headers)
+        assert (
+            response.ok
+            and (await response.json())["data"] == api.driver.running[ident].info()
+        )
+        assert not api.relay.tickets

@@ -30,7 +30,7 @@ class ApiError extends Error {
   }
 }
 
-function mount(t, read) {
+function mount(t, read, autoLoad = true) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const window = Object.assign(new EventTarget(), {
     setTimeout,
@@ -79,6 +79,17 @@ function mount(t, read) {
   const state = scope.run(() =>
     exports.default.setup({ env }, { expose() {} }),
   );
+  // Mirror the native load event without a DOM or an image decoder.
+  if (autoLoad)
+    scope.run(() =>
+      vue.watch(state.image, (src) => {
+        const node = src
+          ? { src, complete: true, naturalWidth: 800 }
+          : undefined;
+        state.frameImage.value = node;
+        if (node) state.imageResult({ type: "load", currentTarget: node });
+      }),
+    );
   start();
   function close() {
     if (!scope.active) return;
@@ -294,6 +305,356 @@ const snapshot = (tabId, state = "paused") => {
   const tab = tabId === second.id ? second : first;
   return { image: tab.id, state, tab };
 };
+const manualStatus = "只读查看 · 申请接管后可操作";
+const scriptStatus = "只读查看 · 自动化继续运行";
+const confirming = "正在确认接管，确认前只能查看。";
+
+const staticPreview = (id = first.id) => ({
+  ...snapshot(id, "running"),
+  image: "unchanged",
+  operatorOnly: true,
+});
+async function nextFrame(view, ms) {
+  const before = view.bodies("snapshot").length;
+  await view.tick(ms - 1);
+  assert.equal(view.bodies("snapshot").length, before);
+  await view.tick(1);
+  assert.equal(view.bodies("snapshot").length, before + 1);
+}
+
+test("three identical manual previews slow down without keeping an image history", async (t) => {
+  let pixels = "first-pixels";
+  const view = mount(t, async () => ({ ...staticPreview(), image: pixels }));
+  const { state } = view;
+  await view.tick();
+  const firstFrame = state.currentFrame.value;
+  const firstImage = state.frameImage.value;
+  await nextFrame(view, 1500);
+  await nextFrame(view, 1500);
+  await nextFrame(view, 3000);
+  assert.equal(state.currentFrame.value, firstFrame);
+  assert.equal(state.frameImage.value, firstImage);
+  pixels = "changed";
+  await nextFrame(view, 3000);
+  assert.notEqual(state.currentFrame.value, firstFrame);
+  assert.notEqual(state.frameImage.value, firstImage);
+  assert.deepEqual(
+    { ...state.currentFrame.value },
+    {
+      src: "data:image/jpeg;base64,changed",
+      ready: true,
+      operatorOnly: true,
+    },
+  );
+  assert.equal(state.frameImage.value.src, state.image.value);
+  await nextFrame(view, 1500);
+  await nextFrame(view, 1500);
+  await nextFrame(view, 3000);
+  view.hide(true);
+  assert.equal(state.currentFrame.value, undefined);
+  await view.tick();
+  assert.equal(state.frameImage.value, undefined);
+  assert.equal(state.image.value, "");
+});
+
+test("changing the tab strip or attaching a script restores regular polling of the same pixels", async (t) => {
+  let data = staticPreview();
+  const view = mount(t, async () => data);
+  await view.tick();
+  await nextFrame(view, 1500);
+  await nextFrame(view, 1500);
+  data = { ...data, tab: { ...first, count: 3 } };
+  await nextFrame(view, 3000);
+  await nextFrame(view, 1500);
+  await nextFrame(view, 1500);
+  data = { ...data, operatorOnly: undefined };
+  await nextFrame(view, 3000);
+  assert.equal(view.state.status.value, scriptStatus);
+  for (let i = 0; i < 4; i++) await nextFrame(view, 1500);
+});
+
+test("legacy, script, unconfirmed and missing-tab snapshots never slow down", async (t) => {
+  let overrides;
+  const view = mount(t, async () => ({ ...staticPreview(), ...overrides }));
+  await view.tick();
+  for (const flags of [
+    { operatorOnly: undefined },
+    { operatorOnly: "true" },
+    { state: "pause_requested" },
+    { pendingControl: true },
+    { state: "paused" },
+    { state: "ended" },
+  ]) {
+    overrides = flags;
+    for (let i = 0; i < 4; i++) await nextFrame(view, 1500);
+  }
+  overrides = { tab: undefined };
+  view.replace("legacy");
+  await view.tick();
+  for (let i = 0; i < 4; i++) await nextFrame(view, 1500);
+});
+
+test("refresh, interaction, switching, visibility, offline and retry reset the preview cadence", async (t) => {
+  let down = false;
+  const view = mount(t, async (op, _, body) => {
+    assert.equal(op, "snapshot");
+    if (down) throw new Error("offline");
+    return staticPreview(body.tabId);
+  });
+  const { state } = view;
+  await view.tick();
+  for (const wake of [
+    () => state.refresh(),
+    () => state.resumePreview(),
+    () => state.switchTab(second.id),
+    () => {
+      view.hide(true);
+      view.hide(false);
+    },
+    () => view.replace("other"),
+  ]) {
+    await nextFrame(view, 1500);
+    await nextFrame(view, 1500);
+    await nextFrame(view, 3000);
+    const before = view.bodies("snapshot").length;
+    wake();
+    await view.tick();
+    assert.equal(view.bodies("snapshot").length, before + 1);
+  }
+  await nextFrame(view, 1500);
+  await nextFrame(view, 1500);
+  view.window.dispatchEvent(new Event("offline"));
+  for (let i = 0; i < 4; i++) await nextFrame(view, 1500);
+  view.online();
+  for (let i = 0; i < 3; i++) await nextFrame(view, 1500);
+  down = true;
+  await nextFrame(view, 3000);
+  assert.equal(state.currentFrame.value, undefined);
+  down = false;
+  await nextFrame(view, 1500);
+  await nextFrame(view, 1500);
+  assert(state.canRequest.value);
+});
+
+test("requesting control interrupts idle preview without delaying frames or heartbeats", async (t) => {
+  let controlled = false;
+  const view = mount(t, async (op) => {
+    if (op === "request") {
+      controlled = true;
+      return { ticket: "manual", reconnectSeconds: 3 };
+    }
+    if (op === "heartbeat") return paused;
+    return { ...staticPreview(), state: controlled ? "paused" : "running" };
+  });
+  await view.tick();
+  await nextFrame(view, 1500);
+  await nextFrame(view, 1500);
+  await view.state.send("request");
+  await view.tick(100);
+  assert(view.state.interactive.value);
+  assert.equal(view.bodies("heartbeat").length, 1);
+  await nextFrame(view, 800);
+  await view.tick(99);
+  assert.equal(view.bodies("heartbeat").length, 1);
+  await view.tick(1);
+  assert.equal(view.bodies("heartbeat").length, 2);
+  await nextFrame(view, 700);
+  for (let i = 0; i < 3; i++) await nextFrame(view, 800);
+  assert(view.bodies("heartbeat").length >= 3);
+  assert.equal(view.bodies("request").length, 1);
+});
+
+test("a console window still requires a heartbeat and a confirmed frame before input", async (t) => {
+  const beat = Promise.withResolvers();
+  const reservation = Promise.withResolvers();
+  let pendingControl = false,
+    phase = "running";
+  const viewer = mount(t, async (op, _, body) => {
+    if (op === "request") return reservation.promise;
+    if (op === "heartbeat") return beat.promise;
+    if (op === "release") phase = "running";
+    return {
+      ...snapshot(body.tabId, phase),
+      operatorOnly: true,
+      pendingControl,
+    };
+  });
+  const { state, bodies } = viewer;
+  assert.equal(state.status.value, "正在获取画面…");
+  await viewer.tick();
+  assert.equal(state.status.value, manualStatus);
+  const pending = state.send("request");
+  assert.equal(state.status.value, confirming);
+  pendingControl = true;
+  reservation.resolve({ ticket: "manual", reconnectSeconds: 3 });
+  await pending;
+  await viewer.tick(100);
+  assert.equal(state.status.value, confirming);
+  assert(!state.interactive.value);
+  await state.send("key", { key: "Enter" });
+  beat.resolve(paused);
+  await viewer.tick();
+  assert.equal(state.status.value, confirming);
+  assert(!state.interactive.value);
+  await state.send("key", { key: "Enter" });
+  assert.equal(bodies("key").length, 0);
+  pendingControl = false;
+  phase = "paused";
+  state.refresh();
+  await viewer.tick();
+  assert(state.interactive.value);
+  await state.send("release");
+  await viewer.tick(100);
+  assert.equal(state.status.value, manualStatus);
+  assert(!state.interactive.value);
+});
+
+test("only the current snapshot can identify a console window", async (t) => {
+  let flags = { operatorOnly: true };
+  const stale = Promise.withResolvers(),
+    fresh = Promise.withResolvers();
+  const viewer = mount(t, async (_, __, body) => {
+    if (body.tabId === second.id) return fresh.promise;
+    if (!flags) return stale.promise;
+    return { ...snapshot(body.tabId, "running"), ...flags };
+  });
+  const { state } = viewer;
+  await viewer.tick();
+  assert.equal(state.status.value, manualStatus);
+  for (const value of [{}, { operatorOnly: "true" }, { operatorOnly: true }]) {
+    flags = value;
+    await viewer.tick(1500);
+    assert.equal(
+      state.status.value,
+      flags.operatorOnly === true ? manualStatus : scriptStatus,
+    );
+  }
+  flags = undefined;
+  state.refresh();
+  state.switchTab(second.id);
+  assert.equal(state.status.value, "正在获取画面…");
+  assert(!state.canRequest.value);
+  fresh.resolve(snapshot(second.id, "running"));
+  await viewer.tick();
+  stale.resolve({ ...snapshot(first.id, "running"), operatorOnly: true });
+  await viewer.tick();
+  assert.equal(state.status.value, scriptStatus);
+  assert.equal(state.tab.value.id, second.id);
+});
+
+test("an empty console snapshot cannot enable input or keep an old status", async (t) => {
+  await claim();
+  const viewer = mount(t, async (op) =>
+    op === "heartbeat"
+      ? paused
+      : { image: "", state: "paused", operatorOnly: true },
+  );
+  await viewer.tick();
+  const { state, bodies } = viewer;
+  assert(!state.image.value && !state.interactive.value);
+  assert(state.warning.value);
+  await state.send("key", { key: "Enter" });
+  assert.equal(bodies("key").length, 0);
+});
+
+test("native image errors drop only the current broken frame and retry without input", async (t) => {
+  await claim();
+  let revision = 0;
+  const v = mount(
+    t,
+    async (op, _, body) =>
+      op === "heartbeat"
+        ? paused
+        : {
+            ...snapshot(body.tabId),
+            image: "pixels-" + ++revision,
+            operatorOnly: true,
+          },
+    false,
+  );
+  const { state: s, bodies } = v;
+  const notify = (type, currentTarget) =>
+    s.imageResult({ type, currentTarget });
+  const node = () => ({
+    src: s.image.value,
+    complete: true,
+    naturalWidth: 800,
+  });
+  await v.tick();
+  const firstImage = node();
+  s.frameImage.value = firstImage;
+  assert(!s.interactive.value);
+  await s.send("key", { key: "Enter" });
+  notify("load", firstImage);
+  assert(s.interactive.value);
+  s.text.value = "unfinished";
+  await v.tick(800);
+  assert(s.interactive.value);
+  assert.equal(s.text.value, "unfinished");
+  notify("error", firstImage);
+  Object.assign(firstImage, node(), { complete: false, naturalWidth: 0 });
+  notify("error", firstImage);
+  Object.assign(firstImage, node());
+  notify("error", firstImage);
+  assert(s.interactive.value);
+  s.switchTab(second.id);
+  await v.tick();
+  const secondImage = node();
+  s.frameImage.value = secondImage;
+  assert(!s.interactive.value);
+  Object.assign(firstImage, node(), { naturalWidth: 0 });
+  notify("error", firstImage);
+  notify("load", secondImage);
+  assert(s.interactive.value);
+  secondImage.naturalWidth = 0;
+  notify("error", secondImage);
+  assert(!s.image.value && !s.interactive.value);
+  assert(s.warning.value);
+  await s.send("key", { key: "Enter" });
+  await v.tick(1499);
+  assert.equal(revision, 3);
+  await v.tick(1);
+  assert.equal(revision, 4);
+  assert(!s.interactive.value);
+  s.frameImage.value = node();
+  notify("load", s.frameImage.value);
+  assert.equal(s.warning.value, "");
+  assert(s.interactive.value);
+  assert.equal(bodies("key").length, 0);
+});
+
+test("a late operator heartbeat cannot authorize a replacement script window", async (t) => {
+  await claim();
+  const delayed = Promise.withResolvers();
+  const v = mount(t, async (op, _, body) => {
+    if (op === "heartbeat") return delayed.promise;
+    return body.instanceId === "instance"
+      ? { ...snapshot(first.id), operatorOnly: true }
+      : frame;
+  });
+  await v.tick();
+  assert.equal(v.state.status.value, confirming);
+  assert(!v.state.interactive.value);
+  v.replace("replacement");
+  delayed.resolve(paused);
+  await v.tick();
+  assert.equal(v.state.status.value, scriptStatus);
+  assert(!v.state.interactive.value);
+  await v.state.send("key", { key: "Enter" });
+  assert.equal(v.bodies("key").length, 0);
+});
+
+test("a malformed heartbeat cannot confirm even a decoded operator frame", async (t) => {
+  await claim();
+  const v = mount(t, async (op) =>
+    op === "heartbeat" ? {} : { ...snapshot(first.id), operatorOnly: true },
+  );
+  await v.tick();
+  assert.equal(v.state.status.value, confirming);
+  assert(!v.state.interactive.value);
+  await v.state.send("key", { key: "Enter" });
+  assert.equal(v.bodies("key").length, 0);
+});
 const pointer = {
   clientX: 20,
   clientY: 30,
@@ -659,9 +1020,11 @@ test("only confirmed takeover input targets the displayed tab and release keeps 
   state.switchTab(second.id);
   await viewer.tick();
   assert.equal(state.tab.value.id, second.id);
+  assert.equal(state.status.value, scriptStatus);
   await state.send("request");
   await viewer.tick(100);
   assert.equal(state.interactive.value, false);
+  assert.equal(state.status.value, "等待脚本确认暂停，确认前只能查看。");
   await state.send("key", { key: "Enter" });
   assert.deepEqual(bodies("key"), []);
   phase = "paused";

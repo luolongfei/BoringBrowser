@@ -4,7 +4,28 @@
 set -euo pipefail
 root="$(cd "${BB_BUILD_ROOT:?}" && pwd)"
 out="$root/packages/source"
-mkdir -p "$out"
+# Probe reports contain object hashes even after a successful rollback.
+patch=0002-image-response-limit.patch
+file="$PWD/core/experiments/$patch"
+marker="$root/report/image-limit-applied.sha256"
+can_apply() {
+  git -C "$root/src" apply --check "$@" "$file" 2>/dev/null
+}
+if [[ -f "$marker" && ! -L "$marker" ]] && can_apply -R && ! can_apply; then
+  (cd core/experiments && sha256sum "$patch" | cmp - "$marker") >&2
+  included=1
+elif [[ ! -e "$marker" && ! -L "$marker" ]] && can_apply && ! can_apply -R; then
+  included=0
+else
+  echo "Inconsistent image-limit source or marker. Check the patch before packaging." >&2
+  exit 1
+fi
+project="$(git rev-parse --verify HEAD)"
+chromium="$(git -C "$root/src" rev-parse --verify HEAD)"
+depot="$(git -C "$root/depot_tools" rev-parse --verify HEAD)"
+mkdir -p "$root/packages"
+mkdir "$out"
+if (( included )); then cp "$file" "$out/"; fi
 cp "$root/src/LICENSE" "$out/LICENSE.chromium"
 cp LICENSE "$out/LICENSE.boringbrowser"
 # Non-official builds use a sample credits page. Generate the shipped notices.
@@ -15,18 +36,13 @@ cp LICENSE "$out/LICENSE.boringbrowser"
   test -s "$out/THIRD_PARTY_NOTICES.html"
 )
 cp "$root/report/args.gn" core/revisions.env "$out/"
-git archive --format=zip --prefix=BoringBrowser/ -o "$out/BoringBrowser-source.zip" HEAD
+git archive --format=zip --prefix=BoringBrowser/ -o "$out/BoringBrowser-source.zip" "$project"
 {
-  echo "BoringBrowser $(git rev-parse HEAD)"
-  echo "Chromium $(git -C "$root/src" rev-parse HEAD)"
-  echo "depot_tools $(git -C "$root/depot_tools" rev-parse HEAD)"
+  echo "BoringBrowser $project"
+  echo "Chromium $chromium"
+  echo "depot_tools $depot"
   echo "Build instructions: BoringBrowser/core/README.md"
-  # A rollback probe leaves experiment.sha256 with object hashes.
-  marker="$root/report/image-limit-applied.sha256"
-  if [[ -f "$marker" ]]; then
-    patch=0002-image-response-limit.patch
-    cp "core/experiments/$patch" "$out/"
-    (cd "$out" && sha256sum "$patch" | cmp - "$marker") >&2
+  if (( included )); then
     echo "ImageResponseLimit: included, disabled by default"
   else
     echo "ImageResponseLimit: not included"

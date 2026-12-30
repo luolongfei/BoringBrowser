@@ -14,6 +14,7 @@ import { Drawer as ADrawer, Button as AButton } from "ant-design-vue";
 import {
   PhBrowsers,
   PhCookie,
+  PhEyeSlash,
   PhFolders,
   PhTag,
   PhChartBar,
@@ -111,11 +112,14 @@ watch(masked, async (hidden) => {
   if (hidden && props.kind === "details")
     detailsTop = root()?.querySelector(".ant-drawer-body")?.scrollTop ?? 0;
   await nextTick();
+  if (hidden !== masked.value || !open.value || done) return;
   if (!hidden && props.kind === "details") {
     const body = root()?.querySelector(".ant-drawer-body");
     if (body) body.scrollTop = detailsTop;
   }
-  focusInside();
+  const focused = document.activeElement;
+  if (!focused || focused === document.body || focused === root())
+    focusInside();
 });
 function onTransition(visible: boolean) {
   if (visible) focusInside();
@@ -179,7 +183,9 @@ onMounted(() => {
     isOpen: () => open.value && !props.busy,
     beforeClose: mayDismiss,
     onClose: () => {
-      if (!props.busy) finish();
+      if (props.busy || !open.value || done) return;
+      emit("closing");
+      finish();
     },
   });
   nextTick(focusInside);
@@ -239,6 +245,18 @@ onBeforeUnmount(() => {
           {{ masked ? t("敏感信息已隐藏") : title }}
         </h2>
         <slot v-if="!masked" name="titleActions" />
+        <button
+          v-if="!masked"
+          type="button"
+          class="co-nav-circle-btn bb-drawer-privacy"
+          :aria-label="t('隐藏敏感信息')"
+          :title="t('隐藏敏感信息')"
+          aria-keyshortcuts="Control+Shift+M Meta+Shift+M"
+          @mousedown.prevent
+          @click="masked = true"
+        >
+          <PhEyeSlash :size="18" weight="duotone" aria-hidden="true" />
+        </button>
       </div>
     </template>
     <PrivacyNotice
@@ -320,8 +338,20 @@ onBeforeUnmount(() => {
 .bb-drawer-title .ant-drawer-close:hover {
   background: var(--co-hover);
 }
-.bb-drawer-title .ant-drawer-close:focus-visible {
+.bb-drawer-title .bb-drawer-privacy {
+  margin-inline-start: auto;
+  height: 36px;
+  width: 36px;
+}
+.bb-drawer-title .ant-drawer-close:focus-visible,
+.bb-drawer-title .bb-drawer-privacy:focus-visible {
   outline-offset: -2px;
+}
+@media (pointer: coarse) {
+  .bb-drawer-title .bb-drawer-privacy {
+    width: 44px;
+    height: 44px;
+  }
 }
 .bb-drawer .ant-drawer-body {
   padding: 12px 20px 24px;

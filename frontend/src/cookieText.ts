@@ -92,6 +92,20 @@ export const cookieText: Record<string, string[]> = {
     "Cookie グループを追加",
     "쿠키 그룹 추가",
   ],
+  "将本次输入的 {n} 条 Cookie 导出为明文 JSON 文件。": [
+    "Export the current Cookie entries ({n}) as a plain-text JSON file.",
+    "將本次輸入的 {n} 筆 Cookie 匯出為明文 JSON 檔案。",
+    "將這次輸入的 {n} 個 Cookie 匯出為純文字 JSON 檔案。",
+    "今回入力した Cookie {n} 件を平文の JSON ファイルに書き出します。",
+    "이번에 입력한 쿠키 {n}개를 평문 JSON 파일로 내보냅니다.",
+  ],
+  确认导出: [
+    "Confirm export",
+    "確認匯出",
+    "確認匯出",
+    "書き出す",
+    "내보내기 확인",
+  ],
   备份本次输入: [
     "Back up input",
     "備份本次輸入",

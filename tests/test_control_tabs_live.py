@@ -45,7 +45,9 @@ async def test_view_and_control_second_startup_tab(tmp_path, monkeypatch):
             urls=["http://127.0.0.1/red", "http://127.0.0.1/blue"],
         )
         api = API(driver, None)
-        async with await driver.launch(env) as s:
+        launched = await api.dispatch("/v1/console/start", {"id": env}, "*", True)
+        async with driver.running[env] as s:
+            assert launched == s.info() and "ws" not in launched
             first, second = s.context.pages
             assert first.url == second.url == "about:blank"
 
@@ -61,7 +63,25 @@ async def test_view_and_control_second_startup_tab(tmp_path, monkeypatch):
             assert await red_minus_blue(first, right) < -180
             assert s.page is first
 
+            assert left["operatorOnly"] and right["operatorOnly"]
+            manual = await window("request", deferUntilHeartbeat=True)
+            assert s.phase == "running"
+            with pytest.raises(Error, match="pause_not_confirmed"):
+                await window("key", **manual, tabId=tab, key="Enter")
+            assert (await window("heartbeat", **manual))["state"] == "paused"
+            await window("click", **manual, tabId=tab, x=0.5, y=0.5)
+            await window("text", **manual, tabId=tab, text="manual")
+            assert await second.input_value("input") == "manual"
+            assert await first.input_value("input") == ""
+            await window("release", **manual)
+            assert s.phase == "running"
+
+            # A program has claimed the same generation. The next handoff must wait.
+            await s.checkpoint()
+            await second.fill("input", "")
+            assert "operatorOnly" not in await window("snapshot", tabs=True)
             lease = await window("request")
+            assert s.phase == "pause_requested"
             paused = asyncio.create_task(s.checkpoint())
             try:
                 async with asyncio.timeout(3):

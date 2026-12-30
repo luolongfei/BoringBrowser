@@ -735,7 +735,11 @@ class API:
                 "coreVersion": version.split(".", 1)[0],
                 **connection,
             }
-        if path == "/v1/start":
+        if path in ("/v1/start", "/v1/console/start"):
+            operator = path == "/v1/console/start"
+            if operator:
+                check(admin and scope == "*", "forbidden", 403)
+                check(d.keys() == {"id"})
             p = get(d.get("id"))
             headed = d.get("headed", self.desktop)
             require_attachment = d.get("requireAttachment", False)
@@ -758,6 +762,11 @@ class API:
             if headed:
                 opts["headed"] = True
             s = await drv.launch(p["id"], **opts)
+            if operator:
+                # A connection or checkpoint may already have claimed this launch.
+                if s.control_source is None:
+                    s.control_source = "operator"
+                return s.info()
             connection = self.relay.grant(
                 s, start=True, require_attachment=require_attachment
             )

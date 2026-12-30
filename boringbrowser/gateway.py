@@ -29,11 +29,19 @@ def secret(name):
 
 
 def tls():
-    if not os.getenv("BB_TLS_CERT"):
+    cert, key = os.getenv("BB_TLS_CERT"), os.getenv("BB_TLS_KEY")
+    if cert is None and key is None:
         return None
+    if not cert or not key:
+        raise ValueError("Set both BB_TLS_CERT and BB_TLS_KEY or neither")
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(os.environ["BB_TLS_CERT"], os.environ["BB_TLS_KEY"])
-    return context
+    try:
+        context.load_cert_chain(cert, key)
+        return context
+    except (OSError, ValueError):
+        # File and OpenSSL errors can include private configuration.
+        pass
+    raise ValueError("Cannot load BB_TLS_CERT and BB_TLS_KEY")
 
 
 def _failure(code):
@@ -108,6 +116,7 @@ def frontend(sock, static=None, password=None, *, desktop=False):
     pauses = web.AppKey("pauses", ClientSession)
     pools = {
         "/v1/start": launches,
+        "/v1/console/start": launches,
         "/browser/open": launches,
         "/v1/checkpoint": pauses,
         "/v1/ack-pause": pauses,

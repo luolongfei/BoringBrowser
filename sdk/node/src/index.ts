@@ -147,6 +147,7 @@ export type InstanceInfo = Readonly<
 >;
 type InstanceRef = Pick<InstanceInfo, "id" | "instanceId">;
 type LaunchOwner = InstanceRef & { readonly ifStartId?: string };
+type RouteRef = InstanceRef & { readonly routeId: string };
 export type CacheUsage = {
   profiles: number;
   directories: number;
@@ -292,6 +293,10 @@ function checkInstance(info: Instance, id: string, expected?: string) {
     throw new Error("instance_changed");
 }
 
+function instanceKey({ id, instanceId }: InstanceRef) {
+  return JSON.stringify([id, instanceId]);
+}
+
 function launchOwner(info: Instance, id: string): LaunchOwner {
   checkInstance(info, id);
   const owner = { id, instanceId: info.instanceId };
@@ -306,10 +311,11 @@ async function endSession(
   client: Client,
   session: Session,
   path: "/v1/stop" | "/v1/finish",
-  owner: LaunchOwner,
+  identity: InstanceRef,
 ) {
   try {
-    await client.call(path, owner);
+    await client.call(path, identity);
+    markExplicitEnd(client, identity);
   } catch (error) {
     if (!(error instanceof Error && error.message === "not_running"))
       throw error;
@@ -317,9 +323,10 @@ async function endSession(
   await session.disconnect();
 }
 
-// Session.attach is also public. Keep the client's closed flag private while
-// checking it on both sides of a CDP handshake.
+// Session methods need access to client state without exposing it to callers.
 let disconnected: (client: Client) => boolean;
+let markExplicitEnd: (client: Client, instance: InstanceRef) => void;
+let releaseRoute: (client: Client, route: RouteRef) => Promise<void>;
 
 export class Client {
   #child?: ChildProcessWithoutNullStreams;
@@ -327,10 +334,22 @@ export class Client {
   #jobs = new Map<number, Job>();
   #starting = new Set<LaunchOwner>();
   #taskOwners = new WeakMap<Session, LaunchOwner>();
+  #unfinished = new Set<string>();
   #nextId = 0;
   private closed = false;
   static {
     disconnected = (client) => client.closed;
+    markExplicitEnd = (client, instance) => {
+      if (client.#unfinished.size)
+        client.#unfinished.delete(instanceKey(instance));
+    };
+    releaseRoute = (client, route) => {
+      const path = "/v1/context-route/release";
+      // Only select a fresh transport before submitting a release. Never replay.
+      return client.closed
+        ? client.#releaseOwned(route, path)
+        : client.call<void>(path, route).catch(() => {});
+    };
   }
   private exited?: Promise<void>;
   private constructor(private timeoutMs = 300_000) {
@@ -613,6 +632,29 @@ export class Client {
   async instances() {
     return this.call<InstanceInfo[]>("/v1/instances");
   }
+  /** Explicitly stop the listed generation without attaching to CDP. */
+  async stop(instance: InstanceRef) {
+    if (
+      !instance ||
+      typeof instance !== "object" ||
+      Array.isArray(instance) ||
+      !Object.hasOwn(instance, "id") ||
+      !Object.hasOwn(instance, "instanceId")
+    )
+      throw new Error("invalid_request");
+    const { id, instanceId } = instance;
+    if (
+      typeof id !== "string" ||
+      !/^[A-Za-z0-9_-]{1,64}$/.test(id) ||
+      typeof instanceId !== "string" ||
+      !/^[0-9a-f]{32}$/.test(instanceId)
+    )
+      throw new Error("invalid_request");
+    const ref = { id, instanceId };
+    const result = await this.call<Record<string, never>>("/v1/stop", ref);
+    markExplicitEnd(this, ref);
+    return result;
+  }
   async resources({ id, instanceId }: InstanceRef) {
     return this.call<InstanceResources>("/v1/instances/resources", {
       id,
@@ -661,9 +703,11 @@ export class Client {
     if (this.closed) throw new Error("driver_disconnected");
     loadChromium();
   }
-  async #releaseOwned(owner: LaunchOwner, path: "/v1/stop" | "/v1/finish") {
-    // A closed transport cannot stop a newly launched remote generation.
-    // Give rollback its own bounded request, independent of close() cancellation.
+  async #releaseOwned(
+    owner: LaunchOwner | RouteRef,
+    path: "/v1/stop" | "/v1/finish" | "/v1/context-route/release",
+  ) {
+    // Give cleanup its own bounded request, independent of close() cancellation.
     if (!this.#remote) {
       if (!this.closed) await this.call(path, owner).catch(() => {});
       return;
@@ -725,6 +769,8 @@ export class Client {
       if (owner) await this.#releaseOwned(owner, "/v1/stop");
       throw new Error("driver_disconnected");
     }
+    const key = owner && instanceKey(owner);
+    if (key) this.#unfinished.add(key);
     let completed = false;
     try {
       const result = await callback(session);
@@ -732,14 +778,19 @@ export class Client {
       return result;
     } finally {
       try {
-        if (this.closed && this.#remote && owner) {
+        if (key && !this.#unfinished.delete(key)) {
+          // This client already ended this generation. Only release our CDP.
+          if (this.closed) throw new Error("driver_disconnected");
+          await session.disconnect();
+        } else if (this.closed && this.#remote && owner) {
           // The callback ran. Honor the selected lifecycle, including resident.
           await this.#releaseOwned(owner, "/v1/finish");
           throw new Error("driver_disconnected");
-        }
-        if (owner?.ifStartId)
-          await endSession(this, session, "/v1/finish", owner);
-        else await session.finish();
+        } else if (owner) {
+          // Only explicit session cleanup treats an absent instance as success.
+          await this.call("/v1/finish", owner);
+          await session.disconnect();
+        } else await session.finish();
       } catch (error) {
         // A failed finish request can leave the CDP transport attached.
         // Release it locally without replaying a request or masking the task.
@@ -827,6 +878,8 @@ export class Session {
   readonly #size: Instance["size"];
   readonly #preferences: Preferences;
   readonly #browsing?: Browsing;
+  #routes?: Set<() => Promise<void>>;
+  #disconnecting?: Promise<void>;
   private constructor(
     private client: Client,
     readonly info: Instance & { preferences: Preferences },
@@ -872,6 +925,7 @@ export class Session {
     }
     try {
       if (disconnected(client)) throw new Error("driver_disconnected");
+      if (!browser.isConnected()) throw new Error("cdp_connect_failed");
       if (!browser.contexts().length) throw new Error("missing_context");
       return new Session(client, snapshot, browser);
     } catch (error) {
@@ -882,7 +936,16 @@ export class Session {
   get page() {
     return this.context.pages()[0];
   }
+  #checkContext(context?: BrowserContext) {
+    if (
+      this.#disconnecting ||
+      !this.browser.isConnected() ||
+      context?.isClosed()
+    )
+      throw new Error("task_ended");
+  }
   async newContext(options: Proxy | ContextOptions = {}) {
+    this.#checkContext();
     const settings: ContextOptions =
       "server" in options ? { proxy: options } : options;
     const preferences = contextPreferences(
@@ -890,38 +953,51 @@ export class Session {
       settings.preferences,
     );
     let { proxy } = settings;
-    let routeId: string | undefined;
+    let context: BrowserContext | undefined;
+    let release: (() => Promise<void>) | undefined;
     if (proxy?.server.startsWith("socks5:") && proxy?.username) {
       const route = await this.client.call<Proxy & { routeId?: string }>(
         "/v1/context-route",
         { ...this.#identity, proxy },
       );
-      routeId = route.routeId;
       proxy = { server: route.server };
+      const { routeId } = route;
+      if (routeId) {
+        const routes = (this.#routes ??= new Set());
+        let pending: Promise<void> | undefined;
+        // Context close and CDP disconnect can race. Join one release per route.
+        const cleanup = () => {
+          context?.off("close", cleanup);
+          return (pending ??= releaseRoute(this.client, {
+            ...this.#identity,
+            routeId,
+          }).finally(() => routes.delete(cleanup)));
+        };
+        routes.add(cleanup);
+        release = cleanup;
+      }
     }
-    const release = async () => {
-      if (routeId)
-        await this.client
-          .call("/v1/context-route/release", { ...this.#identity, routeId })
-          .catch(() => {});
-    };
     const [width, height] = this.#size;
     try {
-      const context = await this.browser.newContext({
+      if (release) this.#checkContext();
+      context = await this.browser.newContext({
         proxy,
         viewport: { width, height },
         ...preferences,
       });
+      this.#checkContext(context);
       try {
         await configureBrowsing(this.browser, context, this.#browsing);
       } catch {
+        this.#checkContext(context);
         await context.close().catch(() => {});
         throw new Error("invalid_browsing");
       }
-      if (routeId) context.once("close", release);
+      this.#checkContext(context);
+      if (release) context.once("close", release);
       return context;
     } catch (error) {
-      await release();
+      if (release) await release();
       throw error;
     }
   }
@@ -932,7 +1008,21 @@ export class Session {
     return this.client.resources(this.#identity);
   }
   async disconnect() {
-    if (this.browser.isConnected()) await this.browser.close();
+    if (this.#disconnecting) return this.#disconnecting;
+    try {
+      this.#disconnecting = this.#detach();
+      await this.#disconnecting;
+    } finally {
+      this.#disconnecting = undefined;
+    }
+  }
+  async #detach() {
+    try {
+      if (this.browser.isConnected()) await this.browser.close();
+    } finally {
+      if (this.#routes?.size && !this.browser.isConnected())
+        await Promise.all(Array.from(this.#routes, (release) => release()));
+    }
   }
   async finish() {
     await endSession(this.client, this, "/v1/finish", this.#identity);

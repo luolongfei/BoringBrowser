@@ -1,0 +1,400 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { setImmediate } from "node:timers/promises";
+import { Script } from "node:vm";
+import ts from "typescript";
+import * as vue from "vue";
+import { compileScript, parse } from "vue/compiler-sfc";
+import { reusableSettings } from "./src/reusableSettings.ts";
+
+// Execute App's real setup, including the session, catalog and opener watchers.
+// A delayed response deliberately ignores AbortSignal to exercise stale replies.
+const source = readFileSync(new URL("src/App.vue", import.meta.url), "utf8");
+const { content } = compileScript(parse(source).descriptor, { id: "app" });
+const script = new Script(
+  ts.transpileModule(content, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+    },
+  }).outputText,
+);
+
+function profile(id, revision = "v1") {
+  return {
+    id,
+    revision,
+    name: "fixture-" + id,
+    groupId: "qa",
+    groupName: "QA",
+    seq: id === "one" ? 1 : 2,
+    tags: [],
+    mode: "temporary",
+    policy: "auto",
+    size: [1280, 720],
+    urls: ["https://example.test/"],
+    hasAccount: true,
+    remark: "private",
+  };
+}
+function snapshot(rows, revision = "catalog-next") {
+  return {
+    revision,
+    catalogRevision: "groups",
+    groups: [{ id: "qa", groupName: "QA" }],
+    environments: rows,
+  };
+}
+async function mount(t) {
+  const window = Object.assign(new EventTarget(), {
+    setTimeout,
+    setInterval: () => 0,
+  });
+  const document = new EventTarget();
+  class Element {
+    isConnected = true;
+    scrollTop = 0;
+    matches() {
+      return false;
+    }
+    focus(options) {
+      document.activeElement = this;
+      this.focusOptions = options;
+    }
+    closest(selector) {
+      return selector === ".ant-drawer-content" ? this : null;
+    }
+    querySelector(selector) {
+      if (selector === ".ant-drawer-body") return this;
+      if (selector === '[data-detail-action="' + this.mode + '"]')
+        return this.button;
+    }
+  }
+  const opener = new Element(),
+    header = new Element(),
+    action = new Element();
+  action.scrollTop = 207;
+  Object.assign(document, {
+    body: new Element(),
+    activeElement: opener,
+    querySelector: (selector) =>
+      selector === ".co-page-header button.ant-btn" ? header : null,
+  });
+  let start, stop, reply;
+  const reads = [];
+  const nothing = () => {};
+  const modules = {
+    vue: {
+      ...vue,
+      onMounted: (fn) => (start = fn),
+      onBeforeUnmount: (fn) => (stop = fn),
+      defineAsyncComponent: () => ({}),
+    },
+    "./i18n": { t: (key) => key, locale: vue.ref("zh-CN") },
+    "./activity": { record: nothing, activity: vue.ref([]) },
+    "./controlTickets": { clearControlTickets: nothing },
+    "./toasts": { notify: nothing, clearToasts: nothing },
+    "./reusableSettings": { reusableSettings },
+    "./api": {
+      async api(path, body, signal) {
+        reads.push({ path, body, signal });
+        const response = reply;
+        reply = undefined;
+        return (
+          response ?? snapshot([profile("one"), profile("two")], "catalog-v1")
+        );
+      },
+    },
+  };
+  const exports = {};
+  script.runInNewContext({
+    exports,
+    require: (name) => modules[name] ?? {},
+    document,
+    window,
+    HTMLElement: Element,
+    clearInterval,
+    clearTimeout,
+    AbortController,
+  });
+  const scope = vue.effectScope();
+  const app = scope.run(() => exports.default.setup({}, { expose() {} }));
+  t.after(() => {
+    stop();
+    scope.stop();
+    assert(reads.every((call) => call.path === "v1/console/sync"));
+  });
+  await start();
+  assert.equal(app.auth.value, true);
+  app.query.value = "fixture";
+  return {
+    app,
+    document,
+    window,
+    opener,
+    header,
+    action,
+    reads,
+    Element,
+    respond(value) {
+      reply = value;
+    },
+  };
+}
+
+test("direct list editing returns focus to the original list item without scrolling", async (t) => {
+  const { app, document, opener, reads } = await mount(t);
+  app.show(app.envs.value[0], "edit");
+  await vue.nextTick();
+  document.body.focus();
+  await app.dismissEditor();
+  await setImmediate();
+  assert.equal(app.modal.value, "");
+  assert.equal(app.selected.value, undefined);
+  assert.equal(app.query.value, "fixture");
+  assert.equal(document.activeElement, opener);
+  assert.equal(opener.focusOptions.preventScroll, true);
+  assert.equal(reads.length, 1);
+});
+
+test("direct creation success refreshes once without reopening a panel", async (t) => {
+  const { app, reads } = await mount(t);
+  app.show(undefined, "edit");
+  await vue.nextTick();
+  app.saved();
+  await setImmediate();
+  assert.equal(app.modal.value, "");
+  assert.equal(reads.length, 2);
+  assert.equal(app.loading.value, false);
+});
+
+async function fromDetails(t, mode = "edit") {
+  const ui = await mount(t);
+  const { app, action, document } = ui;
+  app.show(app.envs.value[0], "details");
+  await vue.nextTick();
+  action.focus();
+  app.editFromDetails(app.selected.value, mode, { currentTarget: action });
+  await vue.nextTick();
+  assert.equal(app.modal.value, "edit");
+  if (mode === "edit") {
+    assert.equal(app.selected.value.id, "one");
+    assert.equal(app.preset.value, undefined);
+  } else {
+    assert.equal(app.selected.value, undefined);
+    assert.equal(app.preset.value.fields.groupId, "qa");
+    assert(!Object.hasOwn(app.preset.value.fields, "urls"));
+  }
+  document.body.focus();
+  return ui;
+}
+
+for (const mode of ["edit", "reuse"]) {
+  test(
+    mode +
+      " returns to the latest details by ID, then to the original list button",
+    async (t) => {
+      const { app, respond, document, opener, reads, Element } =
+        await fromDetails(t, mode);
+      const updated = {
+        ...profile("one", "v2"),
+        name: "fixture-renamed",
+        hasAccount: false,
+      };
+      respond(snapshot([profile("two"), updated]));
+      await app.dismissEditor();
+      assert.equal(reads.length, 2);
+      assert.equal(reads[1].body.revision, "catalog-v1");
+      assert.equal(app.modal.value, "details");
+      assert.equal(app.selected.value.name, "fixture-renamed");
+      assert.equal(app.selected.value.hasAccount, false);
+      assert.equal(app.preset.value, undefined);
+      assert.equal(app.query.value, "fixture");
+      const actions = new Element(),
+        button = new Element();
+      actions.button = button;
+      actions.mode = mode;
+      app.detailsActions.value = vue.markRaw(actions);
+      await vue.nextTick();
+      assert.equal(actions.scrollTop, 207);
+      assert.equal(document.activeElement, button);
+      assert.equal(button.focusOptions.preventScroll, true);
+      app.close();
+      document.body.focus();
+      await setImmediate();
+      assert.equal(document.activeElement, opener);
+    },
+  );
+
+  test(mode + " success never adds a return step", async (t) => {
+    const { app, reads } = await fromDetails(t, mode);
+    app.saved();
+    await setImmediate();
+    assert.equal(app.modal.value, "");
+    assert.equal(app.selected.value, undefined);
+    assert.equal(app.preset.value, undefined);
+    assert.equal(reads.length, 2);
+  });
+}
+
+test("a revision-only reply reuses the last synchronized snapshot", async (t) => {
+  const { app, respond, reads } = await fromDetails(t);
+  respond({ revision: "catalog-v1" });
+  await app.dismissEditor();
+  assert.equal(reads[1].body.revision, "catalog-v1");
+  assert.equal(app.modal.value, "details");
+  assert.equal(app.selected.value.id, "one");
+  assert.equal(app.selected.value.revision, "v1");
+});
+
+test("the editing action cannot target another profile or take over a running instance", async (t) => {
+  const { app, action } = await mount(t);
+  const running = {
+    ...profile("one"),
+    instance: { instanceId: "live", proxyServer: "https://proxy.test:81" },
+  };
+  app.show(running, "details");
+  app.editFromDetails(profile("two"), "reuse", { currentTarget: action });
+  app.editFromDetails(running, "edit", { currentTarget: action });
+  assert.equal(app.modal.value, "details");
+  assert.equal(app.selected.value.id, "one");
+  app.editFromDetails(running, "reuse", { currentTarget: action });
+  assert.equal(app.modal.value, "edit");
+  assert.equal(app.preset.value.protocol, "https");
+  assert(!Object.hasOwn(app.preset.value.fields, "instance"));
+});
+
+test("a profile started elsewhere returns to details without focusing the takeover action", async (t) => {
+  const { app, document, respond, Element } = await fromDetails(t);
+  respond(
+    snapshot([{ ...profile("one", "v2"), instance: { instanceId: "live" } }]),
+  );
+  await app.dismissEditor();
+  assert.equal(app.modal.value, "details");
+  assert.equal(app.selected.value.instance.instanceId, "live");
+  const actions = new Element();
+  actions.mode = "view";
+  actions.button = new Element();
+  app.detailsActions.value = vue.markRaw(actions);
+  await vue.nextTick();
+  assert.equal(actions.scrollTop, 207);
+  assert.notEqual(document.activeElement, actions.button);
+});
+
+test("catalog edits force a fresh list and a missing source cannot be reopened", async (t) => {
+  const { app, respond, reads, opener, header, document } = await fromDetails(
+    t,
+    "reuse",
+  );
+  app.catalogChanged();
+  opener.isConnected = false;
+  respond(snapshot([profile("two")]));
+  await app.dismissEditor();
+  await setImmediate();
+  assert(!Object.hasOwn(reads[1].body, "revision"));
+  assert.equal(app.modal.value, "");
+  assert.equal(app.selected.value, undefined);
+  assert.equal(app.preset.value, undefined);
+  assert.equal(document.activeElement, header);
+  assert.equal(header.focusOptions.preventScroll, true);
+});
+
+test("a failed return refresh never reopens the cached row", async (t) => {
+  const { app, respond } = await fromDetails(t);
+  respond(Promise.reject(new Error("fixture offline")));
+  await app.dismissEditor();
+  assert(app.stale.value);
+  assert.equal(app.modal.value, "");
+  assert.equal(app.selected.value, undefined);
+});
+
+test("a successful-looking reply after the timeout cannot replace the list or reopen details", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { app, respond, reads } = await fromDetails(t);
+  const delayed = Promise.withResolvers();
+  respond(delayed.promise);
+  const done = app.dismissEditor();
+  t.mock.timers.tick(15_001);
+  assert(reads[1].signal.aborted);
+  delayed.resolve(snapshot([profile("one", "late")]));
+  await done;
+  assert.equal(app.envs.value[0].revision, "v1");
+  assert.equal(app.modal.value, "");
+  assert.equal(app.selected.value, undefined);
+});
+
+test("dismissing under the privacy screen never queues a return", async (t) => {
+  const { app, reads } = await fromDetails(t);
+  app.toggleMask();
+  await app.dismissEditor();
+  app.toggleMask();
+  await setImmediate();
+  assert.equal(reads.length, 1);
+  assert.equal(app.modal.value, "");
+  assert.equal(app.selected.value, undefined);
+});
+
+for (const interruption of [
+  "another panel",
+  "open then close",
+  "privacy",
+  "new search",
+  "group filter",
+  "sign-out",
+  "session expiry",
+]) {
+  test("a slow return cannot override " + interruption, async (t) => {
+    const { app, respond, window } = await fromDetails(t, "reuse");
+    const pending = Promise.withResolvers();
+    respond(pending.promise);
+    const done = app.dismissEditor();
+    await setImmediate();
+    assert.equal(app.modal.value, "");
+    if (interruption === "privacy") {
+      app.toggleMask();
+      app.toggleMask();
+    } else if (interruption === "new search") app.query.value = "changed";
+    else if (interruption === "group filter") app.navigate("all", "qa");
+    else if (interruption === "sign-out") app.signOut();
+    else if (interruption === "session expiry")
+      window.dispatchEvent(new Event("signed-out"));
+    else {
+      app.show(app.envs.value[1], "details");
+      if (interruption === "open then close") app.close();
+    }
+    pending.resolve(snapshot([profile("one", "late"), profile("two")]));
+    await done;
+    const other = interruption === "another panel";
+    assert.equal(app.modal.value, other ? "details" : "");
+    assert.equal(app.selected.value?.id, other ? "two" : undefined);
+    assert.equal(app.preset.value, undefined);
+    if (interruption === "sign-out" || interruption === "session expiry") {
+      assert.equal(app.auth.value, false);
+      assert.equal(app.envs.value.length, 0);
+    }
+  });
+}
+
+test("a superseded return cannot open old details while a conflict sync is pending", async (t) => {
+  const { app, respond, window, reads } = await fromDetails(t);
+  const older = Promise.withResolvers(),
+    newer = Promise.withResolvers();
+  respond(older.promise);
+  const done = app.dismissEditor();
+  await setImmediate();
+  respond(newer.promise);
+  window.dispatchEvent(new Event("profile-changed"));
+  assert.equal(reads.length, 3);
+  assert.equal(reads[1].signal.aborted, true);
+  older.resolve(snapshot([profile("one", "late")]));
+  await done;
+  const inBetween = app.modal.value;
+  newer.resolve(snapshot([profile("two")]));
+  await setImmediate();
+  assert.equal(inBetween, "");
+  assert.equal(app.modal.value, "");
+  assert.equal(app.selected.value, undefined);
+  assert.equal(app.envs.value[0].id, "two");
+});

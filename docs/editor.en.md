@@ -19,6 +19,8 @@ Create and edit use the same right drawer. Select a section or scroll. Back, swi
 | Performance | Hardware acceleration, Memory Saver, suppress translation and password prompts | The last three require full Chromium. Savings depend on workload and idle time. |
 | Browser settings | System info, viewport, language, time zone, appearance, motion, permissions and DNT | Only the test viewport can be randomized. Browser, hardware, graphics, media and automation identifiers remain native. |
 
+Cancel an edit or a copy opened from profile details to return to that profile. Saving returns to the list.
+
 Choose **Reuse settings** in the profile details to copy the group, tags, browser preferences and window settings. Names, accounts, cookies, URLs, proxy routes, startup cleanup and browsing data stay separate. For a proxied source, select a new route or explicitly switch to direct.
 
 After a create timeout, retry the original draft in the same drawer. A matching receipt returns the original profile. Check the list after a driver restart or an expired receipt.
@@ -31,9 +33,15 @@ Select up to 100 stopped profiles across pages. Adjust groups and tags or open *
 
 Open **Running → Resource usage** for Linux browser tree PSS, CPU and process count. Each page measures up to 12 instances once. Subtotals exclude missing values. For one profile, select **Measure** in its details.
 
+Start a window in the console, open its viewer and request control. After confirmation, release or timeout returns the window to read-only mode. A program launch or a previous automation connection requires a [checkpoint](api.en.md#handoff).
+
+For a console-only window, three identical read-only frames extend the polling interval from 1.5 to 3 seconds. Refresh, switch tabs or change the page to reset it. Active control uses 0.8 seconds.
+
 During handoff, switch tabs in the default context. If a tab closes, input and frames stop. Use **View first available tab** to continue. Switching tabs leaves the script’s target unchanged.
 
 ## Data
+
+Use the eye button in a drawer to hide its contents. Revealing it restores the draft. Saved account details require verification again. Cookie backup confirms the count before exporting only the current input to plain-text JSON.
 
 - Use authorized data. Protect `vault.key` and `settings.bin` together. Browser directories, cookie exports and clipboard contents need separate protection.
 - Restore HTTP(S) origins and paths only. Start URLs take priority, up to 12 distinct pages in total. An explicit URL takes precedence over a restored path on the same origin. One-off URLs do not enter tab restoration. Clearing history disables restore. Closing a window preserves its last snapshot. Closing the final tab and immediately quitting can restore it.
