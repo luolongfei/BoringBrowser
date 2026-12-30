@@ -11,6 +11,7 @@ import time
 import weakref
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from aiohttp import (
     ClientSession,
@@ -110,7 +111,17 @@ class Relay:
         return s.id, getattr(s, "profile", {}).get("groupId")
 
     def _url(self, token):
-        return f"{self.url.rstrip('/')}/connect/{token}"
+        scheme, separator, target = self.url.rstrip("/").partition("://")
+        return f"{scheme.lower()}{separator}{target}/connect/{token}"
+
+    @property
+    def public_port(self):
+        """Report the client-facing CDP port without changing the listener."""
+        try:
+            base = urlsplit(self.url or "")
+            return base.port or {"ws": 80, "wss": 443}.get(base.scheme, self.port)
+        except ValueError:
+            return self.port
 
     def grant(self, s, *, require_attachment=False, start=False):
         token = secrets.token_urlsafe(32)

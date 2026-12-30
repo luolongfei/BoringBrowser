@@ -191,6 +191,9 @@ let generation = 0,
   retryDelay = 0,
   releasing = false,
   input: AbortController | undefined;
+// Per-ticket history survives suspension for feedback only. Input still
+// needs a fresh heartbeat and frame after the viewer becomes visible.
+let lastLeaseState: "pause_requested" | "paused" | undefined;
 function active() {
   return (
     visible.value && !document.hidden && !signal.aborted && !unavailable.value
@@ -242,7 +245,9 @@ function failed(e: unknown, issue = commandError) {
     lease.value.clear(token.value);
     issue = commandError;
   } else if (e instanceof ApiError && e.code === "control_expired") {
+    const waiting = lastLeaseState === "pause_requested";
     lease.value.clear(token.value);
+    if (releasing || waiting) return;
     issue = commandError;
   }
   issue.value =
@@ -272,6 +277,7 @@ const renewal = viewerPoll(
     heartbeatError.value = "";
     lease.value.renew(data.reconnectSeconds);
     verified.value = true;
+    if (!releasing) lastLeaseState = data.state;
     if (!image.value) state.value = data.state;
   },
   (error) => {
@@ -348,12 +354,19 @@ const frames = viewerPoll(
       (state.value === phase || image.value === src);
     tab.value = selected;
     targetTab = selected?.id;
+    if (token.value && !releasing) {
+      if (phase === "paused" && verified.value) lastLeaseState = "paused";
+      else if (phase === "pause_requested") lastLeaseState ??= phase;
+    }
     if (
       token.value &&
       !snap.pendingControl &&
       ["running", "ended", "expiring"].includes(snap.state)
     ) {
-      // The lease has ended. Keep this frame as the first read-only snapshot.
+      // Clearing the ticket also cancels a pending heartbeat. A resumed
+      // page can therefore be the first evidence that control expired.
+      if (lastLeaseState === "paused" && !releasing && snap.state === "running")
+        commandError.value = new ApiError("control_expired").message;
       lease.value.clear(token.value);
       frames.schedule();
     }
@@ -441,6 +454,10 @@ watch(
     frames.stop();
     cancelInput();
     resetConnection();
+    lastLeaseState =
+      token.value && lease.value.requesting.value
+        ? "pause_requested"
+        : undefined;
     verified.value = false;
     clearFrame();
     state.value = text.value = "";
@@ -475,6 +492,7 @@ async function send(op: string, body: Record<string, unknown> = {}) {
     } else if (op === "release") {
       // Keep renewing until the driver receives the release, even on slow links.
       releasing = true;
+      lastLeaseState = undefined;
       await action(op);
       // A reopened viewer may have obtained another lease while this reply was pending.
       owner.clear(ticket);

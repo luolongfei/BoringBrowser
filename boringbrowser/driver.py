@@ -425,7 +425,15 @@ class Session:
     async def checkpoint(self):
         """Cooperative boundary before an automated step."""
         generation = self.id
-        if self.phase == "pause_requested":
+        if (
+            self.phase == "pause_requested"
+            and self.paused_until <= asyncio.get_running_loop().time()
+        ):
+            # A delayed timer must not turn an expired request into a handoff.
+            from .control import _timeout
+
+            await _timeout(self)
+        elif self.phase == "pause_requested":
             self.control_source = "automation"
             # A confirmed human handoff claims the task, even if it is
             # released before the initial connection ticket expires.

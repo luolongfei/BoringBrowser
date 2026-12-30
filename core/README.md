@@ -76,6 +76,8 @@ python3 tools/verify_engine.py "$BB_ENGINE_ROOT" --report "$report" --manifest "
 docker compose -f compose.yaml -f compose.candidate.yaml up -d --build --wait
 ```
 
+The portable archive preserves the generated credits. Chromium 159 lists a relative path for `better_any` 0.2.1. Packaging adds the [pinned Apache-2.0 text](ci/notices/README.md) beside those credits. `candidate-report/engine.json` records the executable hash, inner manifest hash and supplement status. Compare `chrome_sha256` across repacks. The archive hash changes when notices change.
+
 Run the [offline check](../tools/verify_engine.py) from this checkout with Python 3.11 or later. It checks file hashes, runtime resources, licenses, executable modes and ELF architecture. `report_bound` requires a trusted report with an inner manifest digest. Older reports lack that field. Keep the archive check before extraction.
 
 The driver uses CDP for positive image limits by default. Set `BB_NATIVE_IMAGE_LIMIT=1` only for a verified `image_limit` build. The driver checks the binary against its adjacent `image-response-limit.sha256` before any profile cleanup. Missing or mismatched files stop the launch. Set it back to `0` for CDP.

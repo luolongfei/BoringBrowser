@@ -16,7 +16,6 @@ import {
   Input as AInput,
   InputPassword as AInputPassword,
   Textarea as ATextarea,
-  Card as ACard,
 } from "ant-design-vue";
 import {
   PhMagnifyingGlass,
@@ -131,23 +130,35 @@ watch(
   },
   { flush: "sync" },
 );
-watch(
-  detailsActions,
-  (actions) => {
-    const back = returning;
-    if (!actions || !back || selected.value?.id !== back.id || masked.value)
-      return;
-    returning = undefined;
-    const body = actions
-      .closest(".ant-drawer-content")
-      ?.querySelector<HTMLElement>(".ant-drawer-body");
-    if (body) body.scrollTop = back.top;
-    actions
-      .querySelector<HTMLElement>('[data-detail-action="' + back.action + '"]')
-      ?.focus({ preventScroll: true });
-  },
-  { flush: "post" },
-);
+// Ant mounts the footer while it is still hidden. Restore only after the
+// panel opens, before the generic drawer chooses its default focus target.
+function restoreDetails() {
+  const back = returning;
+  const actions = detailsActions.value;
+  if (
+    !actions ||
+    !back ||
+    modal.value !== "details" ||
+    selected.value?.id !== back.id ||
+    masked.value
+  )
+    return;
+  returning = undefined;
+  const panel = actions.closest(".ant-drawer-content");
+  const body = panel?.querySelector<HTMLElement>(".ant-drawer-body");
+  if (body) body.scrollTop = back.top;
+  const focused = document.activeElement;
+  if (
+    focused &&
+    panel?.contains(focused) &&
+    focused !== panel &&
+    !focused.matches(".ant-drawer-close")
+  )
+    return;
+  actions
+    .querySelector<HTMLElement>('[data-detail-action="' + back.action + '"]')
+    ?.focus({ preventScroll: true });
+}
 type Action =
   "details" | "view" | "cookies" | "stop" | "cache" | "delete" | "edit" | "id";
 const modal = ref<
@@ -774,7 +785,7 @@ const blankTitle = computed(() =>
           :system-label="t('跟随系统')"
         /><LanguageSwitcher />
       </div>
-      <ACard class="login-card">
+      <div class="login-card">
         <form @submit.prevent="run(login)">
           <div class="co-brand">
             <span class="co-brand-icon"><img :src="markUrl" alt="" /></span
@@ -801,7 +812,7 @@ const blankTitle = computed(() =>
             >{{ t("登录") }}<PhArrowRight
           /></AButton>
         </form>
-      </ACard>
+      </div>
     </main>
     <template v-else>
       <Workspace
@@ -1032,6 +1043,7 @@ const blankTitle = computed(() =>
         :kind="modal"
         :title="heading"
         :busy="loading"
+        @opened="restoreDetails"
         @dismiss="close"
       >
         <p v-if="error" role="alert" class="alert">

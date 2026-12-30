@@ -14,7 +14,17 @@ from pathlib import Path
 # Share the packaging allowlist. Load it from this checkout, never from the engine.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "core/ci"))
 try:
-    from portable import LICENSES, PREFIX, PROGRAMS, REQUIRED, RESOURCE
+    from portable import (
+        LICENSES,
+        NOTICES,
+        PREFIX,
+        PROGRAMS,
+        REQUIRED,
+        RESOURCE,
+        SUPPLEMENT,
+        SUPPLEMENT_SHA256,
+        needs_supplement,
+    )
 finally:
     sys.path.pop(0)
 
@@ -85,6 +95,7 @@ def inventory(root):
         raise error
 
     files = {}
+    pointer = False
     for base, dirs, names, fd in os.fwalk(root, onerror=fail):
         if not dirs and not names:
             raise ValueError("Unexpected empty directory")
@@ -115,7 +126,7 @@ def inventory(root):
                 raise ValueError("Invalid engine file, link or permissions")
             if path == "SHA256SUMS":
                 continue
-            if path not in {"licenses/" + n for n in LICENSES} and not (
+            if path not in {"licenses/" + n for n in LICENSES | {SUPPLEMENT}} and not (
                 path.startswith(PREFIX)
                 and (rel in REQUIRED or rel == MARKER or RESOURCE.fullmatch(rel))
             ):
@@ -130,8 +141,18 @@ def inventory(root):
                 if executable:
                     check_elf(stream.read(64))
                     stream.seek(0)
-                files[path] = hashlib.file_digest(stream, "sha256").hexdigest()
-    return files
+                if path == "licenses/" + NOTICES:
+                    if info.st_size > 64 * 1024**2:
+                        raise ValueError("Unexpected notices size")
+                    data = stream.read()
+                    pointer = needs_supplement(data)
+                    files[path] = hashlib.sha256(data).hexdigest()
+                else:
+                    files[path] = hashlib.file_digest(stream, "sha256").hexdigest()
+    extra = files.get("licenses/" + SUPPLEMENT)
+    if extra is not None and (not pointer or extra != SUPPLEMENT_SHA256):
+        raise ValueError("Unexpected supplemental license")
+    return files, pointer
 
 
 def verify(root, *, report=None, manifest=None):
@@ -140,7 +161,10 @@ def verify(root, *, report=None, manifest=None):
     raw = small_file(root / "SHA256SUMS", 1024**2)
     digest = hashlib.sha256(raw).hexdigest()
     version, bound = metadata(report, manifest, digest)
-    files = inventory(root)
+    files, pointer = inventory(root)
+    supplied = "licenses/" + SUPPLEMENT in files
+    if bound and pointer and not supplied:
+        raise ValueError("Missing supplemental license")
     entries = [
         f"{checksum}  ./{name}\n".encode("ascii") for name, checksum in files.items()
     ]
@@ -169,6 +193,7 @@ def verify(root, *, report=None, manifest=None):
         verified_files=len(files),
         engine_manifest=digest,
         report_bound=bound,
+        supplemental_notice=supplied,
         image_limit_marker=MARKER in seen,
         chrome_sha256=files[CHROME],
     )

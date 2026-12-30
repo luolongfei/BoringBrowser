@@ -314,6 +314,133 @@ const staticPreview = (id = first.id) => ({
   image: "unchanged",
   operatorOnly: true,
 });
+
+for (const firstReply of ["heartbeat", "snapshot"]) {
+  test(`expired control reports the same warning with ${firstReply} first`, async (t) => {
+    await claim();
+    const beat = Promise.withResolvers();
+    const preview = Promise.withResolvers();
+    let expired = false;
+    const view = mount(t, async (op) => {
+      if (op === "heartbeat") return expired ? beat.promise : paused;
+      if (expired && op === "snapshot") return preview.promise;
+      return { ...staticPreview(), state: "paused" };
+    });
+    await view.tick();
+    assert(view.state.interactive.value);
+    view.hide(true);
+    await view.tick(3001);
+    expired = true;
+    view.hide(false);
+    const end = () => beat.reject(new ApiError("control_expired"));
+    const resume = () => preview.resolve(staticPreview());
+    if (firstReply === "heartbeat") end();
+    else resume();
+    await view.tick();
+    if (firstReply === "heartbeat") resume();
+    else end();
+    await view.tick();
+    assert.equal(view.state.warning.value, "fixture-control_expired");
+    assert.equal(view.state.token.value, "");
+    assert.equal(view.state.status.value, manualStatus);
+    assert(view.state.canRequest.value);
+    await view.state.send("key", { key: "ArrowDown" });
+    assert.equal(view.bodies("key").length, 0);
+  });
+}
+
+test("a cancelled reservation cannot report an expired pause", async (t) => {
+  await claim();
+  const heartbeat = Promise.withResolvers();
+  let pending = true;
+  const view = mount(t, async (op) =>
+    op === "heartbeat"
+      ? heartbeat.promise
+      : { ...staticPreview(), pendingControl: pending },
+  );
+  await view.tick();
+  assert.equal(view.state.status.value, confirming);
+  pending = false;
+  await view.tick(800);
+  heartbeat.reject(new ApiError("control_expired"));
+  await view.tick();
+  assert.equal(view.state.warning.value, "");
+  assert.equal(view.state.token.value, "");
+  assert(view.state.canRequest.value);
+});
+
+test("an expired reservation is not a lost pause when the heartbeat replies first", async (t) => {
+  await claim();
+  let waiting = true;
+  const view = mount(t, async (op) => {
+    if (op === "heartbeat") {
+      if (!waiting) throw new ApiError("control_expired");
+      return { state: "pause_requested", reconnectSeconds: 3 };
+    }
+    return snapshot(first.id, waiting ? "pause_requested" : "running");
+  });
+  await view.tick();
+  assert(!view.state.interactive.value);
+  view.hide(true);
+  waiting = false;
+  view.hide(false);
+  await view.tick();
+  assert.equal(view.state.warning.value, "");
+  assert.equal(view.state.token.value, "");
+  assert(view.state.canRequest.value);
+});
+
+test("an old heartbeat and frame cannot expire a replacement instance", async (t) => {
+  await claim();
+  const beat = Promise.withResolvers();
+  const preview = Promise.withResolvers();
+  let resumed = false;
+  const view = mount(t, async (op, _, body) => {
+    if (body.instanceId !== "instance") return frame;
+    if (resumed) return op === "heartbeat" ? beat.promise : preview.promise;
+    return op === "heartbeat" ? paused : snapshot(first.id);
+  });
+  await view.tick();
+  assert(view.state.interactive.value);
+  view.hide(true);
+  resumed = true;
+  view.hide(false);
+  view.replace("other-instance");
+  beat.reject(new ApiError("control_expired"));
+  preview.resolve(staticPreview());
+  await view.tick();
+  assert.equal(view.state.warning.value, "");
+  assert.equal(view.state.status.value, scriptStatus);
+  assert(view.state.canRequest.value);
+});
+
+test("a release in progress ignores an expired heartbeat and closes once", async (t) => {
+  await claim();
+  const release = Promise.withResolvers();
+  let returning = false;
+  const view = mount(t, async (op) => {
+    if (op === "release") {
+      returning = true;
+      return release.promise;
+    }
+    if (op === "heartbeat" && returning) throw new ApiError("control_expired");
+    return returning
+      ? staticPreview()
+      : { ...staticPreview(), state: "paused" };
+  });
+  await view.tick();
+  assert(view.state.interactive.value);
+  const done = view.state.send("release");
+  await view.tick(1000);
+  assert.equal(view.state.warning.value, "");
+  release.reject(new ApiError("control_expired"));
+  await done;
+  await view.tick(100);
+  assert.equal(view.bodies("release").length, 1);
+  assert.equal(view.state.warning.value, "");
+  assert(view.state.canRequest.value);
+});
+
 async function nextFrame(view, ms) {
   const before = view.bodies("snapshot").length;
   await view.tick(ms - 1);
@@ -506,6 +633,7 @@ test("a console window still requires a heartbeat and a confirmed frame before i
   await state.send("release");
   await viewer.tick(100);
   assert.equal(state.status.value, manualStatus);
+  assert.equal(state.warning.value, "");
   assert(!state.interactive.value);
 });
 
@@ -1062,6 +1190,7 @@ test("only confirmed takeover input targets the displayed tab and release keeps 
   await viewer.tick(100);
   assert.equal(state.interactive.value, false);
   assert.equal(state.token.value, "");
+  assert.equal(state.warning.value, "");
   assert.equal(bodies("snapshot").at(-1).tabId, second.id);
   for (const op of ["request", "heartbeat", "release"]) {
     assert.ok(bodies(op).length);

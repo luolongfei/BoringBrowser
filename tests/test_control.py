@@ -8,7 +8,7 @@ from aiohttp import ClientSession, WSServerHandshakeError
 from boringbrowser import Driver, Error
 from boringbrowser.api import API
 from boringbrowser.control import control
-from boringbrowser.driver import Session
+from boringbrowser.driver import Session, StartOwner
 from boringbrowser.server import Relay
 from boringbrowser.settings import validate_profile
 
@@ -77,6 +77,34 @@ async def test_unconfirmed_request_expires_without_killing_task():
     assert s.phase == "running" and not s.closed.is_set()
     with pytest.raises(Error, match="control_expired"):
         await control(s, "heartbeat", ticket, 10)
+
+
+@pytest.mark.parametrize("mode", ["temporary", "persistent", "resident"])
+@pytest.mark.parametrize("heartbeat_first", [False, True])
+async def test_expired_request_cannot_claim_a_late_checkpoint(mode, heartbeat_first):
+    s = session(mode)
+    generation = s.id
+    s.attachment_pending = True
+    s.start_owner = owner = StartOwner("pending")
+    old = await control(s, "request", {"deferUntilHeartbeat": True}, 30)
+    await control(s, "heartbeat", old, 30)
+    assert s.phase == "pause_requested"
+    # Both operations can run before a delayed timer callback.
+    s.paused_until = 0
+    if heartbeat_first:
+        with pytest.raises(Error, match="control_expired"):
+            await control(s, "heartbeat", old, 30)
+    await s.checkpoint()
+    assert s.id == generation and s.phase == "running" and s.ready.is_set()
+    assert s.control is None and s.timeout_task is None
+    assert s.attachment_pending and s.start_owner is owner and not owner.handed_off
+
+    fresh = await control(s, "request", {}, 30)
+    deadline = s.paused_until
+    with pytest.raises(Error, match="control_expired"):
+        await control(s, "heartbeat", old, 60)
+    assert s.paused_until == deadline and s.control == fresh["ticket"]
+    await control(s, "release", fresh, 30)
 
 
 @pytest.mark.parametrize("mode", ["persistent", "temporary"])

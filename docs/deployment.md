@@ -44,6 +44,8 @@ docker compose --profile admin up -d --build --no-deps --wait admin
 
 [自编译 Chromium](../core/README.md#run-a-verified-candidate) 使用便携包只读挂载到 Linux x64 驱动。请勿安装中间产物 `.deb`，其安装脚本会修改系统软件源。默认镜像使用 Headless Shell。
 
+解压后先用[离线检查](../tools/verify_engine.py)核对运行文件、许可和权限。新版候选的 `candidate-report/engine.json` 记录内核摘要。重新打包后用 `chrome_sha256` 对比内核，`archive` 仅标识整个压缩包。
+
 ## 独立驱动与 API
 
 使用 Linux 非 root 账户，任选一种安装方式。

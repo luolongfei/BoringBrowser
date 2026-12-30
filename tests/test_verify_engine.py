@@ -101,6 +101,32 @@ def test_cli_checks_legacy_and_bound_reports_without_archive(root, capsys, bind)
     assert engine.verify(root, manifest=manifest)["declared_version"] == VERSION
 
 
+def test_unresolved_credit_preserves_legacy_and_binds_new_license(root):
+    notice = root / "licenses" / engine.NOTICES
+    notice.write_bytes(
+        b'<div class="product"><span class="title">better_any</span><pre>../LICENCE-Apache\n</pre>'
+    )
+    seal(root)
+    assert not engine.verify(root)["supplemental_notice"]
+    report, _ = metadata(root)
+    with pytest.raises(ValueError, match="Missing supplemental"):
+        engine.verify(root, report=report)
+    extra = root / "licenses" / engine.SUPPLEMENT
+    extra.write_bytes(b"placeholder")
+    extra.chmod(0o644)
+    seal(root)
+    with pytest.raises(ValueError, match="Unexpected supplemental"):
+        engine.verify(root)
+    with patch.object(engine, "SUPPLEMENT_SHA256", sha(extra.read_bytes())):
+        report, outer = metadata(root)
+        result = engine.verify(root, report=report, manifest=outer)
+        assert result["supplemental_notice"] and result["report_bound"]
+        notice.write_bytes(b"normal notice")
+        seal(root)
+        with pytest.raises(ValueError, match="Unexpected supplemental"):
+            engine.verify(root)
+
+
 def test_native_marker_and_split_resources(root):
     runtime = root / engine.PREFIX
     for old, new in [

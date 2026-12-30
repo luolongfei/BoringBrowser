@@ -33,12 +33,12 @@
 | `/browser/close/byseqs` | 基础实现 | 接收整数数组 `seqs`，仅关闭授权范围内匹配的可见实例。 |
 | `/browser/close/all` | 部分 | 只接受 `{}`。关闭授权组内所有可见实例，含人工打开的窗口。返回关闭数量。 |
 | `/browser/pids` | 基础实现 | 返回所选可见窗口 ID 到浏览器进程号的映射。 |
-| `/browser/pids/all` | 基础实现 | 返回 CDP 仍连接且通过进程探活的授权窗口 PID。 |
+| `/browser/pids/all` | 基础实现 | 返回驱动仍连接且通过进程探活的授权窗口 PID。无需外部 CDP 客户端。 |
 | `/browser/pids/alive` | 基础实现 | 按 `ids` 筛选并探活，空数组返回空映射。 |
 | `/browser/delete/ids` | 部分 | 一次最多 100 个，仅删除已停止的本地环境及其目录。 |
 | `/cache/clear` | 部分 | 传 `ids`，清理 1–100 个已停止环境的本地网页、图形及扩展安装包缓存。保留站点数据和扩展设置，无云缓存。 |
 | `/cache/clear/exceptExtensions` | 部分 | 同上，另保留扩展安装包缓存。 |
-| `/browser/ports` | 部分 | 返回整数形式的共享 CDP 接入端口。每个实例的授权路径不同，仅凭端口无法连接。 |
+| `/browser/ports` | 部分 | 返回授权窗口的 CDP 接入端口。设置 `BB_CDP_URL` 后取该地址的端口，省略时 WS 用 80、WSS 用 443。连接须保留完整票据路径。 |
 | `/checkagent` | 部分 | 全范围密钥可检测显式提供的 HTTP(S)、SOCKS5 代理。仅访问[自有地址](deployment.md)，返回 `ok`、`elapsedMs`，无 IP 归属信息。 |
 | `/browser/fingerprint/random` | 部分 | 仅返回标准测试视口的 `size` 预览，不生成完整指纹对象，也不写回窗口配置。 |
 | `/browser/cookies/set` | 部分 | 对运行中的指定上下文写入标准 Cookie 数组，需要名称、值，以及网址或域名和路径。 |
@@ -85,7 +85,8 @@
 
 - 窗口列表和详情只返回本地自建窗口。`belongToMe` 为 `true`，`isShare`、`isDelete`、`isRemove` 为 `0`。`ownedByMe` 不改变密钥授权范围。
 - 窗口按 `seq` 精确查找，或按 `minSeq`、`maxSeq` 闭区间过滤。两种方式互斥。`sort` 接受 `asc`（默认）和 `desc`。启动和停止中的窗口不计为已打开。
-- `queue=true` 串行处理排队启动，轮到时复核权限。已占用的环境仍报错。`ignoreDefaultUrls=true` 时可传仅本次生效的 HTTP(S) `newPageUrl`，不恢复或替换上次标签页。
+- `queue=true` 串行处理排队启动，轮到时复核权限。启动继承 `startup.waitMs`。环境被占用时默认立即返回 `environment_busy`，设置等待后超时返回 `wait_timeout`。
+- `ignoreDefaultUrls=true` 时可传仅本次生效的 HTTP(S) `newPageUrl`，不恢复或替换上次标签页。
 - `args` 只接受 `--headless`、`--headless=new` 和映射为临时模式的 `--incognito`，不透传命令行。
 - CDP 客户端可直接连接 `ws`，也可将完整的 `httpUrl` 传给 Playwright。明文连接另返回不含协议的 `http`，需保留票据路径。WSS 对应 HTTPS，仅返回 `ws` 和 `httpUrl` 两种地址。
 - 所有地址共用一张 60 秒票据。`GET {httpUrl}/json/version` 返回 `webSocketDebuggerUrl`，不消耗票据。WebSocket 握手时消耗一次，同一实例同时只允许一个连接。重连用 `/v1/connect` 换取新 `ws`。禁止记录连接地址、凭据和 Cookie。

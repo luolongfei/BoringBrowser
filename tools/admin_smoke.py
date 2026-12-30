@@ -17,9 +17,18 @@ API = "http://api:8831"
 def stage(name):
     try:
         yield
-    except Exception:
-        # Playwright tracebacks can contain credentials and page contents.
-        raise SystemExit(f"Console check failed during {name}") from None
+    except Exception as error:
+        # Only expose the call site. Playwright messages can contain credentials.
+        trace = error.__traceback__
+        line = None
+        while trace:
+            if trace.tb_frame.f_code.co_filename == __file__:
+                line = trace.tb_lineno
+            trace = trace.tb_next
+        kind = type(error).__name__
+        raise SystemExit(
+            f"Console check failed during {name} ({kind}, admin_smoke.py line {line})"
+        ) from None
 
 
 def require(condition):
@@ -424,8 +433,38 @@ def exercise(page, api, password):
         fonts = page.evaluate("""performance.getEntriesByType("resource")
               .map(r => new URL(r.name).pathname).filter(p => p.endsWith(".woff2"))""")
         require(fonts and all(p.startswith("/assets/boring-console-") for p in fonts))
+        card = page.locator(".login-card")
+        submit = page.get_by_role("button", name="登录", exact=True)
+        expect(submit).to_be_disabled()
         password_input.fill(password)
-        page.get_by_role("button", name="登录", exact=True).click()
+        viewport = page.viewport_size
+        try:
+            for size in (viewport, {"width": 390, "height": 844}):
+                if size != viewport:
+                    page.set_viewport_size(size)
+                # Check both hit targets without sending a second login request.
+                password_input.click(trial=True)
+                submit.click(trial=True)
+                fit(page.locator("main.login"))
+                fit(card)
+                require(
+                    card.evaluate("""card => {
+                        const box = card.getBoundingClientRect();
+                        const style = getComputedStyle(card);
+                        const main = card.parentElement;
+                        const outer = getComputedStyle(main);
+                        const left = parseFloat(outer.paddingLeft);
+                        const room = main.clientWidth - left - parseFloat(outer.paddingRight);
+                        const x = box.left - main.getBoundingClientRect().left;
+                        return Math.abs(box.width - Math.min(414, room)) <= 1
+                            && x >= left - 1 && x + box.width <= left + room + 1
+                            && style.padding === "20px 22px"
+                            && style.borderRadius === style.getPropertyValue("--co-radius-lg").trim();
+                    }""")
+                )
+        finally:
+            page.set_viewport_size(viewport)
+        submit.click()
         page.get_by_role("button", name="新建环境").wait_for()
         fit(root)
         require(not post(api, "environments", name=name))

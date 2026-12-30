@@ -34,6 +34,44 @@ RESOURCE = re.compile(
 )
 
 
+# Chromium stores this crate's license as a path in its generated credits.
+# Preserve the original credits and supply the text from the pinned upstream.
+NOTICES = "THIRD_PARTY_NOTICES.html"
+SUPPLEMENT = "LICENCE.better_any-0.2.1"
+SUPPLEMENT_SHA256 = "769f80b5bcb42ed0af4e4d2fd74e1ac9bf843cb80c5a29219d1ef3544428a6bb"
+SUPPLEMENT_REV = "320e043c27115e490236803d38a3bac84239eff5"
+
+
+def needs_supplement(data):
+    """Recognize the pinned pointer. Never resolve a path from a notice."""
+    pending = False
+    for product in data.split(b'<div class="product">'):
+        for match in re.finditer(rb"<pre>\s*(\.\.?/[^\r\n<]+?)\s*</pre>", product):
+            if (
+                pending
+                or match[1] != b"../LICENCE-Apache"
+                or b'<span class="title">better_any</span>' not in product
+            ):
+                raise ValueError("Unresolved third-party notice")
+            pending = True
+    return pending
+
+
+def supplemental_license(source):
+    if not needs_supplement((source / NOTICES).read_bytes()):
+        return None
+    if (
+        "Chromium " + SUPPLEMENT_REV
+        not in (source / "revisions.txt").read_text().splitlines()
+    ):
+        raise ValueError("Unverified better_any revision")
+    path = Path(__file__).resolve().parent / "notices" / SUPPLEMENT
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != SUPPLEMENT_SHA256:
+        raise ValueError("Incorrect better_any license")
+    return data
+
+
 def checksum(path, base):
     with path.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -61,7 +99,10 @@ def copy_licenses(source, dest):
     )
     if advertised != ("0002-image-response-limit.patch" in files):
         raise ValueError("Inconsistent image experiment source")
+    supplement = supplemental_license(source)
     dest.mkdir()
+    if supplement is not None:
+        (dest / SUPPLEMENT).write_bytes(supplement)
     for name in LICENSES:
         shutil.copyfile(files[name], dest / name)
     return advertised

@@ -44,7 +44,7 @@ const props = defineProps<{
   busy?: boolean;
   dirty?: boolean;
 }>();
-const emit = defineEmits<{ dismiss: []; closing: [] }>();
+const emit = defineEmits<{ dismiss: []; closing: []; opened: [] }>();
 const masked = defineModel<boolean>("masked", { required: true });
 const discard = ref(false);
 const label = useId();
@@ -122,8 +122,11 @@ watch(masked, async (hidden) => {
     focusInside();
 });
 function onTransition(visible: boolean) {
-  if (visible) focusInside();
-  else if (!open.value) finish();
+  if (visible) {
+    if (!open.value || done) return;
+    emit("opened");
+    focusInside();
+  } else if (!open.value) finish();
 }
 function keydown(event: KeyboardEvent) {
   if (

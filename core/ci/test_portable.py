@@ -63,6 +63,37 @@ class PortableTest(unittest.TestCase):
         data.seek(0)
         return data
 
+    def test_relative_notice_keeps_original_and_adds_only_reviewed_license(self):
+        notice = b'<div class="product"><span class="title">better_any</span>\n<pre>../LICENCE-Apache\n</pre></div>'
+        (self.source / portable.NOTICES).write_bytes(notice)
+        (self.source / "revisions.txt").write_text(
+            "Chromium " + portable.SUPPLEMENT_REV + "\n"
+        )
+        (self.source / "SHA256SUMS").write_text(manifest(self.source))
+        dest = self.root / "licenses"
+        portable.copy_licenses(self.source, dest)
+        self.assertEqual((dest / portable.NOTICES).read_bytes(), notice)
+        self.assertEqual((self.source / portable.NOTICES).read_bytes(), notice)
+        self.assertFalse((self.source / portable.SUPPLEMENT).exists())
+        self.assertEqual(
+            hashlib.sha256((dest / portable.SUPPLEMENT).read_bytes()).hexdigest(),
+            portable.SUPPLEMENT_SHA256,
+        )
+        self.assertFalse(portable.needs_supplement(b"<pre>Complete text</pre>"))
+        for invalid in (
+            notice.replace(b"better_any", b"other"),
+            notice.replace(b"LICENCE-Apache", b"other"),
+            notice * 2,
+        ):
+            with self.assertRaisesRegex(ValueError, "Unresolved"):
+                portable.needs_supplement(invalid)
+        with patch.object(portable, "SUPPLEMENT_SHA256", "a" * 64):
+            with self.assertRaisesRegex(ValueError, "Incorrect"):
+                portable.supplemental_license(self.source)
+        (self.source / "revisions.txt").write_text("Chromium other\n")
+        with self.assertRaisesRegex(ValueError, "revision"):
+            portable.supplemental_license(self.source)
+
     def test_archive_has_only_runtime_files_and_licenses(self):
         with (
             patch(

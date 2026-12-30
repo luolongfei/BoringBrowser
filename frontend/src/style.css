@@ -124,7 +124,9 @@ button.link:hover:not(:disabled) {
   inset: 16px 20px auto auto;
 }
 .login-card {
+  position: relative;
   width: min(100%, 414px);
+  line-height: calc(22 / 14);
 }
 .login-card .co-brand {
   cursor: default;

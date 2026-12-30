@@ -855,8 +855,13 @@ class API:
         ):
             wanted = selected_ids(d, allow_empty=True) if "ids" in d else None
             probe = path in ("/browser/pids/all", "/browser/pids/alive")
+            ports = path == "/browser/ports"
+            if ports:
+                port = getattr(self.relay, "public_port", None)
+                if type(port) is not int:
+                    port = getattr(self.relay, "port", None)
             return {
-                s.env: self.relay.port if path.endswith("/ports") else s.pid
+                s.env: port if ports else s.pid
                 for s in visible()
                 if (wanted is None or s.env in wanted) and (not probe or is_alive(s))
             }

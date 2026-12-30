@@ -442,7 +442,8 @@ samp {
   background: var(--co-canvas);
 }
 
-.ant-card {
+.ant-card,
+.login-card {
   border-radius: var(--co-radius-lg);
   border: 1px solid var(--co-border-secondary);
   background: var(--co-surface);
@@ -461,7 +462,8 @@ samp {
   border-bottom-color: var(--co-border-secondary);
 }
 
-.ant-card:not(.ant-card-small) > .ant-card-body {
+.ant-card:not(.ant-card-small) > .ant-card-body,
+.login-card {
   padding: 20px 22px;
 }
 

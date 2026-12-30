@@ -6,14 +6,17 @@ import tempfile
 from collections import Counter
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from aiohttp import ClientSession, WSServerHandshakeError, web
 from aiohttp.test_utils import TestClient, TestServer
 
 from boringbrowser import Client, Driver, Error, Session
+from boringbrowser.api import API
 from boringbrowser.control import control
-from boringbrowser.server import frontend, supervise
+from boringbrowser.server import Relay, frontend, supervise
+from boringbrowser.settings import validate_profile
 
 KEY = "synthetic-handoff-only"
 
@@ -214,6 +217,58 @@ async def test_resident_handoff_invalidates_deadline_of_previous_generation(serv
         await drained(api)
         assert api.driver.running[ident] is session and not session.stopping
         assert current["instanceId"] == session.id
+
+
+async def test_resident_expiry_invalidates_an_upgrade_already_in_progress(request):
+    profile = validate_profile({"id": "sample", "seq": 1, "mode": "resident"})
+    db = {"profiles": {"sample": profile}, "groups": {"default": "Default"}}
+    driver = SimpleNamespace(store=SimpleNamespace(data=db), running={})
+    s = Session(driver, profile, "resident", "fixed", None)
+    driver.running[s.env] = s
+    s.phase = "running"
+    relay = Relay(public_url="ws://127.0.0.1")
+    api = API(driver, relay)
+    ref = {"id": s.env, "instanceId": s.id}
+    issued = await api.dispatch("/v1/connect", ref, "*")
+    request.addfinalizer(relay._expiry.cancel)
+    token = issued["ws"].rsplit("/", 1)[1]
+    upgrade = SimpleNamespace(headers={}, match_info={"ticket": token})
+    entry = relay._ticket(upgrade, consume=True)
+    assert relay._valid(entry) and token not in relay.tickets
+
+    # Hold the gap between generation change and completion of route cleanup.
+    closing, release = asyncio.Event(), asyncio.Event()
+
+    async def close():
+        closing.set()
+        await release.wait()
+
+    s.routes["pending"] = SimpleNamespace(close=close)
+    s._remote_routes.add("pending")
+    grant = await control(s, "request", {}, 30)
+    paused = asyncio.create_task(api.dispatch("/v1/checkpoint", ref, "*"))
+    await asyncio.sleep(0)
+    assert s.phase == "paused"
+    s.paused_until = 0
+    expiry = asyncio.create_task(control(s, "heartbeat", grant, 30))
+    try:
+        await asyncio.wait_for(closing.wait(), 2)
+        assert s.phase == "expiring" and s.id != ref["instanceId"]
+        for path in ("/v1/connect", "/v1/stop"):
+            with pytest.raises(Error, match="instance_changed"):
+                await api.dispatch(path, ref, "*")
+        current = {"id": s.env, "instanceId": s.id}
+        with pytest.raises(Error, match="instance_busy"):
+            await api.dispatch("/v1/connect", current, "*")
+    finally:
+        release.set()
+        results = await asyncio.gather(paused, expiry, return_exceptions=True)
+    assert [error.code for error in results] == ["task_ended", "control_expired"]
+    assert s.phase == "ended"
+    await api.dispatch("/v1/connect", current, "*")
+    # Even after the same browser resumes, the stale upgrade must fail.
+    assert s.phase == "running" and not relay._valid(entry)
+    await api.dispatch("/v1/stop", current, "*")
 
 
 async def test_unclaimed_real_browser_releases_capacity_and_temp_profile(supervisor):

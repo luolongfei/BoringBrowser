@@ -56,8 +56,11 @@ async function mount(t) {
   class Element {
     isConnected = true;
     scrollTop = 0;
-    matches() {
-      return false;
+    contains(node) {
+      return this === node || node?.parent === this;
+    }
+    matches(selector) {
+      return selector === ".ant-drawer-close" && this.close;
     }
     focus(options) {
       document.activeElement = this;
@@ -218,9 +221,16 @@ for (const mode of ["edit", "reuse"]) {
       actions.mode = mode;
       app.detailsActions.value = vue.markRaw(actions);
       await vue.nextTick();
+      // The footer is mounted before the drawer becomes focusable.
+      assert.notEqual(actions.scrollTop, 207);
+      assert.notEqual(document.activeElement, button);
+      app.restoreDetails();
       assert.equal(actions.scrollTop, 207);
       assert.equal(document.activeElement, button);
       assert.equal(button.focusOptions.preventScroll, true);
+      actions.scrollTop = 13;
+      app.restoreDetails();
+      assert.equal(actions.scrollTop, 13);
       app.close();
       document.body.focus();
       await setImmediate();
@@ -266,6 +276,28 @@ test("the editing action cannot target another profile or take over a running in
   assert(!Object.hasOwn(app.preset.value.fields, "instance"));
 });
 
+for (const close of [false, true]) {
+  test(
+    "return after focus moved to " +
+      (close ? "the default close button" : "another control"),
+    async (t) => {
+      const { app, document, respond, Element } = await fromDetails(t);
+      respond(snapshot([profile("one", "v2")]));
+      await app.dismissEditor();
+      const actions = new Element();
+      actions.mode = "edit";
+      actions.button = new Element();
+      app.detailsActions.value = vue.markRaw(actions);
+      await vue.nextTick();
+      const focused = Object.assign(new Element(), { parent: actions, close });
+      focused.focus();
+      app.restoreDetails();
+      assert.equal(actions.scrollTop, 207);
+      assert.equal(document.activeElement, close ? actions.button : focused);
+    },
+  );
+}
+
 test("a profile started elsewhere returns to details without focusing the takeover action", async (t) => {
   const { app, document, respond, Element } = await fromDetails(t);
   respond(
@@ -279,6 +311,7 @@ test("a profile started elsewhere returns to details without focusing the takeov
   actions.button = new Element();
   app.detailsActions.value = vue.markRaw(actions);
   await vue.nextTick();
+  app.restoreDetails();
   assert.equal(actions.scrollTop, 207);
   assert.notEqual(document.activeElement, actions.button);
 });

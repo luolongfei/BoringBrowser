@@ -2,7 +2,7 @@
 
 [English](sdk.en.md) · **简体中文**
 
-使用 0.3.7 SDK 和[共享驱动](deployment.md)。设置 `BB_API_KEY`，服务地址 `BB_API_URL` 默认是 `http://127.0.0.1:8831`。无需 Web 后台。
+使用 0.3.8 SDK 和[共享驱动](deployment.md)。设置 `BB_API_KEY`，服务地址 `BB_API_URL` 默认是 `http://127.0.0.1:8831`。无需 Web 后台。
 
 先不带参数运行脚本。每行显示环境 `id` 和本次启动的 `instanceId`。从同一行复制两项，分别填入下方命令的 `ID` 和 `INSTANCE_ID`。
 

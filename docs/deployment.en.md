@@ -44,6 +44,8 @@ Keep `.env` private (`0600`). [Shell variables override the file](https://docs.d
 
 [Mount a verified Chromium build](../core/README.md#run-a-verified-candidate) from its portable archive on Linux x64. Do not install the intermediate `.deb`. Its scripts modify system repositories. The default image uses Headless Shell.
 
+After extraction, use the [offline check](../tools/verify_engine.py) to validate runtime files, licenses and permissions. New candidates record the executable digest in `candidate-report/engine.json`. Compare `chrome_sha256` across repacks. The `archive` digest covers the entire archive.
+
 ## Standalone driver and API
 
 Use a non-root Linux account. Choose one installation method.
