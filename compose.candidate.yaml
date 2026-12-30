@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-only
+services:
+  driver:
+    image: "${COMPOSE_PROJECT_NAME:-boringbrowser}-candidate-driver:local"
+    pull_policy: build
+    platform: linux/amd64
+    build:
+      target: candidate-driver
+    environment:
+      BB_CHROME: /candidate/opt/chromium.org/chromium/chrome
+    volumes:
+      - type: bind
+        source: "${BB_ENGINE_ROOT:?Set BB_ENGINE_ROOT to the extracted package root}/opt/chromium.org/chromium"
+        target: /candidate/opt/chromium.org/chromium
+        read_only: true
+        bind:
+          create_host_path: false

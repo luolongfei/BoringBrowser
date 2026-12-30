@@ -62,7 +62,7 @@ COPY --link --from=headless-shell /opt/engines/ /opt/engines/
 USER root
 RUN playwright install --no-shell chromium
 USER bb
-CMD ["/tests/test_desktop.py", "/tests/test_desktop_linux.py"]
+CMD ["/tests/test_desktop.py", "/tests/test_desktop_linux.py", "/tests/test_window_layout_linux.py"]
 
 FROM api AS admin
 COPY --from=ui /app/dist /app/static

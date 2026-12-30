@@ -64,13 +64,8 @@ def check_archive(directory):
     return package, name[2], digest
 
 
-def unpack(directory, root):
-    package, version, digest = check_archive(directory)
-    root.mkdir(mode=0o755, exist_ok=False)
-    subprocess.run(["dpkg-deb", "--extract", package, root], check=True)
-    # Chromium's staging directory can be 0750. The read-only test mount is
-    # consumed by another unprivileged user in a network-isolated container.
-    root.chmod(0o755)
+def metadata(directory, root):
+    _, version, digest = check_archive(directory)
     executable = browser(root)
     return {
         "executable": "/candidate/" + executable,
@@ -80,5 +75,5 @@ def unpack(directory, root):
 
 
 if __name__ == "__main__":
-    for k, v in unpack(Path(sys.argv[1]), Path(sys.argv[2])).items():
+    for k, v in metadata(Path(sys.argv[1]), Path(sys.argv[2])).items():
         print(f"{k}={v}")

@@ -20,3 +20,27 @@ boringbrowser open --extension /absolute/path/to/extension
 | `--extension DIR` | Trusted, unpacked MV3 only. Repeat per extension. | 仅限可信的本地 MV3 扩展，多个目录分别指定 |
 
 Default storage · 默认目录 `~/.local/share/boringbrowser/desktop`
+
+
+## Window layout · 窗口排列
+
+Linux X11 only. Start the [driver and API](deployment.en.md#standalone-driver-and-api) on `127.0.0.1` with `BB_DESKTOP=1` in both terminals. Leave `BB_CDP_URL` unset. Local Node clients inherit `BB_DESKTOP`. Send `headed: false` or Bit `args: ["--headless"]` for a headless instance.
+
+仅支持 Linux X11。启动[驱动和 API](deployment.md) 前，两个终端均设置 `BB_DESKTOP=1`。保留本机默认地址，不设 `BB_CDP_URL`。独立 `open` 窗口及 Docker 管理后台不参与排列。
+
+```python
+# driver.launch(..., headed=True)
+screens = await driver.displays()
+layout = await driver.arrange_windows(flexible=True, screenId=screens[0]["id"])
+```
+
+| Method · 方法 | Options · 选项 |
+| --- | --- |
+| Python `arrange_windows` · Node `arrangeWindows` | `ids` or `seqlist`, `screenId`, `orderBy` |
+| Grid · 宫格 | `type="box"`, `width`, `height`, `col`, optional `spaceX`, `spaceY` |
+| Cascade · 斜排 | `type="diagonal"`, `width`, `height`, `offsetX`, `offsetY` |
+| Fit · 适应工作区 | `flexible=True` |
+
+Use `startX` and `startY` relative to the work area. Minimum window size is 500 × 200. One normal window per running profile. The driver checks the resulting bounds and attempts to restore them on failure.
+
+坐标从工作区左上角算起，最小 500 × 200。每个运行环境只移动默认上下文中第一页所属的普通窗口。移动后核对尺寸，失败时尝试还原。

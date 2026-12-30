@@ -23,8 +23,8 @@
 | `/browser/delete` | 基础实现 | 永久删除已停止的环境及其本地配置目录。 |
 | `/browser/detail` | 部分 | 返回窗口设置、`opened`、代理类型、主机、端口与认证标志。隐藏平台账号、代理凭据和 Cookie 内容。 |
 | `/browser/list` | 部分 | 按组、ID、名称子串、备注、`opened` 和序号过滤。单管理员下 `ownedByMe` 不改变范围。 |
-| `/windowbounds` | 未支持 | 桌面窗口尺寸和排列。 |
-| `/windowbounds/flexable` | 未支持 | 桌面窗口自适应排列。保留官方路径拼写。 |
+| `/windowbounds` | 部分 | [本机 X11](desktop.md) 宫格或斜排。`ids` 优先于 `seqlist`。仅授权范围内的可见窗口。 |
+| `/windowbounds/flexable` | 部分 | 按屏幕工作区自适应排列。省略 `seqlist` 或传 `[]` 选中全部授权窗口。 |
 | `/browser/group/update` | 基础实现 | 按 `browserIds` 移动到 `groupId`，源和目标分组都需授权。 |
 | `/browser/proxy/update` | 部分 | 支持直连和自定义 HTTP、HTTPS、SOCKS5 认证。传 `isIpv6` 时须与主机地址一致。接受 `ipCheckService` 字符串，但不查询 IP。拒绝动态提取。 |
 | `/browser/remark/update` | 基础实现 | 按 `browserIds` 批量保存 `remark`。 |
@@ -43,7 +43,7 @@
 | `/browser/cookies/clear` | 部分 | 仅清理运行中窗口的目标上下文，未实现离线清理、云端同步或 `saveSynced`。 |
 | `/browser/cookies/get` | 部分 | 返回运行中上下文的 Playwright Cookie 数组，附加字段可能不同。 |
 | `/browser/cookies/format` | 部分 | 接受名值串、JSON 数组或单条对象。缺少域名和网址时需 `hostname`，无云同步。 |
-| `/alldisplays` | 未支持 | 桌面显示器枚举。 |
+| `/alldisplays` | 部分 | 从运行中的 X11 窗口读取显示器尺寸与工作区。屏幕 ID 仅在本次驱动运行期间有效。 |
 | `/rpa/run` | 未支持 | 执行比特 RPA 任务。 |
 | `/rpa/stop` | 未支持 | 停止比特 RPA 任务。 |
 | `/autopaste` | 未支持 | 访问系统剪贴板并粘贴。 |

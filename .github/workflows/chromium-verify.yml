@@ -20,19 +20,36 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh run download "$GITHUB_RUN_ID" --name chromium-linux-amd64-candidate --dir "$RUNNER_TEMP/packages"
-      - name: Verify Debian metadata, checksum and x86-64 binary
+      - name: Build the portable runtime and verify both checksums
         id: check
         run: |
           set -eo pipefail
           (cd "$RUNNER_TEMP/packages/source" && sha256sum -c SHA256SUMS)
           grep -Fx "BoringBrowser $GITHUB_SHA" "$RUNNER_TEMP/packages/source/revisions.txt"
-          python3 core/ci/candidate.py "$RUNNER_TEMP/packages" "$RUNNER_TEMP/engine" | tee "$RUNNER_TEMP/candidate.txt" >> "$GITHUB_OUTPUT"
+          python3 core/ci/portable.py "$RUNNER_TEMP/packages" "$RUNNER_TEMP/portable"
+          cd "$RUNNER_TEMP/portable"
+          sha256sum -c SHA256SUMS
+          mkdir "$RUNNER_TEMP/engine"
+          tar -xJf chromium-linux-amd64-*.tar.xz -C "$RUNNER_TEMP/engine"
+          (cd "$RUNNER_TEMP/engine" && sha256sum -c --quiet SHA256SUMS)
+          {
+            python3 "$GITHUB_WORKSPACE/core/ci/candidate.py" "$RUNNER_TEMP/packages" "$RUNNER_TEMP/engine"
+            echo "archive=$(cut -d ' ' -f1 SHA256SUMS)"
+          } | tee "$RUNNER_TEMP/candidate.txt" >> "$GITHUB_OUTPUT"
+          cp -R "$RUNNER_TEMP/packages/source" .
       - name: Check desktop and automation in an isolated container
         env:
           BB_CHROME: ${{ steps.check.outputs.executable }}
           BB_EXPECTED_VERSION: ${{ steps.check.outputs.version }}
           BB_IMAGE_EXPERIMENT: ${{ inputs.image_limit }}
         run: bash core/ci/check_candidate.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chromium-linux-amd64-portable
+          path: ${{ runner.temp }}/portable/
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Limit declared image response bytes once per independent Chromium process."""
+"""Filter media and declared image response sizes once per Chromium process."""
 
 import asyncio
 from collections.abc import Awaitable, Callable
@@ -48,11 +48,33 @@ def _oversized(event: dict, limit: int) -> bool:
     return length is not None and length >= limit
 
 
-async def enable_image_limit(
-    browser: Browser, limit_kib: int
+async def enable_resource_limits(
+    browser: Browser, limit_kib: int = 0, *, block_media: bool = False
 ) -> Callable[[], Awaitable[None]]:
     """Install before first navigation. Detaching releases any paused requests."""
-    check(type(limit_kib) is int and limit_kib > 0, "invalid_browsing")
+    check(
+        type(limit_kib) is int
+        and limit_kib >= 0
+        and type(block_media) is bool
+        and (block_media or limit_kib > 0),
+        "invalid_browsing",
+    )
+    # Narrow browser-level patterns keep the HTTP cache and avoid competing
+    # with the client's per-page authentication handlers.
+    patterns = []
+    if block_media:
+        patterns.append(
+            {"urlPattern": "*", "resourceType": "Media", "requestStage": "Request"}
+        )
+    if limit_kib:
+        patterns.extend(
+            {
+                "urlPattern": scheme + "://*",
+                "resourceType": "Image",
+                "requestStage": "Response",
+            }
+            for scheme in ("http", "https")
+        )
     limit = limit_kib * 1024
     try:
         session = await protected(
@@ -74,7 +96,9 @@ async def enable_image_limit(
         # contain sensitive URLs, headers and POST data.
         method = "Fetch.continueRequest"
         params = {"requestId": event["requestId"]}
-        if _oversized(event, limit):
+        if (block_media and event.get("resourceType") == "Media") or (
+            limit and _oversized(event, limit)
+        ):
             method = "Fetch.failRequest"
             params["errorReason"] = "BlockedByClient"
         task = asyncio.create_task(reply(method, params))
@@ -101,19 +125,7 @@ async def enable_image_limit(
     try:
         session.on("Fetch.requestPaused", paused)
         async with asyncio.timeout(10):
-            await session.send(
-                "Fetch.enable",
-                {
-                    "patterns": [
-                        {
-                            "urlPattern": scheme + "://*",
-                            "resourceType": "Image",
-                            "requestStage": "Response",
-                        }
-                        for scheme in ("http", "https")
-                    ]
-                },
-            )
+            await session.send("Fetch.enable", {"patterns": patterns})
     except BaseException as failure:
         await rollback(close(), failure)
         if isinstance(failure, (PlaywrightError, TimeoutError)):

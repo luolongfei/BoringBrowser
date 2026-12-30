@@ -37,7 +37,7 @@ asyncio.run(main())
 | `/v1/environments/delete` | 永久删除已停止环境及其持久化目录 |
 | `/v1/environments/clear-cache` | 传 `ids`（1–100 个已停止环境）。`includeExtensionCache` 可同时清理扩展安装包缓存。保留 Cookie、站点存储和扩展设置 |
 | `/v1/instances` | 列出授权实例和 `instanceId` |
-| `/v1/start` | 必传 `id`，可选 `mode`、`policy`、`proxy`、`preferences`、`browsing`、`wait_ms`、`ignore_urls` |
+| `/v1/start` | 必传 `id`，可选 `mode`、`policy`、`proxy`、`preferences`、`browsing`、`wait_ms`、`ignore_urls`、[桌面模式](desktop.md)的 `headed` |
 | `/v1/connect` | 为运行中实例签发新连接票据 |
 | `/v1/checkpoint` | 在安全位置确认人工接管请求 |
 | `/v1/finish`、`/v1/stop` | 前者结束任务，常驻实例保留。后者关闭实例 |
@@ -53,12 +53,12 @@ Cookie 接口仅接受 `/v1/instances` 列出的 `context`。CDP 创建的上下
 
 - `mode` 取 `temporary`、`persistent`、`resident`。保存环境默认按需持久化，匿名启动默认临时。
 - `policy` 取 `fixed`、`random`、`auto`。自动策略仅在临时实例启动时重新抽取测试视口。`size` 为 `[宽, 高]`，每边 320–4096 像素。
-- `proxy` 接受 `server`（带端口的 HTTP 或 SOCKS5 地址），可附 `username` 和 `password`。启动参数仅本次生效。上下文单独使用 `task.new_context(proxy=...)`。
+- `proxy` 接受 `server`（带端口的 HTTP、HTTPS 或 SOCKS5 地址），可附 `username` 和 `password`。启动参数仅本次生效。上下文默认继承本次代理。用 `task.new_context(proxy=...)` 单独指定，认证失败不会回退到原代理。管理 API 不返回保存的凭据。CDP 允许完整控制浏览器，只授予可信程序。
 - 新建或编辑时直接传 `locale`、`timezoneId`、`colorScheme`、`reducedMotion`。启动和新上下文用 `preferences` 覆盖选定字段。
 - `wait_ms` 默认继承 `startup.waitMs`，未设置时为 0。取值 0 至 3600000 毫秒。显式 0 立即返回占用状态。
 - `platform` 为平台名称，`tags` 为标签 ID 数组。平台账号仅管理员可用。
 - `startup` 支持 `waitMs`、`showHome`、`requireNetwork`、`restoreTabs`、`clearCookies`、`clearHistory`、`cache`（`keep`、`resources`、`all`）。恢复标签与清除历史互斥。
-- `requireNetwork` 使用本次连接检测 [BB_PROXY_CHECK_URL](deployment.md)。配置无效返回 `proxy_check_unavailable`。检测未通过返回 `network_check_failed`，待导入 Cookie 保留。
+- `requireNetwork` 使用本次连接检测 [BB_PROXY_CHECK_URL](deployment.md)。配置无效返回 `proxy_check_unavailable`。检测未通过返回 `network_check_failed`。启动页返回 407 时报告 `proxy_check_failed`。两种情况均保留待导入 Cookie。
 - `startupCookies` 接受 Cookie 对象数组，成功启动后清空。详情仅返回 `pendingCookieCount`。
 - `browsing` 的开关为布尔值，图片阈值为整数。保存时整组替换，启动时逐项覆盖。详见[编辑器](editor.md)。
 
@@ -76,6 +76,10 @@ async with api.task(env_id, preferences=prefs) as task:
     context = await task.new_context(preferences={"reducedMotion": "reduce"})
     await context.close()
 ```
+
+## CDP 上下文
+
+独立驱动和本地 Node 客户端使用 [Playwright 控制器副本](../boringbrowser/controller_source.py)，只接管自身创建的上下文。源文件校验不符时停止启动。嵌入式 Python 默认使用原版，对接外部 CDP 时指定 `Driver(external_cdp=True)`。
 
 ## 人工接管
 

@@ -171,16 +171,18 @@ async function unlock() {
     </div>
   </template>
   <Modal v-if="challenge" :title="t('验证管理员身份')" @dismiss="cancel">
-    <label for="verify-account">{{ t("管理员密码") }}</label>
-    <AInputPassword
-      id="verify-account"
-      v-model:value="password"
-      autofocus
-      autocomplete="off"
-      :disabled="waiting"
-      @keydown.enter.stop="submitOnEnter($event, unlock)"
-    />
-    <p class="alert" role="alert" v-if="error">{{ error }}</p>
+    <section class="dialog-body">
+      <label for="verify-account">{{ t("管理员密码") }}</label>
+      <AInputPassword
+        id="verify-account"
+        v-model:value="password"
+        autofocus
+        autocomplete="off"
+        :disabled="waiting"
+        @keydown.enter.stop="submitOnEnter($event, unlock)"
+      />
+      <p class="alert" role="alert" v-if="error">{{ error }}</p>
+    </section>
     <div class="actions">
       <AButton @click="cancel">{{ t("取消") }}</AButton>
       <AButton

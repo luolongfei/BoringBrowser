@@ -12,7 +12,7 @@ from aiohttp.test_utils import TestServer
 from playwright.async_api import Error as PlaywrightError
 
 from boringbrowser import Driver, Error
-from boringbrowser.image_limit import _oversized, enable_image_limit
+from boringbrowser.resource_limits import _oversized, enable_resource_limits
 
 
 def response(*lengths, **changes):
@@ -54,7 +54,7 @@ async def test_unsupported_session_fails_startup_and_detaches():
     )
     browser = Mock(new_browser_cdp_session=AsyncMock(return_value=cdp))
     with pytest.raises(Error, match="^invalid_browsing$"):
-        await enable_image_limit(browser, 1)
+        await enable_resource_limits(browser, 1)
     cdp.detach.assert_awaited_once()
     cdp.remove_listener.assert_called_once_with(*cdp.on.call_args.args)
 
@@ -73,7 +73,7 @@ async def test_cancellation_waits_for_detach_and_preserves_the_first_error():
     cdp = Mock(detach=AsyncMock(side_effect=detach), send=send)
     browser = Mock(new_browser_cdp_session=AsyncMock(return_value=cdp))
     async with asyncio.timeout(3):
-        task = asyncio.create_task(enable_image_limit(browser, 1))
+        task = asyncio.create_task(enable_resource_limits(browser, 1))
         await enabling.wait()
         task.cancel("first")
         await detaching.wait()
@@ -99,7 +99,7 @@ async def test_shutdown_joins_inflight_replies():
             stopped.set()
 
     cdp = Mock(detach=AsyncMock(), send=send)
-    close = await enable_image_limit(
+    close = await enable_resource_limits(
         Mock(new_browser_cdp_session=AsyncMock(return_value=cdp)), 1
     )
     cdp.on.call_args.args[1](response("1024"))
@@ -116,6 +116,12 @@ def site(hits):
     async def serve(request):
         path = request.path
         hits.append(path)
+        if path == "/media-page":
+            return web.Response(
+                text=PAIR + '<audio preload="auto" src="/audio"></audio>',
+                content_type="text/html",
+                headers={"Cache-Control": "no-store"},
+            )
         if path == "/pair":
             return web.Response(text=PAIR, content_type="text/html")
         if path == "/":
@@ -202,7 +208,7 @@ async def test_cache_and_existing_request_routes_survive_detach(tmp_path):
         profile = driver.configure(mode="temporary")
         async with await driver.launch(profile) as session:
             url = str(server.make_url("/pair"))
-            close = await enable_image_limit(session.browser, 1)
+            close = await enable_resource_limits(session.browser, 1)
             try:
                 for _ in range(2):
                     await session.page.goto(url)
@@ -217,7 +223,7 @@ async def test_cache_and_existing_request_routes_survive_detach(tmp_path):
                 await route.fallback()
 
             await session.context.route("**/*", forward)
-            close = await enable_image_limit(session.browser, 1)
+            close = await enable_resource_limits(session.browser, 1)
             try:
                 await session.page.goto(url)
                 assert await widths(session.page) == [1, 0]
@@ -226,3 +232,37 @@ async def test_cache_and_existing_request_routes_survive_detach(tmp_path):
             await session.page.goto(url)
             assert await widths(session.page) == [1, 1]
             assert routed.count("image") == 4
+
+
+@pytest.mark.parametrize("kib", [0, 1])
+async def test_media_blocking_preserves_other_resource_cache(tmp_path, kib):
+    hits = []
+    async with Driver(tmp_path) as driver, site(hits) as server:
+        profile = driver.configure(
+            mode="temporary",
+            browsing={
+                "blockMedia": True,
+                **({"blockImages": True, "imageLimitKiB": kib} if kib else {}),
+            },
+        )
+        async with await driver.launch(profile) as session:
+            for _ in range(2):
+                await session.page.goto(str(server.make_url("/media-page")))
+                await session.page.wait_for_function(
+                    "!!document.querySelector('audio').error"
+                )
+                assert await widths(session.page) == [1, 0 if kib else 1]
+            assert hits.count("/media-page") == 2
+            assert hits.count("/1023") == 1
+            assert "/audio" not in hits
+            async with await session.new_context() as context:
+                page = await context.new_page()
+                await page.goto(str(server.make_url("/media-page")))
+                await page.wait_for_function("!!document.querySelector('audio').error")
+                assert await widths(page) == [1, 0 if kib else 1]
+            assert hits.count("/1023") == 2
+            assert "/audio" not in hits
+        async with await driver.launch(profile, browsing={"blockMedia": False}) as task:
+            await task.page.goto(str(server.make_url("/media-page")))
+            await task.page.wait_for_function("!!document.querySelector('audio').error")
+            assert "/audio" in hits

@@ -7,9 +7,10 @@ import re
 import shutil
 import tempfile
 import time
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, suppress
 from pathlib import Path
 
+from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
 from ._lifecycle import acquire_context, protected, rollback
@@ -38,6 +39,40 @@ from .settings import (
 from .startup import PRIVATE, clear_history, home_page, restore_urls, store_private
 
 _INHERIT = object()
+
+
+async def _open_start_page(page, url, proxied):
+    # Headless Shell may commit a final 407. Full Chromium can instead reject
+    # the same navigation with a generic HTTP error. Inspect only its document.
+    proxy_error = False
+
+    def remember(request):
+        nonlocal proxy_error
+        # Worker requests and early navigations can lack an associated frame.
+        with suppress(PlaywrightError):
+            if (
+                not request.is_navigation_request()
+                or request.frame is not page.main_frame
+            ):
+                return
+            response = request.existing_response
+            proxy_error = (response is not None and response.status == 407) or (
+                request.failure or ""
+            ).startswith(("net::ERR_PROXY_", "net::ERR_SOCKS_", "net::ERR_TUNNEL_"))
+
+    if proxied:
+        page.on("requestfailed", remember)
+    try:
+        response = await page.goto(url, wait_until="commit", timeout=30000)
+    except PlaywrightError:
+        # Never surface the navigation URL or proxy details in SDK exceptions.
+        raise Error(
+            "proxy_check_failed" if proxy_error else "operation_failed", 502
+        ) from None
+    finally:
+        if proxied:
+            page.remove_listener("requestfailed", remember)
+    check(response is None or response.status != 407, "proxy_check_failed", 502)
 
 
 async def _debug_endpoint(port_file: Path, timeout=5.0):
@@ -84,6 +119,7 @@ class Session:
         self.preferences = normalize_preferences(profile, preferences)
         self.stack = AsyncExitStack()
         self.closed = asyncio.Event()
+        self.headed = False
         self.stopping = False
         self.phase = "starting"
         self.created = time.time()
@@ -124,6 +160,7 @@ class Session:
     async def _open(
         self, directory, ignore_urls, headed, full_browser=False, extensions=()
     ):
+        self.headed = headed
         paths = (
             await asyncio.to_thread(extension_paths, extensions) if extensions else ()
         )
@@ -200,10 +237,14 @@ class Session:
             await session.detach()
         if startup.get("requireNetwork"):
             await require_network(self.browser, route, check_url)
-        if limit := self.browsing.get("imageLimitKiB"):
-            from .image_limit import enable_image_limit
+        limit = self.browsing.get("imageLimitKiB", 0)
+        block_media = self.browsing.get("blockMedia", False)
+        if limit or block_media:
+            from .resource_limits import enable_resource_limits
 
-            close = await enable_image_limit(self.browser, limit)
+            close = await enable_resource_limits(
+                self.browser, limit, block_media=block_media
+            )
             self.stack.push_async_callback(close)
         await configure_context(self.context, self.browsing)
         if startup.get("clearCookies"):
@@ -223,7 +264,7 @@ class Session:
                 urls = restore_urls(urls, saved.get("lastTabs", ()))
             for i, url in enumerate(urls):
                 page = await self.context.new_page() if i else self.context.pages[0]
-                await page.goto(url, wait_until="commit", timeout=30000)
+                await _open_start_page(page, url, route is not None)
             if not urls and startup.get("showHome"):
                 await self.page.set_content(home_page(self.profile))
         self.phase = "running"
@@ -237,6 +278,7 @@ class Session:
         return dict(
             id=self.env,
             instanceId=self.id,
+            **({"headed": True} if self.headed else {}),
             mode=self.mode,
             policy=self.policy,
             size=list(self.size),
@@ -328,7 +370,13 @@ class Driver:
     """An optional idle timeout releases Playwright, never the profile lock."""
 
     def __init__(
-        self, root=None, executable=None, *, idle_seconds=None, max_instances=None
+        self,
+        root=None,
+        executable=None,
+        *,
+        idle_seconds=None,
+        max_instances=None,
+        external_cdp=False,
     ):
         if max_instances is None and (raw := os.environ.get("BB_MAX_INSTANCES")):
             check(re.fullmatch(r"[1-9][0-9]{0,15}", raw), "invalid_max_instances")
@@ -337,6 +385,9 @@ class Driver:
             max_instances is None or (type(max_instances) is int and max_instances > 0),
             "invalid_max_instances",
         )
+        check(type(external_cdp) is bool)
+        self.external_cdp = external_cdp
+        self._window_layout = None
         self.max_instances = max_instances
         self._capacity = asyncio.Event() if max_instances is not None else None
         if idle_seconds is not None:
@@ -421,10 +472,14 @@ class Driver:
 
     async def _change_runtime(self, old=None):
         try:
-            if old is None:
-                self.pw = await async_playwright().start()
-            else:
+            if old is not None:
                 await old.stop()
+            elif self.external_cdp:
+                from .controller import start_controller
+
+                self.pw = await start_controller()
+            else:
+                self.pw = await async_playwright().start()
         finally:
             self._transition = None
             self._arm_idle()
@@ -480,6 +535,29 @@ class Driver:
             check(ident in self.store.data["profiles"], "not_found", 404)
             check(ident not in self.running, "environment_busy", 409)
         return await discard(self.store.root, ids, include_extension_cache)
+
+    @property
+    def window_layout(self):
+        if self._window_layout is None:
+            from .window_layout import WindowLayout
+
+            self._window_layout = WindowLayout()
+        return self._window_layout
+
+    async def displays(self):
+        """Read displays through a running window owned by this driver."""
+        return await self.window_layout.displays(
+            s for s in self.running.values() if s.headed and s.phase == "running"
+        )
+
+    async def arrange_windows(self, *, flexible=False, **options):
+        """Arrange this driver's visible windows in the local X11 session."""
+        windows = [
+            s
+            for s in self.running.values()
+            if s.headed and s.phase not in ("starting", "stopping")
+        ]
+        return await self.window_layout.arrange(windows, options, flexible=flexible)
 
     def configure(self, env_id=None, **settings):
         self.store.ensure_owner()

@@ -31,4 +31,25 @@ Cache workflows are manual and disable Clang modules. They reserve 1 GB of the [
 
 The partitioned build can include `image_limit` at link time. To reproduce it locally, run `git -C "$BB_BUILD_ROOT/src" apply "$PWD/core/experiments/0002-image-response-limit.patch"` after preparation and set `BB_CACHE_BUILD=1` for every stage.
 
-Each candidate includes the Debian package, checksums, matching project source, upstream pins and build arguments. A [separate job](../.github/workflows/chromium-verify.yml) checks the extracted binary, desktop features, resource settings, proxies and memory measurements in a network-isolated container. A build artifact alone does not confirm these checks passed.
+A [separate job](../.github/workflows/chromium-verify.yml) builds a portable archive with Chromium, runtime resources, notices, matching project source and upstream pins. It tests the archive in a network-isolated container. The intermediate Debian package contains upstream repository maintenance scripts. Do not install it.
+
+## Run a verified candidate
+
+Download `chromium-linux-amd64-portable` and `chromium-candidate-tests` from one trusted, successful run. Extract the artifacts into separate directories named below. On Linux x64 with Docker Compose, stop tasks before switching builds.
+
+```bash
+set -euo pipefail
+artifacts=/absolute/path/to/artifacts
+pkg="$artifacts/chromium-linux-amd64-portable"
+report="$artifacts/chromium-candidate-tests/candidate.txt"
+export BB_ENGINE_ROOT="$pkg/engine"
+grep -Fxq "archive=$(cut -d ' ' -f1 "$pkg/SHA256SUMS")" "$report"
+(cd "$pkg/source" && sha256sum -c SHA256SUMS)
+(cd "$pkg" && sha256sum -c SHA256SUMS && mkdir engine && tar -xJf chromium-linux-amd64-*.tar.xz -C engine)
+(cd "$BB_ENGINE_ROOT" && sha256sum -c --quiet SHA256SUMS)
+test -x "$BB_ENGINE_ROOT/opt/chromium.org/chromium/chrome"
+[ -f .env ] || python3 tools/init_env.py
+docker compose -f compose.yaml -f compose.candidate.yaml up -d --build --wait
+```
+
+Use a fresh extraction directory for each release. Keep `BB_ENGINE_ROOT` and both `-f` flags for subsequent commands. Add `--profile admin` before `up` for the console on 8832. Restore Headless Shell with `docker compose -f compose.yaml up -d --build --wait`.

@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import stat
 import subprocess
 from pathlib import Path
 
@@ -152,19 +153,56 @@ def backend(path, *, readonly=False):
     return path.resolve().as_uri() + ("|read-only" if readonly else "")
 
 
-def measure(directory):
-    """Include per-file tar headers and padding in the admission estimate."""
-    count = 0
-    size = 0
-    h = hashlib.sha256()
+def inventory(directory):
+    """Keep the original tar accounting, without reading contents before eviction."""
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError("Invalid compiler cache directory")
+    files = {}
+    size = 32768
     for entry in sorted(directory.rglob("*")):
-        if entry.is_symlink():
-            raise ValueError("Unexpected symlink in compiler cache")
-        if entry.is_dir():
-            size += 1024
+        metadata = entry.lstat()
+        size += 1024
+        if stat.S_ISDIR(metadata.st_mode):
             continue
-        if not entry.is_file():
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
             raise ValueError("Unexpected cache entry")
+        files[entry] = metadata
+        size += metadata.st_size
+    return files, size
+
+
+def trim(directory, limit):
+    # ccache 4.9.1 interprets --trim-method mtime as atime. Use the same
+    # byte budget as seal() and retain the newest records across restored jobs.
+    files, before = inventory(directory)
+    if before <= limit:
+        return before
+    # Remote manifests and results have independent keys. Evict whole files
+    # like ccache does. A missing record is a normal cache miss.
+    records = sorted(
+        (s.st_mtime_ns, path, s.st_size + 1024)
+        for path, s in files.items()
+        if path.name != "CACHEDIR.TAG"
+    )
+    remaining = before
+    victims = []
+    for _, path, cost in records:
+        if remaining <= limit:
+            break
+        victims.append(path)
+        remaining -= cost
+    if len(victims) == len(records):
+        raise ValueError("No cache records fit the allocation")
+    for path in victims:
+        path.unlink()
+    return before
+
+
+def measure(directory):
+    files, size = inventory(directory)
+    count = 0
+    h = hashlib.sha256()
+    for entry in files:
         with entry.open("rb") as stream:
             file_hash = hashlib.sha256()
             for chunk in iter(lambda: stream.read(1024 * 1024), b""):
@@ -172,10 +210,9 @@ def measure(directory):
             digest = file_hash.digest()
         name = entry.relative_to(directory).as_posix()
         h.update(name.encode() + b"\x00" + digest)
-        size += entry.stat().st_size + 1024
         if entry.name != "CACHEDIR.TAG":
             count += 1
-    return dict(digest=h.hexdigest(), files=count, bytes=size + 32768)
+    return dict(digest=h.hexdigest(), files=count, bytes=size)
 
 
 def identity(graph, name):
@@ -190,36 +227,32 @@ def identity(graph, name):
     )
 
 
+def writable_part(base, name):
+    if os.getenv("BB_PART", name) != name:
+        raise ValueError("Cannot write to another worker's cache")
+    part = base / name
+    index = part / "index.json"
+    if any(p.is_symlink() for p in (base, part, part / "data", index)) or (
+        index.exists() and (not index.is_file() or index.stat().st_nlink != 1)
+    ):
+        raise ValueError("Unsafe cache path")
+    return part
+
+
 def seal(base, graph, name, available):
     if not 1 <= available <= LIMIT:
         raise ValueError("Invalid cache allocation")
     limit = min(available, COMMON_MAX) if name == "common" else available
     stamp = identity(graph, name)
-    data = base / name / "data"
+    part = writable_part(base, name)
+    data = part / "data"
+    before = trim(data, limit * MB)
     info = measure(data)
-    before = info["bytes"]
-    # The file backend has no automatic eviction. Avoid pruning unless the
-    # measured payload would risk evicting an earlier shard from GitHub.
-    if before > limit * MB:
-        target = int(limit * 0.91)
-        subprocess.run(
-            [
-                "ccache",
-                "--trim-dir",
-                str(data),
-                "--trim-max-size",
-                f"{target}MB",
-                "--trim-method",
-                "mtime",
-            ],
-            check=True,
-        )
-        info = measure(data)
     if info["bytes"] > limit * MB or not info["files"]:
         raise ValueError(
             f"Invalid cache size: {info['bytes']} bytes, {info['files']} entries"
         )
-    (base / name / "index.json").write_text(
+    (part / "index.json").write_text(
         json.dumps(dict(**stamp, **info), sort_keys=True) + "\n"
     )
     emit("cache_bytes", info["bytes"])
@@ -245,13 +278,13 @@ def configure(base, graph, name):
     if name == "link":
         return " ".join(verify(base, graph, x) for x in PARTS)
     identity(graph, name)
+    data = writable_part(base, name) / "data"
     paths = [] if name == "common" else [verify(base, graph, "common")]
-    data = base / name / "data"
     source = os.environ.get("BB_SEED_REVISION") if name == "common" else None
     if source:
         import_seed(base, source)
-    else:
-        data.mkdir(parents=True, exist_ok=False)
+        return backend(data) + "|update-mtime=true"
+    data.mkdir(parents=True, exist_ok=False)
     return " ".join([*paths, backend(data)])
 
 

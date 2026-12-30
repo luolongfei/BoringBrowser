@@ -43,12 +43,12 @@ export const commonText: Record<string, string[]> = {
     "音声と動画のリクエストをブロック",
     "오디오 및 동영상 요청 차단",
   ],
-  "同时停用 HTTP 缓存。": [
-    "Also disables HTTP caching.",
-    "同時停用 HTTP 快取。",
-    "同時停用 HTTP 快取。",
-    "HTTP キャッシュも無効になります。",
-    "HTTP 캐시도 사용 중지됩니다.",
+  "保留其他资源的 HTTP 缓存。": [
+    "Other resources can still use the HTTP cache.",
+    "其他資源仍可使用 HTTP 快取。",
+    "其他資源仍可使用 HTTP 快取。",
+    "その他のリソースには HTTP キャッシュを使用できます。",
+    "다른 리소스에는 HTTP 캐시를 계속 사용할 수 있습니다.",
   ],
   静音: ["Mute audio", "靜音", "靜音", "ミュート", "음소거"],
   禁止翻译提示: [

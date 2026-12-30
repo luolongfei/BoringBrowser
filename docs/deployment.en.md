@@ -38,6 +38,8 @@ Select a profile name to compare saved and live settings. The [profile editor](e
 
 Keep `.env` private (`0600`). [Shell variables override the file](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/). For [mounted secrets](https://docs.docker.com/compose/how-tos/use-secrets/), set `BB_KEYS_FILE` on the driver and `BB_ADMIN_PASSWORD_FILE` on the console, then remove the plaintext variables.
 
+[Mount a verified Chromium build](../core/README.md#run-a-verified-candidate) from its portable archive on Linux x64. Do not install the intermediate `.deb`. Its scripts modify system repositories. The default image uses Headless Shell.
+
 ## Standalone driver and API
 
 Use a non-root Linux account. Choose one installation method.

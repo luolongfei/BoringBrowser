@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-only
-# The candidate is extracted as the runner user and mounted read-only. Package
+# The portable archive is extracted as the runner user and mounted read-only. Package
 # scripts never run. The test process has no external network or host data.
 set -euo pipefail
 report="${RUNNER_TEMP:?}/candidate-report"
@@ -18,7 +18,10 @@ run_check() {
 }
 run_check "$image" /tests/test_desktop_linux.py /tests/test_browsing.py \
   /tests/test_autoplay.py /tests/test_socks_browser.py /tests/test_tab_restore.py \
-  /tests/test_image_limit.py /tests/test_proxy_check.py | tee "$report/tests.log"
+  /tests/test_image_limit.py /tests/test_proxy_check.py /tests/test_preference_lifecycle.py \
+  /tests/test_controller.py /tests/test_proxy_browser.py /tests/test_context_proxy.py \
+  /tests/test_context_routing.py /tests/test_proxy_events.py /tests/test_client_profiles.py \
+  /tests/test_window_layout_linux.py | tee "$report/tests.log"
 
 variant=--executable
 if [[ "${BB_IMAGE_EXPERIMENT:-false}" == true ]]; then variant=--patched; fi

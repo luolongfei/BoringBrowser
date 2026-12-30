@@ -6,17 +6,18 @@ import secrets
 from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 
+import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from playwright.async_api import Error as PlaywrightError
 
-from boringbrowser import Driver
+from boringbrowser import Driver, Error
 
 ORIGIN = "http://probe.test"
 
 
 @asynccontextmanager
-async def proxy(name):
+async def proxy(name, *, status=200):
     """Never resolve the request target. Only answer our synthetic test origin."""
     username = f"test-{name}"
     password = secrets.token_hex(12)
@@ -34,7 +35,9 @@ async def proxy(name):
                 status=407, headers={"Proxy-Authenticate": 'Basic realm="loopback"'}
             )
         hits.append((target.path, "authenticated"))
-        return web.Response(text=name, headers={"Cache-Control": "no-store"})
+        return web.Response(
+            status=status, text=name, headers={"Cache-Control": "no-store"}
+        )
 
     app = web.Application()
     app.router.add_route("*", "/{target:.*}", respond)
@@ -110,3 +113,49 @@ async def test_http_proxy_rejection_stays_in_one_context(tmp_path):
         assert not any(path == "/reject" for path, _ in default_hits)
         await visit(session.page, "/unaffected", "default")
         assert ("/unaffected", "authenticated") in default_hits
+
+
+@pytest.mark.parametrize("failure", ["auth", "tunnel"])
+async def test_proxy_failure_keeps_startup_queue(tmp_path, failure):
+    async with proxy("startup") as (route, hits), Driver(tmp_path) as driver:
+        url = ORIGIN + "/startup?private=synthetic"
+        if failure == "auth":
+            route = {**route, "password": "deliberately-invalid"}
+        else:
+            # This peer refuses CONNECT requests and never forwards anything.
+            url = url.replace("http://", "https://")
+        ident = driver.configure(
+            mode="temporary",
+            proxy=route,
+            urls=[url],
+            startupCookies=[{"cookie": "retry=synthetic", "hostname": "probe.test"}],
+        )
+        before = driver.store.file.read_bytes()
+        with pytest.raises(Error, match="^proxy_check_failed$") as caught:
+            await driver.launch(ident)
+        assert caught.value.status == 502
+        assert not driver.running and driver.store.file.read_bytes() == before
+        assert driver.store.data["profiles"][ident]["startupCookies"]
+        if failure == "auth":
+            assert ("/startup", "denied") in hits
+            async with (
+                proxy("retry") as (valid, _),
+                await driver.launch(ident, proxy=valid) as session,
+            ):
+                assert session.phase == "running"
+                assert not driver.store.data["profiles"][ident]["startupCookies"]
+
+
+@pytest.mark.parametrize("status", [401, 404])
+async def test_origin_error_document_is_a_valid_start_page(tmp_path, status):
+    async with (
+        proxy("origin", status=status) as (route, hits),
+        Driver(tmp_path) as driver,
+    ):
+        ident = driver.configure(
+            mode="temporary", proxy=route, urls=[ORIGIN + "/document"]
+        )
+        async with await driver.launch(ident) as session:
+            assert session.phase == "running"
+            assert await session.page.text_content("body") == "origin"
+            assert ("/document", "authenticated") in hits

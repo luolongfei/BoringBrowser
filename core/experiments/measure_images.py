@@ -12,7 +12,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from playwright.async_api import async_playwright
 
-from boringbrowser.image_limit import enable_image_limit
+from boringbrowser.resource_limits import enable_resource_limits
 from tools.benchmark import snapshot
 
 if __package__:
@@ -145,7 +145,7 @@ async def sample(engine, executable, mode, turn):
         if expected and browser.version != expected:
             raise RuntimeError(f"Expected Chromium {expected}, got {browser.version}")
         if mode == "cdp":
-            stack.push_async_callback(await enable_image_limit(browser, 1))
+            stack.push_async_callback(await enable_resource_limits(browser, 1))
         page = await browser.new_page()
         await page.goto(str(site.make_url("/")))
         session = await browser.new_browser_cdp_session()

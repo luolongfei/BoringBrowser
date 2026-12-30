@@ -27,7 +27,7 @@ export type Browsing = Partial<
 > & { imageLimitKiB?: number };
 
 // The driver applies process flags and profile preferences. Contexts created
-// here also need their own permission overrides, headers and media routes.
+// here also need their own permission overrides and headers.
 export async function configureBrowsing(
   browser: Browser,
   context: BrowserContext,
@@ -65,10 +65,4 @@ export async function configureBrowsing(
     }
   }
   if (options.doNotTrack) await context.setExtraHTTPHeaders({ DNT: "1" });
-  if (options.blockMedia)
-    await context.route("**/*", (route) =>
-      route.request().resourceType() === "media"
-        ? route.abort("blockedbyclient")
-        : route.fallback(),
-    );
 }

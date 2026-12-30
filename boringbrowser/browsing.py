@@ -197,13 +197,6 @@ async def _deny_permissions(context, names):
             raise
 
 
-async def _filter_media(route):
-    if route.request.resource_type == "media":
-        await route.abort("blockedbyclient")
-    else:
-        await route.fallback()
-
-
 async def configure_context(context, options: dict) -> None:
     """Apply context-wide controls before the first application navigation."""
     from .settings import Error
@@ -216,8 +209,5 @@ async def configure_context(context, options: dict) -> None:
         if "doNotTrack" in enabled:
             # Headless Shell does not consume Chrome profile preferences.
             await context.set_extra_http_headers({"DNT": "1"})
-        if "blockMedia" in enabled:
-            # Routing disables Playwright's HTTP cache, so opt in only here.
-            await context.route("**/*", _filter_media)
     except (PlaywrightError, TimeoutError, KeyError):
         raise Error("invalid_browsing") from None

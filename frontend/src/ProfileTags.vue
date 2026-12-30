@@ -90,19 +90,21 @@ async function create() {
       :busy="waiting"
       @dismiss="cancel"
     >
-      <div class="tag-new">
-        <input type="color" :aria-label="t('标签颜色')" v-model="color" />
-        <AInput
-          autofocus
-          v-model:value="newTag"
-          :aria-label="t('标签名称')"
-          :placeholder="t('标签名称')"
-          :maxlength="50"
-          @keydown.enter.stop="submitOnEnter($event, create)"
-        />
-      </div>
-      <p class="hint">{{ t("标签将立即保存到标签库。") }}</p>
-      <p v-if="error" role="alert" class="alert">{{ error }}</p>
+      <section class="dialog-body">
+        <div class="tag-new">
+          <input type="color" :aria-label="t('标签颜色')" v-model="color" />
+          <AInput
+            autofocus
+            v-model:value="newTag"
+            :aria-label="t('标签名称')"
+            :placeholder="t('标签名称')"
+            :maxlength="50"
+            @keydown.enter.stop="submitOnEnter($event, create)"
+          />
+        </div>
+        <p class="hint">{{ t("标签将立即保存到标签库。") }}</p>
+        <p v-if="error" role="alert" class="alert">{{ error }}</p>
+      </section>
       <div class="actions">
         <AButton :disabled="waiting" @click="cancel">{{ t("取消") }}</AButton>
         <AButton

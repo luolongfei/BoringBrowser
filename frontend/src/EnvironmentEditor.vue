@@ -43,8 +43,10 @@ import {
 } from "./api";
 import { themeOptions } from "./appearance";
 import { t } from "./i18n";
+import { submitOnEnter } from "./keyboard";
 import { notify } from "./toasts";
 import PanelDrawer from "./PanelDrawer.vue";
+import Modal from "./Modal.vue";
 import AccountFields from "./AccountFields.vue";
 import ProfileTags from "./ProfileTags.vue";
 import ProxyFields from "./ProxyFields.vue";
@@ -57,6 +59,7 @@ import {
   validateProxyDraft,
 } from "./proxyFields";
 import { cookiePayload } from "./cookieFields";
+import { maxStartUrls, previewUrlPaste, startUrls } from "./startUrls";
 
 const props = defineProps<{
   selected?: Env;
@@ -65,13 +68,20 @@ const props = defineProps<{
   profiles: Env[];
 }>();
 const masked = defineModel<boolean>("masked", { required: true });
-const emit = defineEmits<{ dismiss: []; saved: [] }>();
+const emit = defineEmits<{
+  dismiss: [];
+  saved: [];
+  groupCreated: [item: Group];
+}>();
 const operation = ref<"save" | "preview" | "check">();
 const loading = computed(() => Boolean(operation.value));
 const error = ref("");
 const invalid = ref("");
 const proxyResult = ref("");
 const fallbackId = ref(false);
+const urlPaste = ref<ReturnType<typeof previewUrlPaste>>();
+const newGroup = ref<{ name: string; error: string }>();
+const creatingGroup = ref(false);
 const proxyFields = ref<InstanceType<typeof ProxyFields>>();
 const cookieFields = ref<InstanceType<typeof CookieFields>>();
 const metaReady = ref(false);
@@ -137,6 +147,27 @@ function makeDraft(e?: Env) {
   };
 }
 const draft = ref(makeDraft(props.selected));
+function groupLabel({ id, groupName }: Group) {
+  return id === "default" && groupName === "未分组" ? t("未分组") : groupName;
+}
+const groupOptions = computed(() =>
+  props.groups.map((g) => ({ value: g.id, label: groupLabel(g) })),
+);
+const groupKey = (value: string) => value.trim().normalize().toLowerCase();
+const duplicateGroup = computed(() => {
+  const name = groupKey(newGroup.value?.name ?? "");
+  return (
+    !!name &&
+    props.groups.some(
+      (g) =>
+        groupKey(g.groupName) === name ||
+        (g.id === "default" && groupKey(groupLabel(g)) === name),
+    )
+  );
+});
+const groupError = computed(() =>
+  duplicateGroup.value ? t("分组名称已存在。") : newGroup.value?.error,
+);
 const original = JSON.stringify(draft.value);
 const dirty = computed(() => JSON.stringify(draft.value) !== original);
 const tabs = [
@@ -215,12 +246,89 @@ const effective = computed(() =>
       : "fixed"
     : draft.value.policy,
 );
-watch(masked, async (value) => {
+function section(index: number) {
+  return scroller.value?.querySelector<HTMLElement>(
+    `[data-section="${index}"]`,
+  );
+}
+function activeTab() {
+  return scroller.value
+    ?.closest("form")
+    ?.querySelector<HTMLElement>('.tabs [aria-pressed="true"]');
+}
+function controls(area: HTMLElement) {
+  return [
+    ...area.querySelectorAll<HTMLElement>(
+      "button, input, textarea, select, summary, [tabindex]",
+    ),
+  ].filter(
+    (el) =>
+      el.tabIndex >= 0 &&
+      !el.matches(":disabled") &&
+      !el.closest("dialog") &&
+      el.getClientRects().length,
+  );
+}
+// Ant can finish resizing the drawer after the form returns from privacy mode.
+watch(scroller, (root, _, cleanup) => {
+  if (!root) return;
+  const observer = new ResizeObserver(() => {
+    const active = document.activeElement;
+    if (
+      active &&
+      section(tab.value)?.contains(active) &&
+      !active.closest("dialog")
+    )
+      active.scrollIntoView({ block: "nearest" });
+    navigateOnScroll();
+  });
+  observer.observe(root);
+  cleanup(() => observer.disconnect());
+});
+// Privacy mode unmounts the form. Keep positions only, never detached fields or values.
+let position:
+  | { width: number; offset: number; field: number; expanded: boolean[] }
+  | undefined;
+watch(masked, async (hidden) => {
   fallbackId.value = false;
-  if (!value) {
-    await nextTick();
-    jump(tab.value);
+  if (hidden) {
+    const focused = newGroup.value
+      ? document.getElementById("new-group")
+      : urlPaste.value
+        ? document.getElementById("urls")
+        : document.activeElement;
+    urlPaste.value = undefined;
+    const root = scroller.value;
+    const area = section(tab.value);
+    if (root && area) {
+      // A visible field can belong to the next section after a resize.
+      const fields = controls(root);
+      const active = fields.indexOf(focused as HTMLElement);
+      const rect = fields[active]?.getBoundingClientRect();
+      const bounds = root.getBoundingClientRect();
+      const visible =
+        rect && rect.top < bounds.bottom && rect.bottom > bounds.top;
+      position = {
+        width: window.innerWidth,
+        offset: area.getBoundingClientRect().top - bounds.top,
+        field: visible ? active : -1,
+        expanded: [...root.querySelectorAll("details")].map((el) => el.open),
+      };
+    }
+    return;
   }
+  await nextTick();
+  const saved = position;
+  position = undefined;
+  const root = scroller.value;
+  const area = section(tab.value);
+  if (!root || !area) return;
+  root.querySelectorAll("details").forEach((el, i) => {
+    el.open = saved?.expanded[i] ?? false;
+  });
+  const field = controls(root)[saved?.field ?? -1];
+  jump(tab.value, saved?.width === window.innerWidth ? saved.offset : 4);
+  (field ?? activeTab())?.focus({ preventScroll: true });
 });
 function setPreset(value: unknown) {
   const size = String(value);
@@ -236,25 +344,46 @@ function navigateOnScroll() {
     (active, s, i) => (s.getBoundingClientRect().top <= top + 42 ? i : active),
     0,
   );
-  if (
+  const end =
     root.scrollTop > 0 &&
-    Math.abs(root.scrollHeight - root.scrollTop - root.clientHeight) < 2
-  )
-    tab.value = tabs.length - 1;
-  else if (current !== tab.value) tab.value = current;
+    Math.abs(root.scrollHeight - root.scrollTop - root.clientHeight) < 2;
+  const index = end ? tabs.length - 1 : current;
+  if (index === tab.value) return;
+  const focused = document.activeElement === activeTab();
+  tab.value = index;
+  if (focused) nextTick(() => activeTab()?.focus({ preventScroll: true }));
 }
-function jump(index: number) {
+function jump(index: number, offset = 4) {
   tab.value = index;
   const root = scroller.value;
-  const area = root?.querySelector<HTMLElement>(
-    '[data-section="' + index + '"]',
-  );
+  const area = section(index);
   if (root && area)
     root.scrollTop +=
-      area.getBoundingClientRect().top - root.getBoundingClientRect().top - 4;
+      area.getBoundingClientRect().top -
+      root.getBoundingClientRect().top -
+      offset;
 }
 function tabKey(e: KeyboardEvent) {
-  if (e.altKey || e.ctrlKey || e.metaKey || e.isComposing) return;
+  if (
+    e.defaultPrevented ||
+    e.altKey ||
+    e.ctrlKey ||
+    e.metaKey ||
+    e.isComposing ||
+    e.keyCode === 229
+  )
+    return;
+  if (e.key === "Tab") {
+    const area = section(tab.value);
+    const first = area && controls(area)[0];
+    if (e.shiftKey && e.target !== first) return;
+    const target = e.shiftKey ? activeTab() : first;
+    if (target) {
+      e.preventDefault();
+      target.focus();
+    }
+    return;
+  }
   const nodes = [
     ...(e.currentTarget as HTMLElement).querySelectorAll("button"),
   ];
@@ -298,8 +427,92 @@ function resetPreferences() {
   Object.assign(draft.value, preferences());
   clearError();
 }
+function closeGroup() {
+  newGroup.value = undefined;
+  // Privacy mode may have replaced the button that opened the dialog.
+  nextTick(() => document.getElementById("new-group")?.focus());
+}
+async function createGroup() {
+  const form = newGroup.value;
+  const groupName = form?.name.trim();
+  if (
+    !form ||
+    !groupName ||
+    duplicateGroup.value ||
+    creatingGroup.value ||
+    masked.value
+  )
+    return;
+  form.error = "";
+  creatingGroup.value = true;
+  // Bound the time that a stalled request can keep both dialogs busy.
+  const request = new AbortController();
+  const abort = () => request.abort();
+  const timeout = window.setTimeout(abort, 15000);
+  controller.signal.addEventListener("abort", abort);
+  try {
+    const result = await api<{ id: string }>(
+      "group/add",
+      { groupName },
+      request.signal,
+    );
+    if (typeof result?.id !== "string" || !result.id)
+      throw new Error(t("请求失败"));
+    emit("groupCreated", { id: result.id, groupName });
+    draft.value.groupId = result.id;
+    closeGroup();
+    clearError();
+  } catch (e) {
+    if (!controller.signal.aborted)
+      form.error = request.signal.aborted
+        ? t("连接超时，请重试。")
+        : (e as Error).message;
+  } finally {
+    clearTimeout(timeout);
+    controller.signal.removeEventListener("abort", abort);
+    creatingGroup.value = false;
+  }
+}
+function pasteUrls(event: ClipboardEvent) {
+  const field = event.target;
+  const text = event.clipboardData?.getData("text/plain");
+  if (
+    !(field instanceof HTMLTextAreaElement) ||
+    !text ||
+    loading.value ||
+    masked.value
+  )
+    return;
+  const preview = previewUrlPaste(
+    field.value,
+    field.selectionStart,
+    field.selectionEnd,
+    text,
+  );
+  if (!preview) return;
+  event.preventDefault();
+  clearError();
+  urlPaste.value = preview;
+}
+async function acceptPaste(choice: "split" | "original") {
+  const preview = urlPaste.value;
+  if (
+    !preview ||
+    loading.value ||
+    masked.value ||
+    (choice === "split" ? preview.tooMany : preview.originalTooLong)
+  )
+    return;
+  const { text, caret } = preview[choice];
+  urlPaste.value = undefined;
+  draft.value.urls = text;
+  await nextTick();
+  const field = document.querySelector<HTMLTextAreaElement>("#urls");
+  field?.focus();
+  field?.setSelectionRange(caret, caret);
+}
 async function addLine() {
-  if (draft.value.urls.trim().split(/\s+/).length >= 12)
+  if (startUrls(draft.value.urls).length >= maxStartUrls)
     return report(t("最多填写 12 个启动网址。"), 0, "urls");
   if (draft.value.urls && !draft.value.urls.endsWith("\n"))
     draft.value.urls += "\n";
@@ -373,7 +586,7 @@ async function checkProxy() {
   }
 }
 async function save() {
-  if (loading.value || masked.value) return;
+  if (loading.value || masked.value || urlPaste.value || newGroup.value) return;
   clearError();
   const {
     name,
@@ -393,7 +606,7 @@ async function save() {
     browsing,
     startup,
   } = draft.value;
-  const addresses = urls.trim() ? urls.trim().split(/\s+/) : [];
+  const addresses = startUrls(urls);
   if (!name.trim()) return report(t("请填写环境名称。"), 0, "env-name");
   if (
     !Number.isFinite(seconds.value) ||
@@ -401,7 +614,7 @@ async function save() {
     seconds.value > 3600
   )
     return report(new ApiError("invalid_wait").message, 0, "wait");
-  if (addresses.length > 12)
+  if (addresses.length > maxStartUrls)
     return report(t("最多填写 12 个启动网址。"), 0, "urls");
   const cookieError = cookieFields.value?.validate();
   if (cookieError) return report(t(cookieError), 1);
@@ -494,7 +707,7 @@ async function save() {
     kind="edit"
     v-model:masked="masked"
     :title="selected ? t('编辑环境') : t('新建环境')"
-    :busy="loading"
+    :busy="loading || creatingGroup"
     :dirty="dirty"
     @dismiss="emit('dismiss')"
   >
@@ -561,6 +774,7 @@ async function save() {
         <div
           ref="scroller"
           class="section-scroller"
+          @keydown.shift.tab="tabKey"
           @scroll.passive="navigateOnScroll"
         >
           <fieldset :disabled="loading">
@@ -591,24 +805,27 @@ async function save() {
                 />
                 <div class="preference">
                   <label for="env-group">{{ t("分组") }}</label>
-                  <ASelect
-                    id="env-group"
-                    v-model:value="draft.groupId"
-                    v-bind="fieldState('env-group')"
-                    :disabled="loading"
-                    show-search
-                    option-filter-prop="label"
-                    :options="
-                      groups.map((g) => ({
-                        value: g.id,
-                        label:
-                          g.id === 'default' && g.groupName === '未分组'
-                            ? t('未分组')
-                            : g.groupName,
-                      }))
-                    "
-                    @change="clearError"
-                  />
+                  <div class="field-actions">
+                    <ASelect
+                      id="env-group"
+                      v-model:value="draft.groupId"
+                      v-bind="fieldState('env-group')"
+                      :disabled="loading"
+                      show-search
+                      option-filter-prop="label"
+                      :options="groupOptions"
+                      @change="clearError"
+                    />
+                    <AButton
+                      id="new-group"
+                      :aria-label="t('新建分组')"
+                      :title="t('新建分组')"
+                      aria-haspopup="dialog"
+                      :disabled="loading"
+                      @click="newGroup = { name: '', error: '' }"
+                      ><template #icon><PhPlus aria-hidden="true" /></template
+                    ></AButton>
+                  </div>
                 </div>
                 <div class="preference">
                   <label for="env-platform">{{ t("平台") }}</label>
@@ -670,10 +887,11 @@ async function save() {
                 </div>
                 <div class="preference full">
                   <label for="urls">{{ t("启动网址") }}</label>
-                  <div class="url-box">
+                  <div class="field-actions">
                     <ATextarea
                       id="urls"
                       v-model:value="draft.urls"
+                      @paste="pasteUrls"
                       v-bind="fieldState('urls')"
                       :rows="3"
                       autocapitalize="none"
@@ -976,6 +1194,90 @@ async function save() {
         </div>
       </div>
     </form>
+    <Modal
+      v-if="newGroup"
+      :title="t('新建分组')"
+      :busy="creatingGroup"
+      @dismiss="closeGroup"
+    >
+      <form @submit.prevent="createGroup" autocomplete="off">
+        <section class="dialog-body">
+          <label for="group-name">{{ t("分组名称") }}</label>
+          <AInput
+            id="group-name"
+            v-model:value="newGroup.name"
+            required
+            autofocus
+            :readonly="creatingGroup"
+            :maxlength="100"
+            :aria-invalid="duplicateGroup"
+            :status="duplicateGroup ? 'error' : undefined"
+            :aria-describedby="
+              groupError ? 'group-help group-error' : 'group-help'
+            "
+            @input="newGroup.error = ''"
+            @keydown.enter.stop="submitOnEnter($event, createGroup)"
+          />
+          <p class="hint" id="group-help">
+            {{ t("分组会立即创建，放弃环境更改后仍会保留。") }}
+          </p>
+          <p v-if="groupError" role="alert" class="alert" id="group-error">
+            {{ groupError }}
+          </p>
+        </section>
+        <div class="actions">
+          <AButton :disabled="creatingGroup" @click="closeGroup">{{
+            t("取消")
+          }}</AButton>
+          <AButton
+            type="primary"
+            html-type="submit"
+            :loading="creatingGroup"
+            :disabled="!newGroup.name.trim() || duplicateGroup"
+            >{{ t("创建分组") }}</AButton
+          >
+        </div>
+      </form>
+    </Modal>
+    <Modal
+      v-if="urlPaste"
+      :title="t('拆分启动网址？')"
+      @dismiss="urlPaste = undefined"
+    >
+      <section class="dialog-body">
+        <p v-if="urlPaste.tooMany" role="alert" class="alert">
+          {{ t("最多填写 12 个启动网址。") }}
+        </p>
+        <p>{{ t("逗号属于网址本身时，请选原样粘贴。") }}</p>
+        <ol
+          v-if="!urlPaste.tooMany"
+          class="url-preview"
+          dir="ltr"
+          tabindex="0"
+          :aria-label="t('启动网址')"
+        >
+          <li v-for="(url, i) in urlPaste.urls" :key="i">
+            <bdi>{{ url }}</bdi>
+          </li>
+        </ol>
+      </section>
+      <div class="actions">
+        <AButton autofocus @click="urlPaste = undefined">{{
+          t("取消")
+        }}</AButton>
+        <AButton
+          :disabled="urlPaste.originalTooLong"
+          @click="acceptPaste('original')"
+          >{{ t("原样粘贴") }}</AButton
+        >
+        <AButton
+          type="primary"
+          :disabled="urlPaste.tooMany"
+          @click="acceptPaste('split')"
+          >{{ t("拆分粘贴") }}</AButton
+        >
+      </div>
+    </Modal>
     <template #footer="{ dismiss }">
       <div class="editor-footer actions">
         <AButton
@@ -1190,12 +1492,35 @@ async function save() {
   resize: vertical;
 }
 
-.url-box {
+.url-preview {
+  margin-block: 12px;
+  max-height: min(38dvh, 300px);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  padding: 8px 12px 8px 36px;
+  background: var(--co-surface);
+  border: 1px solid var(--co-border);
+  border-radius: var(--co-radius-md);
+  line-height: 1.6;
+  font-size: 13px;
+}
+.url-preview li + li {
+  margin-top: 6px;
+}
+@media (max-width: 768px), (pointer: coarse) and (max-height: 540px) {
+  .url-preview {
+    margin-block-end: 0;
+    max-height: none;
+    overflow: visible;
+  }
+}
+.field-actions {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
-.url-box button {
+.field-actions button {
   display: grid;
   place-items: center;
   flex: none;

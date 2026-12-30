@@ -9,7 +9,18 @@ python core/experiments/smoke_image_limit.py --patched /path/to/patched/chrome
 python -m core.experiments.measure_images --patched /path/to/patched/chrome --rounds 6
 ```
 
+[Chromium 159 · Linux x64](https://github.com/luolongfei/BoringBrowser/actions/runs/52711972322) 的 `resource_loader.o` 在补丁前后分别为 `2c321ac2b830`、`12273f7c4fdc`（SHA-256 前缀），回退后完整哈希一致。
+
 首条命令仅编译对象并回退。其余命令用回环 SVG 验证。`measure_images` 轮换默认、CDP 和原生拦截，统计加载耗时与服务器正文写入量。写入量不等于客户端接收量。`--executable` 可对照原版与 CDP。
+
+Chromium 161.0.8219.4 · Linux arm64 容器 · 1 KiB 阈值。每组 6 轮，全通过。回环服务器每 5 ms 写 4 KiB。下表为中位数，原生补丁尚未实测。
+
+| SVG 负载 | 模式 | 耗时 | 正文写入 | 进程树 PSS | CPU 时间 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 32 × 512 B | 默认 | 21.5 ms | 16 KiB | 280.1 MiB | 105 ms |
+| 32 × 512 B | CDP | 36.9 ms | 16 KiB | 279.4 MiB | 130 ms |
+| 8 × 128 KiB | 默认 | 373.6 ms | 1,024 KiB | 288.4 MiB | 105 ms |
+| 8 × 128 KiB | CDP | 6.1 ms | 32 KiB | 281.3 MiB | 5 ms |
 
 # 0001 · 页面预测加载
 

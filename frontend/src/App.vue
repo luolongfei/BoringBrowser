@@ -433,6 +433,12 @@ function saved() {
   feedback(message);
   void run(refresh, false);
 }
+function groupCreated(item: Group) {
+  // An older list response must not remove the editor's new selection.
+  cancelRefresh();
+  if (!groups.value.some((g) => g.id === item.id)) groups.value.push(item);
+  feedback("已创建分组");
+}
 async function saveGroup() {
   if (!groupName.value.trim()) throw new Error(t("请填写分组名称。"));
   await api(groupEdit.value ? "group/edit" : "group/add", {
@@ -744,6 +750,7 @@ const blankTitle = computed(() =>
         :selected="selected"
         :groups="groups"
         :group="group"
+        @group-created="groupCreated"
         @dismiss="close"
         @saved="saved"
       />

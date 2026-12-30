@@ -52,7 +52,12 @@ def save_maps(store, **changes):
 
 
 class API:
-    def __init__(self, driver, relay, grace=300):
+    def __init__(self, driver, relay, grace=300, *, desktop=False):
+        self.desktop = desktop
+        if desktop:
+            from .window_layout import x11
+
+            check(x11(), "x11_required", 422)
         self.driver = driver
         self.relay = relay
         self.grace = grace
@@ -348,9 +353,24 @@ class API:
             )
         if path == "/v1/instances":
             return [s.info() for s in active]
+        if path in ("/alldisplays", "/windowbounds", "/windowbounds/flexable"):
+            check(self.desktop, "desktop_disabled", 403)
+            windows = [s for s in visible if s.headed]
+            if path == "/alldisplays":
+                check(not d)
+                return await drv.window_layout.displays(
+                    s for s in windows if s.phase == "running"
+                )
+            return await drv.window_layout.arrange(
+                windows, d, flexible=path.endswith("/flexable")
+            )
         if path == "/browser/open":
             p = get(d.get("id"))
             opts = open_options(p, d)
+            if self.desktop and not any(
+                arg.startswith("--headless") for arg in d.get("args", [])
+            ):
+                opts["headed"] = True
             # Only opt-in requests serialize. Recheck scope when the request reaches
             # the front because a queued profile can have moved groups meanwhile.
             async with self.queued_starts if d.get("queue") else nullcontext():
@@ -371,6 +391,9 @@ class API:
             }
         if path == "/v1/start":
             p = get(d.get("id"))
+            headed = d.get("headed", self.desktop)
+            check(type(headed) is bool)
+            check(not headed or self.desktop, "desktop_disabled", 403)
             opts = {
                 k: d[k]
                 for k in (
@@ -384,6 +407,8 @@ class API:
                 )
                 if k in d
             }
+            if headed:
+                opts["headed"] = True
             s = await drv.launch(p["id"], **opts)
             return {**s.info(), **self.relay.grant(s)}
         if path == "/v1/context-route":

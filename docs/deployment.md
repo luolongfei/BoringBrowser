@@ -38,6 +38,8 @@ docker compose --profile admin up -d --build --wait admin
 
 `.env` 权限为 `0600`。[同名环境变量优先](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/)。改用 [Compose secrets](https://docs.docker.com/compose/how-tos/use-secrets/) 时，分别给驱动和后台设置 `BB_KEYS_FILE`、`BB_ADMIN_PASSWORD_FILE`，移除明文变量。
 
+[自编译 Chromium](../core/README.md#run-a-verified-candidate) 使用便携包只读挂载到 Linux x64 驱动。请勿安装中间产物 `.deb`，其安装脚本会修改系统软件源。默认镜像使用 Headless Shell。
+
 ## 独立驱动与 API
 
 使用 Linux 非 root 账户，任选一种安装方式。

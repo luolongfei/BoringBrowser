@@ -11,7 +11,7 @@ import pytest
 from aiohttp import ClientSession, WSServerHandshakeError, web
 from aiohttp.test_utils import TestClient, TestServer
 
-from boringbrowser.gateway import frontend
+from boringbrowser.gateway import desktop_mode, frontend
 from boringbrowser.server import Relay, unix_app
 
 KEY = "gateway-test-key-for-single-group"
@@ -240,3 +240,30 @@ async def test_unused_tickets_expire_without_another_request():
         relay.grant(session)
         timer = relay._expiry
     assert timer.cancelled() and not relay.tickets
+
+
+def test_desktop_requires_explicit_loopback_on_both_processes(monkeypatch):
+    monkeypatch.delenv("BB_DESKTOP", raising=False)
+    assert not desktop_mode("0.0.0.0")
+    monkeypatch.setenv("BB_DESKTOP", "1")
+    assert desktop_mode()
+    for host, url in (
+        ("0.0.0.0", None),
+        ("127.0.0.1", "ws://relay.test"),
+        ("::", None),
+    ):
+        with pytest.raises(ValueError, match="^desktop_local_only$"):
+            desktop_mode(host, url)
+    monkeypatch.setenv("BB_DESKTOP", "on")
+    with pytest.raises(ValueError, match="^invalid_desktop_mode$"):
+        desktop_mode()
+
+
+async def test_desktop_mismatch_and_forged_header(socket_path):
+    async with (
+        TestClient(TestServer(frontend(socket_path))) as standard,
+        TestClient(TestServer(frontend(socket_path, desktop=True))) as desktop,
+    ):
+        headers = {"X-Api-Key": KEY, "X-Internal-Desktop": "1"}
+        assert (await standard.post("/health", json={}, headers=headers)).status == 200
+        assert (await desktop.post("/health", json={}, headers=headers)).status == 403

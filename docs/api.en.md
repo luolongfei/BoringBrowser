@@ -37,7 +37,7 @@ Send JSON POST requests with `Content-Type: application/json` and `X-Api-Key`. S
 | `/v1/environments/delete` | Permanently delete a stopped profile and its files |
 | `/v1/environments/clear-cache` | Pass `ids` (1–100 stopped profiles). Set `includeExtensionCache` to also clear downloaded extension packages. Keeps cookies, site storage and extension settings. |
 | `/v1/instances` | List visible processes and their `instanceId` values |
-| `/v1/start` | Pass `id`, optional `mode`, `policy`, `proxy`, `preferences`, `browsing`, `wait_ms`, `ignore_urls` |
+| `/v1/start` | Pass `id`, optional `mode`, `policy`, `proxy`, `preferences`, `browsing`, `wait_ms`, `ignore_urls`, [desktop](desktop.md) `headed` |
 | `/v1/connect` | Obtain a fresh CDP ticket for a running instance |
 | `/v1/checkpoint` | Pause at a safe boundary if an operator requested control |
 | `/v1/finish`, `/v1/stop` | Finish a task or close the browser, including a resident browser |
@@ -53,12 +53,12 @@ Pass `id` and `instanceId` for running tasks. The latter protects against stale 
 
 - `mode` accepts `temporary`, `persistent` (saved default) or `resident`. Anonymous local launches are temporary.
 - `policy` accepts `fixed`, `random` or `auto`. Auto samples a viewport on each fresh temporary launch and keeps the configured size otherwise. `size` is `[width,height]`, 320–4096 per side.
-- `proxy` takes `server` (HTTP or SOCKS5 URL with port), plus optional `username` and `password`. Launch overrides last one run. Use `await task.new_context(proxy=...)` for a separate route.
+- `proxy` takes `server` (HTTP, HTTPS or SOCKS5 URL with port), plus optional `username` and `password`. Launch overrides last one run. Contexts inherit the launch proxy. `await task.new_context(proxy=...)` overrides it without fallback on authentication failure. The management API omits stored credentials. Give CDP access only to trusted clients with full control of the browser.
 - Set `locale`, `timezoneId`, `colorScheme` and `reducedMotion` directly on a profile. Use `preferences` for per-launch or per-context overrides.
 - `wait_ms` inherits `startup.waitMs` or defaults to zero. Pass 0–3,600,000 milliseconds. Explicit zero fails immediately if busy.
 - Set `platform` to a label and `tags` to an array of tag IDs. Account data requires the admin console.
 - `startup` accepts `waitMs`, `showHome`, `requireNetwork`, `restoreTabs`, `clearCookies`, `clearHistory`, and `cache` (`keep`, `resources`, `all`). Tab restoration and history clearing are mutually exclusive.
-- `requireNetwork` checks [BB_PROXY_CHECK_URL](deployment.en.md) over the launch route. An invalid endpoint returns `proxy_check_unavailable`. A failed probe returns `network_check_failed` and keeps staged cookies.
+- `requireNetwork` checks [BB_PROXY_CHECK_URL](deployment.en.md) over the launch route. An invalid endpoint returns `proxy_check_unavailable`. A failed probe returns `network_check_failed` and keeps staged cookies. A 407 on a start URL returns `proxy_check_failed` and retains pending cookies.
 - Set `startupCookies` to a cookie array consumed on successful launch. Reads return only `pendingCookieCount`.
 - `browsing` holds boolean settings and an integer image threshold. Profile edits replace the object. Launch options override individual keys. See the [editor](editor.en.md).
 
@@ -76,6 +76,10 @@ async with api.task(env_id, preferences=prefs) as task:
     context = await task.new_context(preferences={"reducedMotion": "reduce"})
     await context.close()
 ```
+
+## CDP ownership
+
+The API driver and local Node client use a [private Playwright dispatcher](../boringbrowser/controller_source.py). It ignores targets owned by other CDP clients. A checksum mismatch stops initialization. Embedded Python uses stock Playwright unless `Driver(external_cdp=True)` is selected for external attachments.
 
 ## Handoff
 

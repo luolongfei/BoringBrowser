@@ -133,8 +133,19 @@ class Client:
     async def instances(self):
         return await self.call("/v1/instances")
 
+    async def displays(self):
+        """List display work areas on an explicitly enabled X11 driver."""
+        return await self.call("/alldisplays")
+
+    async def arrange_windows(self, *, flexible=False, **options):
+        """Arrange authorized windows by box, diagonal or automatic fit."""
+        check(type(flexible) is bool)
+        path = "/windowbounds/flexable" if flexible else "/windowbounds"
+        return await self.call(path, **options)
+
     async def launch(self, env, **options):
-        """Inherit startup.waitMs by default. Pass wait_ms=0 to fail immediately."""
+        """Inherit desktop mode and startup.waitMs. Use headed=False or wait_ms=0 to override."""
+        check(type(options.get("headed", False)) is bool)
         if "waitMs" in options:
             check("wait_ms" not in options, "invalid_wait")
             options["wait_ms"] = options.pop("waitMs")

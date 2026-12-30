@@ -97,9 +97,17 @@ function focusInside() {
     panel.querySelector<HTMLElement>(".ant-drawer-close");
   target?.focus({ preventScroll: true });
 }
-watch(masked, () => {
+let detailsTop = 0;
+watch(masked, async (hidden) => {
   discard.value = false;
-  nextTick(focusInside);
+  if (hidden && props.kind === "details")
+    detailsTop = root()?.querySelector(".ant-drawer-body")?.scrollTop ?? 0;
+  await nextTick();
+  if (!hidden && props.kind === "details") {
+    const body = root()?.querySelector(".ant-drawer-body");
+    if (body) body.scrollTop = detailsTop;
+  }
+  focusInside();
 });
 function onTransition(visible: boolean) {
   if (visible) focusInside();
@@ -328,6 +336,63 @@ onBeforeUnmount(() => {
 .bb-drawer-edit .ant-drawer-body {
   padding: 16px 9px 0 21px;
   overflow: hidden;
+}
+/* Keep secondary dialog controls in view when the keyboard reduces the space. */
+@media (max-width: 768px), (pointer: coarse) and (max-height: 540px) {
+  .bb-drawer .dialog[open],
+  .bb-drawer .dialog > form {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .bb-drawer .dialog[open] {
+    max-height: calc(
+      100dvh - 2 *
+        max(
+          12px,
+          env(safe-area-inset-top, 0px),
+          env(safe-area-inset-bottom, 0px)
+        )
+    );
+    padding: 14px 16px;
+  }
+  .bb-drawer .dialog-heading,
+  .bb-drawer .dialog .actions {
+    flex: none;
+  }
+  .bb-drawer .dialog .actions {
+    margin-top: 10px;
+  }
+  .bb-drawer .dialog-body {
+    min-height: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    /* Leave room for the focus ring inside the scroll area. */
+    padding: 3px;
+    margin: -3px;
+  }
+}
+@media (hover: none) and (pointer: coarse),
+  (pointer: coarse) and (max-width: 1024px) {
+  .bb-drawer
+    :is(
+      input:not([type="color"], [type="checkbox"], [type="radio"]),
+      textarea,
+      select
+    ) {
+    font-size: 16px !important;
+  }
+  .bb-drawer button.ant-btn.ant-btn-sm,
+  .bb-drawer .ant-input.ant-input-sm,
+  .bb-drawer .ant-input-number-sm .ant-input-number-input {
+    min-height: 32px;
+  }
+  .bb-drawer .ant-btn.ant-btn-sm.ant-btn-icon-only {
+    min-width: 32px;
+  }
+  .bb-drawer button {
+    touch-action: manipulation;
+  }
 }
 @media (max-width: 768px) {
   .bb-drawer-edit.bb-drawer

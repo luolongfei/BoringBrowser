@@ -9,7 +9,7 @@ import sys
 
 from .api import API
 from .driver import Driver
-from .gateway import start
+from .gateway import desktop_mode, start
 from .open_browser import add_open_options, run_open
 from .server import Relay, handle, keyring, supervise
 
@@ -88,9 +88,9 @@ async def stdio():
         lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer
     )
     try:
-        async with Relay(port=0) as relay, Driver() as driver:
+        async with Relay(port=0) as relay, Driver(external_cdp=True) as driver:
             await _stdio_requests(
-                API(driver, relay),
+                API(driver, relay, desktop=desktop_mode()),
                 reader,
                 lambda result: print(json.dumps(result), flush=True),
             )

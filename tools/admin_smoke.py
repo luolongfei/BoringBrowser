@@ -137,9 +137,25 @@ def exercise_proxy_library(page, api, row, ident):
         copy.get_by_title("编辑环境").click()
         dialog.get_by_role("button", name="代理设置").click()
         manage.click()
-        remove.click()
-        expect(prompt).to_contain_text(name)
-        prompt.get_by_role("button", name="取消", exact=True).click()
+        search.fill(name)
+        # Repeated Escape must not close the underlying native dialog.
+        for action in ("cancel", "escape", "escape", "escape", "back"):
+            remove.click()
+            cancel = prompt.get_by_role("button", name="取消", exact=True)
+            expect(cancel).to_be_focused()
+            expect(prompt).to_contain_text(name)
+            if action == "cancel":
+                cancel.click()
+            elif action == "escape":
+                page.keyboard.press("Escape")
+            else:
+                page.evaluate("history.back()")
+            expect(search).to_have_value(name)
+            expect(remove).to_be_focused()
+        page.evaluate("history.back()")
+        expect(manage).to_be_focused()
+        manage.click()
+        expect(search).to_have_value("")
         remove.click()
         with page.expect_response(ADMIN + "/api/v1/proxies/delete") as deleted:
             prompt.get_by_role("button", name="确认删除").click()
@@ -278,6 +294,30 @@ def exercise(page, api, password):
         expect(dialog.get_by_role("alert")).to_contain_text("请填写环境名称")
         expect(dialog.get_by_label("环境名称")).to_be_focused()
         dialog.get_by_label("环境名称").fill(name)
+
+    with stage("create a group without leaving the profile draft"):
+        add_group = dialog.get_by_role("button", name="新建分组")
+        add_group.click()
+        prompt = page.locator("dialog:modal")
+        group_input = prompt.get_by_label("分组名称")
+        expect(group_input).to_be_focused()
+        group_input.fill(name)
+        page.keyboard.press("Control+Shift+M")
+        expect(group_input).to_have_count(0)
+        page.keyboard.press("Control+Shift+M")
+        expect(group_input).to_have_value(name)
+        expect(group_input).to_be_focused()
+        with page.expect_response(ADMIN + "/api/group/add") as created:
+            group_input.press("Enter")
+        group_id = created.value.json()["data"]["id"]
+        expect(add_group).to_be_focused()
+        selected = dialog.locator(
+            ".ant-select:has(#env-group) .ant-select-selection-item"
+        )
+        expect(selected).to_have_text(name)
+        expect(dialog.get_by_label("环境名称")).to_have_value(name)
+
+    with stage("save the profile with its new group"):
         select_field(page, "env-mode", "临时实例")
         dialog.get_by_role("button", name="指纹设置").click()
         dialog.get_by_label("语言和地区").fill(prefs["locale"])
@@ -293,6 +333,7 @@ def exercise(page, api, password):
         dialog.get_by_role("button", name="保存环境").click()
         row.wait_for()
         (profile,) = post(api, "environments", name=name)
+        require(profile["groupId"] == group_id)
         require(profile["mode"] == "temporary" and profile["name"] == name)
         require(prefs.items() <= profile.items())
         ident = profile["id"]
@@ -302,8 +343,14 @@ def exercise(page, api, password):
     with stage("tags, account protection and startup settings"):
         row.get_by_title("编辑环境").click()
         dialog.locator("#env-platform").fill("example.test")
+        add_group.click()
+        group_input.fill(" " + name + " ")
+        expect(prompt.get_by_role("alert")).to_contain_text("分组名称已存在")
+        expect(prompt.get_by_role("button", name="创建分组")).to_be_disabled()
+        page.keyboard.press("Escape")
+        expect(add_group).to_be_focused()
+        expect(dialog.locator("#env-platform")).to_have_value("example.test")
         dialog.get_by_role("button", name="新建标签").click()
-        prompt = page.locator("dialog:modal")
         prompt.get_by_label("标签名称").fill("QA-" + name)
         prompt.get_by_role("button", name="创建标签").click()
         prompt.wait_for(state="detached")
@@ -439,7 +486,66 @@ def exercise(page, api, password):
         row.get_by_title("编辑环境").click()
         draft = page.locator("#env-name")
         draft.fill(name + "-draft")
-        dialog.get_by_role("button", name="代理设置").click()
+        field = dialog.locator("#urls")
+        field.fill("https://existing.test/keep")
+        urls = ["https://one.test/items,a?tags=a,b", "https://two.test/"]
+        # Exercise the paste event without touching the system clipboard.
+        for split in (False, True):
+            pasted = urls if split else urls * 6
+            field.evaluate(
+                """(field, text) => {
+                    field.focus();
+                    field.select();
+                    const data = new DataTransfer();
+                    data.setData('text/plain', text);
+                    field.dispatchEvent(new ClipboardEvent('paste', {
+                        clipboardData: data, bubbles: true, cancelable: true
+                    }));
+                }""",
+                ",".join(pasted),
+            )
+            preview = page.locator("dialog:modal")
+            expect(preview.locator("li")).to_have_text(pasted)
+            if split:
+                preview.get_by_role("button", name="拆分粘贴").click()
+                expect(field).to_have_value("\n".join(urls))
+            else:
+                viewport = page.viewport_size
+                page.set_viewport_size({"width": 740, "height": 360})
+                # Chromium updates dynamic viewport units after the resize event.
+                # Send End only when focus can scroll the inner region.
+                page.wait_for_function(
+                    """() => {
+                        const modal = document.querySelector("dialog:modal");
+                        const body = modal?.querySelector(".dialog-body");
+                        if (!body || body.scrollHeight <= body.clientHeight) return false;
+                        const box = modal.getBoundingClientRect();
+                        return box.top >= 0 && box.bottom <= innerHeight;
+                    }"""
+                )
+                preview.get_by_role("button", name="取消").press("Shift+Tab")
+                expect(preview.locator("ol")).to_be_focused()
+                page.keyboard.press("End")
+                page.wait_for_function(
+                    "() => document.querySelector('dialog:modal .dialog-body').scrollTop > 0"
+                )
+                require(
+                    preview.evaluate("el => el.scrollHeight <= el.clientHeight + 1")
+                )
+                page.keyboard.press("Escape")
+                page.set_viewport_size(viewport)
+                expect(field).to_have_value("https://existing.test/keep")
+            expect(field).to_be_focused()
+        field.fill("")
+        dialog.get_by_role("button", name="常用设置").click()
+        more = dialog.locator(".common-fields details.more")
+        more.locator("summary").click()
+        proxy_tab = dialog.get_by_role("button", name="代理设置")
+        proxy_tab.click()
+        page.keyboard.press("Tab")
+        expect(dialog.locator("#proxy-source")).to_be_focused()
+        page.keyboard.press("Shift+Tab")
+        expect(proxy_tab).to_be_focused()
         select_field(page, "proxy-protocol", "SOCKS5")
         dialog.locator("#server").fill("local-fixture.test")
         page.set_viewport_size({"width": 390, "height": 844})
@@ -451,6 +557,8 @@ def exercise(page, api, password):
         page.keyboard.press("Control+Shift+M")
         expect(draft).to_have_value(name + "-draft")
         expect(dialog.locator("#server")).to_have_value("local-fixture.test")
+        expect(dialog.locator("#server")).to_be_focused()
+        expect(more).to_have_attribute("open", "")
         dialog.get_by_role("button", name="保存环境").click()
         expect(dialog.locator("#proxy-port")).to_be_focused()
         page.keyboard.press("Escape")
@@ -622,6 +730,11 @@ def exercise(page, api, password):
         dialog.get_by_role("button", name="确认删除").click()
         row.wait_for(state="detached")
         require(post(api, "environments", ids=[ident]) == [])
+        page.keyboard.press("Alt+3")
+        row.get_by_title("删除空分组").click()
+        dialog.get_by_role("button", name="确认删除").click()
+        row.wait_for(state="detached")
+        page.keyboard.press("Alt+1")
 
     with stage("single administrator session expiry with a draft"):
         page.get_by_role("button", name="新建环境").click()

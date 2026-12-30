@@ -4,7 +4,7 @@
   "version": "0.3.2",
   "type": "module",
   "scripts": {
-    "test": "node test-locales.mjs && node --test test-drawer-swipe.mjs test-overlay-history.mjs test-viewer-poll.mjs test-cookie-fields.mjs test-proxy-fields.mjs",
+    "test": "node test-locales.mjs && node --test test-drawer-swipe.mjs test-overlay-history.mjs test-viewer-poll.mjs test-cookie-fields.mjs test-proxy-fields.mjs test-start-urls.mjs",
     "build": "vue-tsc --noEmit && vite build"
   },
   "dependencies": {

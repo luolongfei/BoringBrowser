@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+import json
 import os
 import tempfile
 import unittest
@@ -14,7 +15,7 @@ class CachePartsTest(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.TemporaryDirectory()
         self.addCleanup(self.root.cleanup)
-        self.base = Path(self.root.name).resolve()
+        self.base = Path(self.root.name).resolve() / "bb-parts"
         env = patch.dict(
             os.environ, {"GITHUB_SHA": "source", "CCACHE_COMPILERCHECK": "string:clang"}
         )
@@ -85,10 +86,85 @@ class CachePartsTest(unittest.TestCase):
         configure(self.base, GRAPH, "part-0")
         data = self.base / "part-0" / "data" / "result"
         data.write_bytes(b"r" * (MB + 1))
-        with patch("parts.subprocess.run") as run, self.assertRaises(ValueError):
+        with self.assertRaises(ValueError):
             seal(self.base, GRAPH, "part-0", 1)
-        run.assert_called_once()
         self.assertFalse((self.base / "part-0" / "index.json").exists())
+        self.assertTrue(data.is_file())
+
+    def test_trim_by_mtime_then_path_with_exact_archive_budget(self):
+        self.create("common")
+        configure(self.base, GRAPH, "part-0")
+        data = self.base / "part-0/data"
+        (data / "CACHEDIR.TAG").write_bytes(b"cache")
+        for name, mtime in [("z", 1), ("b", 2), ("a", 2), ("c", 3), ("d", 4)]:
+            path = data / name
+            path.write_bytes(name.encode() * 320_000)
+            os.utime(path, (10 - mtime, mtime))
+        with patch("parts.emit") as emit:
+            seal(self.base, GRAPH, "part-0", 1)
+        self.assertEqual(
+            {p.name for p in data.iterdir()}, {"b", "c", "d", "CACHEDIR.TAG"}
+        )
+        emit.assert_any_call("trimmed_bytes", 2 * (320_000 + 1024))
+        emit.assert_any_call("cache_bytes", 32768 + 4 * 1024 + 960_000 + 5)
+        verify(self.base, GRAPH, "part-0")
+        verify(self.base, GRAPH, "common")
+
+    def test_reject_another_workers_data_before_any_eviction(self):
+        self.create("common")
+        common = self.base / "common"
+        for name in ("old", "new"):
+            (common / "data" / name).write_bytes(b"x" * 600_000)
+        with patch.dict(os.environ, BB_PART="part-0"), self.assertRaises(ValueError):
+            seal(self.base, GRAPH, "common", 1)
+        (self.base / "part-0").symlink_to(common)
+        with self.assertRaisesRegex(ValueError, "Unsafe cache path"):
+            configure(self.base, GRAPH, "part-0")
+        with self.assertRaises(ValueError):
+            seal(self.base, GRAPH, "part-0", 1)
+        self.assertTrue(
+            all((common / "data" / name).exists() for name in ("old", "new"))
+        )
+
+    def test_import_pre_partition_cache_and_refresh_only_the_working_copy(self):
+        # Frozen e07f4d1 index for one remote record, bucket/item = b"compiled".
+        revision, graph = "a" * 40, "b" * 64
+        old = self.base.parent / "bb-seed"
+        report = self.base.parent / "chromium/report"
+        for directory in (report, old / "chromium/report"):
+            directory.mkdir(parents=True)
+            (directory / "args.gn").write_text("is_debug=false\n")
+            (directory / "objects.sha256").write_text(GRAPH)
+        (old / "chromium/report/partition.sha256").write_text(graph)
+        index = dict(
+            part="common",
+            graph=graph,
+            revision=revision,
+            compiler="string:clang",
+            shards=8,
+            files=1,
+            bytes=34824,
+            digest="a62c602993415a68e1ed18dfaca09f0cf9c9253eb6d4efaf7fcabca1c505b939",
+        )
+        for directory in (old / "bb-parts/common", self.base / "common"):
+            directory.mkdir(parents=True)
+            (directory / "index.json").write_text(
+                json.dumps(index, sort_keys=True) + "\n"
+            )
+        data = self.base / "common/data"
+        (data / "bucket").mkdir(parents=True)
+        (data / "bucket/item").write_bytes(b"compiled")
+        with patch.dict(
+            os.environ, BB_SEED_REVISION=revision, BB_BUILD_ROOT=str(report.parent)
+        ):
+            location = configure(self.base, GRAPH, "common")
+            self.assertEqual(location, data.as_uri() + "|update-mtime=true")
+            with patch("parts.emit"):
+                seal(self.base, GRAPH, "common", 8000)
+            self.assertNotIn("update-mtime", configure(self.base, GRAPH, "part-1"))
+        self.assertEqual(
+            json.loads((old / "bb-parts/common/index.json").read_text()), index
+        )
 
 
 if __name__ == "__main__":

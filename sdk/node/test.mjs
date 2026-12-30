@@ -1,5 +1,6 @@
 import { Client } from "./dist/index.js";
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -9,10 +10,63 @@ import { inspect } from "node:util";
 function readPreferences(page) {
   return page.evaluate(() => [
     navigator.language,
+    Intl.DateTimeFormat().resolvedOptions().locale,
     Intl.DateTimeFormat().resolvedOptions().timeZone,
     matchMedia("(prefers-color-scheme: dark)").matches,
     matchMedia("(prefers-reduced-motion: reduce)").matches,
   ]);
+}
+
+async function checkInheritedProxy(client, id) {
+  const password = randomBytes(16).toString("hex");
+  const expected =
+    "Basic " + Buffer.from("local:" + password).toString("base64");
+  const hits = new Set();
+  const peer = createServer((request, response) => {
+    const path = request.url;
+    if (
+      !["http://probe.test/parent", "http://probe.test/child"].includes(path)
+    ) {
+      response.writeHead(403).end();
+    } else if (request.headers["proxy-authorization"] !== expected) {
+      response
+        .writeHead(407, { "Proxy-Authenticate": 'Basic realm="local"' })
+        .end();
+    } else {
+      hits.add(path);
+      response.writeHead(200, { "Cache-Control": "no-store" }).end("inherited");
+    }
+  });
+  await new Promise((resolve) => peer.listen(0, "127.0.0.1", resolve));
+  try {
+    const session = await client.launch(id, {
+      mode: "temporary",
+      ignoreUrls: true,
+      proxy: {
+        server: "http://127.0.0.1:" + peer.address().port,
+        username: "local",
+        password,
+      },
+    });
+    try {
+      assert(!JSON.stringify(session.info).includes(password));
+      const ctx = await session.newContext();
+      const child = await ctx.newPage();
+      const [res] = await Promise.all([
+        child.goto("http://probe.test/child", { timeout: 10000 }),
+        session.page.goto("http://probe.test/parent", { timeout: 10000 }),
+      ]);
+      assert.equal(await res.text(), "inherited");
+      assert.equal(hits.size, 2);
+      assert.deepEqual(session.context.pages(), [session.page]);
+      await ctx.close();
+    } finally {
+      await session.stop();
+    }
+  } finally {
+    peer.close();
+    peer.closeAllConnections();
+  }
 }
 
 async function checkContextProxies(session, expected) {
@@ -27,7 +81,7 @@ async function checkContextProxies(session, expected) {
       [proxy, expected],
       [
         { proxy, preferences: { locale: "ja-JP" } },
-        ["ja-JP", "UTC", true, true],
+        ["ja-JP", "ja-JP", "Asia/Tokyo", true, true],
       ],
     ]) {
       const ctx = await session.newContext(options);
@@ -119,6 +173,8 @@ async function checkBrowsing(session) {
   }
 }
 
+// A local test may inherit the developer's desktop configuration.
+delete process.env.BB_DESKTOP;
 const data = await mkdtemp(join(tmpdir(), "bb-ts-"));
 assert.throws(() => Client.local({ maxInstances: 0 }), /invalid_max_instances/);
 const client = Client.local({
@@ -145,10 +201,25 @@ try {
     startup,
     browsing: { ...browsing, muteAudio: true },
     locale: "de-DE",
-    timezoneId: "Asia/Tokyo",
+    timezoneId: "UTC",
     colorScheme: "dark",
   });
   await client.edit(id, { reducedMotion: "reduce" });
+  await assert.rejects(client.displays(), /desktop_disabled/);
+  await assert.rejects(
+    client.arrangeWindows({ type: "box", col: 2, width: 600, height: 360 }),
+    /desktop_disabled/,
+  );
+  await assert.rejects(
+    client.arrangeWindows({ flexible: true }),
+    /desktop_disabled/,
+  );
+  await assert.rejects(client.launch(id, { headed: true }), /desktop_disabled/);
+  await assert.rejects(client.launch(id, { headed: 1 }), /invalid_request/);
+  await assert.rejects(
+    client.arrangeWindows({ flexible: "false" }),
+    /invalid_request/,
+  );
   assert.deepEqual(await client.clearCache([id]), {
     profiles: 1,
     directories: 0,
@@ -173,7 +244,8 @@ try {
     /invalid_preferences/,
   );
   const s = await client.launch(id, {
-    preferences: { locale: "en-gb", timezoneId: "UTC" },
+    headed: false,
+    preferences: { locale: "en-gb", timezoneId: "Asia/Tokyo" },
     browsing: { muteAudio: false },
   });
   assert.equal(await s.page.title(), "BoringBrowser");
@@ -192,31 +264,57 @@ try {
   const cleared = await client.edit(alternative.id, { startupCookies: [] });
   assert.equal(cleared.pendingCookieCount, 0);
   await assert.rejects(client.launch(alternative.id), /instance_limit/);
-  const expected = ["en-GB", "UTC", true, true];
+  const expected = ["en-GB", "en-GB", "Asia/Tokyo", true, true];
   assert.deepEqual(s.info.preferences, {
     locale: "en-GB",
-    timezoneId: "UTC",
+    timezoneId: "Asia/Tokyo",
     colorScheme: "dark",
     reducedMotion: "reduce",
   });
-  assert.deepEqual(await readPreferences(s.page), expected);
-  const inherited = await s.newContext();
-  assert.deepEqual(await readPreferences(await inherited.newPage()), expected);
-  const alternate = await s.newContext({
-    preferences: {
+  const site = createServer((req, res) => {
+    res
+      .writeHead(200, {
+        "Content-Type": "text/html",
+        "Cache-Control": "no-store",
+        "X-Test-Language": req.headers["accept-language"]?.split(",")[0] ?? "",
+      })
+      .end("<!doctype html><link rel=icon href=data:,>");
+  });
+  await new Promise((resolve) => site.listen(0, "127.0.0.1", resolve));
+  try {
+    async function verify(page, values) {
+      const blank = await readPreferences(page);
+      const response = await page.goto(
+        "http://127.0.0.1:" + site.address().port + "/",
+      );
+      assert.deepEqual(blank, values);
+      assert.deepEqual(await readPreferences(page), values);
+      assert.equal(await response.headerValue("x-test-language"), values[0]);
+    }
+    const main = s.page;
+    await verify(main, expected);
+    const alternate = {
       locale: "fr-FR",
+      timezoneId: "Europe/Paris",
       colorScheme: "light",
       reducedMotion: "no-preference",
-    },
-  });
-  assert.deepEqual(await readPreferences(await alternate.newPage()), [
-    "fr-FR",
-    "UTC",
-    false,
-    false,
-  ]);
-  await alternate.close();
-  await inherited.close();
+    };
+    for (const [preferences, values] of [
+      [alternate, ["fr-FR", "fr-FR", "Europe/Paris", false, false]],
+      [undefined, expected],
+    ]) {
+      const context = await s.newContext({ preferences });
+      try {
+        await verify(await context.newPage(), values);
+        assert.deepEqual(s.context.pages(), [main]);
+      } finally {
+        await context.close();
+      }
+    }
+  } finally {
+    site.close();
+    site.closeAllConnections();
+  }
   await checkContextProxies(s, expected);
   for (const [preferences, error] of [
     [{ args: ["--invalid"] }, /invalid_preferences/],
@@ -248,7 +346,8 @@ try {
   assert.deepEqual(temp.info.browsing, saved.browsing);
   assert.deepEqual(await readPreferences(temp.page), [
     "de-DE",
-    "Asia/Tokyo",
+    "de-DE",
+    "UTC",
     true,
     true,
   ]);
@@ -267,6 +366,7 @@ try {
   ]);
   assert.notEqual(next.info.instanceId, fixed.info.instanceId);
   await next.stop();
+  await checkInheritedProxy(client, id);
   assert.deepEqual(await client.call("/v1/instances"), []);
   assert.deepEqual(await client.detail(id), saved);
   await client.launch(id, { mode: "temporary" });
@@ -288,7 +388,8 @@ const failed = Client.local({ python: join(data, "missing-python") });
 await assert.rejects(failed.call("/v1/groups"), /driver_disconnected/);
 await failed.close();
 
-const server = createServer((req, res) => {
+const layoutRequests = [];
+const server = createServer(async (req, res) => {
   if (req.url === "/slow") return;
   if (req.url === "/bad") return res.end("bad response");
   if (req.headers["x-api-key"] !== "synthetic-credential")
@@ -296,6 +397,11 @@ const server = createServer((req, res) => {
       .writeHead(401)
       .end(JSON.stringify({ success: false, code: "unauthorized" }));
   res.setHeader("Content-Type", "application/json");
+  if (req.url === "/alldisplays" || req.url.startsWith("/windowbounds")) {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    layoutRequests.push([req.url, JSON.parse(body)]);
+  }
   res.end(
     JSON.stringify({
       success: true,
@@ -312,6 +418,23 @@ const remote = Client.remote(base, "synthetic-credential");
 try {
   assert(!inspect(remote).includes("synthetic-credential"));
   assert.deepEqual(await remote.call("/v1/health"), { ok: true });
+  const diagonal = {
+    type: "diagonal",
+    width: 600,
+    height: 360,
+    offsetX: -20,
+    offsetY: 20,
+    startX: 60,
+    ids: ["first", "second"],
+  };
+  await remote.displays();
+  await remote.arrangeWindows(diagonal);
+  await remote.arrangeWindows({ flexible: true, screenId: 1, seqlist: [] });
+  assert.deepEqual(layoutRequests, [
+    ["/alldisplays", {}],
+    ["/windowbounds", diagonal],
+    ["/windowbounds/flexable", { screenId: 1, seqlist: [] }],
+  ]);
   await assert.rejects(remote.call("/bad"), /invalid_response/);
   await assert.rejects(
     Client.remote(base, "invalid").call("/v1/groups"),

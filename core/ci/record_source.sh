@@ -2,11 +2,18 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Preserve the matching project source and upstream pins with a candidate.
 set -euo pipefail
-root="${BB_BUILD_ROOT:?}"
+root="$(cd "${BB_BUILD_ROOT:?}" && pwd)"
 out="$root/packages/source"
 mkdir -p "$out"
 cp "$root/src/LICENSE" "$out/LICENSE.chromium"
 cp LICENSE "$out/LICENSE.boringbrowser"
+# Non-official builds use a sample credits page. Generate the shipped notices.
+(
+  cd "$root/src"
+  export PATH="$root/depot_tools:$PATH" DEPOT_TOOLS_UPDATE=0
+  python3 tools/licenses/licenses.py credits --target-os=linux "$out/THIRD_PARTY_NOTICES.html"
+  test -s "$out/THIRD_PARTY_NOTICES.html"
+)
 cp "$root/report/args.gn" core/revisions.env "$out/"
 git archive --format=zip --prefix=BoringBrowser/ -o "$out/BoringBrowser-source.zip" HEAD
 {

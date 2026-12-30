@@ -49,7 +49,7 @@ const more = computed(() => [
   {
     key: "blockMedia",
     label: t("禁止音视频请求"),
-    hint: t("同时停用 HTTP 缓存。"),
+    hint: t("保留其他资源的 HTTP 缓存。"),
   },
   {
     key: "limitAutoplay",

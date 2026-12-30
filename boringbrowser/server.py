@@ -17,9 +17,10 @@ from aiohttp import (
     web,
 )
 
+from . import context_proxy
 from .api import API
 from .driver import Driver
-from .gateway import envelope
+from .gateway import desktop_mode, envelope
 from .gateway import frontend as frontend
 from .gateway import secret as secret
 from .gateway import tls as tls
@@ -169,10 +170,20 @@ class Relay:
                     await downstream.close(code=1008)
                     return downstream
 
+                auth = context_proxy.for_session(client, s)
+
                 async def pipe(source, dest):
                     async for msg in source:
                         if msg.type == WSMsgType.TEXT:
-                            await dest.send_str(msg.data)
+                            wire = msg.data
+                            if source is downstream:
+                                if auth is not None:
+                                    wire = auth.request(wire)
+                            else:
+                                if auth is not None:
+                                    await auth.response(wire)
+                                wire = context_proxy.clean_event(wire)
+                            await dest.send_str(wire)
                         elif msg.type == WSMsgType.BINARY:
                             await dest.send_bytes(msg.data)
 
@@ -187,6 +198,8 @@ class Relay:
                     for task in streams:
                         task.cancel()
                     await asyncio.gather(*streams, return_exceptions=True)
+                    if auth is not None:
+                        await auth.close()
                     s.connections.discard(downstream)
                     await downstream.close()
         return downstream
@@ -207,8 +220,14 @@ async def handle(api, path, body, scope, admin):
 
 
 def unix_app(api, keys):
+    desktop = getattr(api, "desktop", False)
+
     async def route(req):
         admin = req.headers.get("X-Internal-Admin") == "1"
+        if (desktop and admin) or desktop != (
+            req.headers.get("X-Internal-Desktop") == "1"
+        ):
+            raise web.HTTPForbidden()
         if req.path == "/v1/environments/account" and not (
             admin and req.headers.get("X-Internal-Verified") == "1"
         ):
@@ -232,6 +251,7 @@ def unix_app(api, keys):
 
 @asynccontextmanager
 async def supervise(root, sock, keys, port=8830, host="127.0.0.1", url=None):
+    desktop = desktop_mode(host, url)
     # The default socket lives under root. Create root privately before its children.
     private_dir(Path(root))
     path = Path(sock).absolute()
@@ -248,9 +268,9 @@ async def supervise(root, sock, keys, port=8830, host="127.0.0.1", url=None):
         check(grace > 0, "invalid_reconnect_timeout")
         async with (
             Relay(host, port, url) as relay,
-            Driver(root, idle_seconds=idle) as driver,
+            Driver(root, idle_seconds=idle, external_cdp=True) as driver,
         ):
-            api = API(driver, relay, grace)
+            api = API(driver, relay, grace, desktop=desktop)
             runner = web.AppRunner(unix_app(api, keys), access_log=None)
             await runner.setup()
             try:

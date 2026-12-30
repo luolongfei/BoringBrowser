@@ -33,7 +33,18 @@ def envelope(data=None, err=None):
     )
 
 
-def frontend(sock, static=None, password=None):
+def desktop_mode(host="127.0.0.1", url=None):
+    requested = os.getenv("BB_DESKTOP", "0")
+    if requested not in ("0", "1", ""):
+        raise ValueError("invalid_desktop_mode")
+    if requested != "1":
+        return False
+    if host != "127.0.0.1" or url:
+        raise ValueError("desktop_local_only")
+    return True
+
+
+def frontend(sock, static=None, password=None, *, desktop=False):
     admin = static is not None
     if admin:
         if not isinstance(password, str) or len(password) < 16:
@@ -58,6 +69,18 @@ def frontend(sock, static=None, password=None):
         headers = {"Content-Type": "application/json"}
         path = req.path
         payload = None
+        if desktop:
+            # Only this process can grant the local desktop capability. Ignore
+            # all client-supplied internal and forwarding headers.
+            local = req.transport and req.transport.get_extra_info("sockname")
+            if (
+                admin
+                or req.remote != "127.0.0.1"
+                or not local
+                or local[0] != "127.0.0.1"
+            ):
+                raise web.HTTPForbidden()
+            headers["X-Internal-Desktop"] = "1"
         if admin:
             if req.headers.get("X-BB-Request") != "1":
                 raise web.HTTPForbidden()
@@ -194,6 +217,7 @@ def start(admin, socket_path, host):
         socket_path,
         os.environ["BB_STATIC"] if admin else None,
         secret("BB_ADMIN_PASSWORD") if admin else None,
+        desktop=not admin and desktop_mode(host),
     )
     web.run_app(
         app,

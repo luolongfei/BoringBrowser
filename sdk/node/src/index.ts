@@ -23,8 +23,39 @@ export type Options = ContextOptions & {
   policy?: Policy;
   browsing?: Browsing;
   ignoreUrls?: boolean;
+  /** Omit to inherit the driver's desktop mode. */
+  headed?: boolean;
   /** Omit to inherit startup.waitMs. Zero fails immediately when busy. */
   waitMs?: number;
+};
+type Size = { width: number; height: number };
+type Rect = Size & { x: number; y: number };
+export type Display = {
+  id: number;
+  label: string;
+  bounds: Rect;
+  workArea: Rect;
+  size: Size;
+  workAreaSize: Size;
+  scaleFactor: number;
+  colorDepth: number;
+  internal: boolean;
+};
+export type LayoutOptions = {
+  ids?: string[];
+  seqlist?: number[];
+  screenId?: number;
+  orderBy?: "asc" | "desc";
+} & (
+  | { flexible: true }
+  | (Size & { flexible?: false; startX?: number; startY?: number } & (
+        | { type: "box"; col: number; spaceX?: number; spaceY?: number }
+        | { type: "diagonal"; offsetX: number; offsetY: number }
+      ))
+);
+export type WindowLayout = {
+  screenId: number;
+  windows: (Size & { id: string; left: number; top: number })[];
 };
 export type Startup = {
   cache?: "keep" | "resources" | "all";
@@ -62,6 +93,7 @@ export type ProfileInfo = Omit<Profile, "startupCookies"> & {
 export type Instance = {
   id: string;
   instanceId: string;
+  headed?: boolean;
   /** A single-use CDP ticket. Empty on an attached Session. */
   ws: string;
   mode: Mode;
@@ -355,7 +387,17 @@ export class Client {
       { ids, includeExtensionCache },
     );
   }
+  async displays() {
+    return this.call<Display[]>("/alldisplays");
+  }
+  async arrangeWindows({ flexible = false, ...options }: LayoutOptions) {
+    if (typeof flexible !== "boolean") throw new Error("invalid_request");
+    const path = flexible ? "/windowbounds/flexable" : "/windowbounds";
+    return this.call<WindowLayout>(path, options);
+  }
   async launch(id: string, options: Options = {}) {
+    if (options.headed !== undefined && typeof options.headed !== "boolean")
+      throw new Error("invalid_request");
     const { waitMs, ignoreUrls, ...rest } = options;
     const info = await this.call<Instance>("/v1/start", {
       ...rest,
