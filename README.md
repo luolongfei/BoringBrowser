@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="frontend/src/mark.svg" width="96" height="96" alt="BoringBrowser" />
+  <img src="frontend/src/mark.svg" width="96" height="96" alt="A marmot hugging a mouse pointer and rolling its eyes" />
   <h1>BoringBrowser</h1>
   <p><strong>Automate isolated Chromium sessions with Python, TypeScript or HTTP. Take over a running page from the web console.</strong></p>
 

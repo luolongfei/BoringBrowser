@@ -1,8 +1,27 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-label="BoringBrowser">
-  <circle cx="48" cy="48" r="45" fill="#2563eb"/>
-  <g fill="#fff">
-    <circle cx="32" cy="39" r="5"/>
-    <circle cx="64" cy="39" r="5"/>
-    <rect x="28" y="59" width="40" height="7" rx="3.5"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" role="img" aria-label="BoringBrowser · 土拨鼠 · 抱紧光标">
+  <!-- SPDX-License-Identifier: GPL-3.0-only -->
+  <style>
+    @media (max-width: 56px) { .marmot { stroke-width: 4.6 } }
+    @media (max-width: 32px) { .marmot { stroke-width: 6 } }
+    @media (max-width: 21px) { .marmot { stroke-width: 8 } .marmot ellipse { stroke: #000; stroke-width: 3 } }
+    @media (max-width: 36px) { .fine { display: none } }
+  </style>
+  <g class="marmot" fill="#fff" stroke="#000" stroke-width="3.1" stroke-linecap="round" stroke-linejoin="round">
+    <path fill="#fff" d="M64 164C42 180 62 192 78 174M128 170C132 188 159 191 154 179L146 166"/>
+    <path fill="#fff" d="M51.45 44.69C32 64 33 122 43 153Q51 182 108 179C174 174 187 140 171.42 60.43C193.61 52.07 180.77 25.3 162.94 39.24Q110.42 15.66 66.54 28.41C48.89 8.1 36.18 37.78 51.45 44.69Z"/>
+    <path fill="none" d="M53.05 39.85Q55.77 34.14 63.46 37.1M161.72 49.16Q168.05 46.91 170.17 54.23"/>
+    <g transform="translate(111 52) rotate(7)">
+      <g transform="translate(-100 -46)">
+        <path fill="#fff" d="M101 46C99 64 89 75 71 74 55 73 45 60 46 44 47 26 61 17 74 17 91 17 103 31 101 46ZM101 46C103 28 113 17 130 17 146 17 156 31 155 46 154 66 142 75 127 74 110 73 99 61 101 46Z"/>
+        <ellipse fill="#000" stroke="none" cx="76" cy="23" rx="6.7" ry="7.1"/>
+        <ellipse fill="#000" stroke="none" cx="130" cy="23" rx="6.7" ry="7.1"/>
+        <ellipse fill="#000" stroke="none" cx="100" cy="74" rx="8" ry="4.6"/>
+        <path fill="none" d="M85 88Q99 85 115 88M95 88 96 97 106 97 107 88"/>
+      </g>
+    </g>
+    <path fill="#fff" d="M12 67L121 130 82 139 108 176 88 189 63 148 38 171Z"/>
+    <path fill="#fff" d="M19 116C12 100 33 95 41 109Q49 121 34 123 24 125 19 116Z"/>
+    <path fill="#fff" d="M129 107C109 130 91 106 80 118Q66 140 106 145 142 146 151 117"/>
+    <path fill="none" class="fine" stroke-width="2.5" d="m37 110-6 3m8 3-6 2m50 5 6 2m-8 5 6 1"/>
   </g>
 </svg>

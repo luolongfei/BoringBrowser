@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="frontend/src/mark.svg" width="96" height="96" alt="BoringBrowser" />
+  <img src="frontend/src/mark.svg" width="96" height="96" alt="抱着滑鼠指標翻白眼的土撥鼠" />
   <h1>BoringBrowser</h1>
   <p><strong>無聊瀏覽器支援以 Python、TypeScript 或 HTTP 控制獨立的 Chromium 實例，亦可透過網頁後台接管頁面。</strong></p>
 

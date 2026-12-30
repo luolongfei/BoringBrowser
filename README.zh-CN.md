@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="frontend/src/mark.svg" width="96" height="96" alt="BoringBrowser" />
+  <img src="frontend/src/mark.svg" width="96" height="96" alt="抱着鼠标指针翻白眼的土拨鼠" />
   <h1>BoringBrowser</h1>
   <p><strong>无聊浏览器支持用 Python、TypeScript 或 HTTP 控制独立的 Chromium 实例，也可以从 Web 后台接管页面。</strong></p>
 

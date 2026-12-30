@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="frontend/src/mark.svg" width="96" height="96" alt="BoringBrowser" />
+  <img src="frontend/src/mark.svg" width="96" height="96" alt="マウスポインターを抱えて退屈そうに上を向くマーモット" />
   <h1>BoringBrowser</h1>
   <p><strong>Python、TypeScript、HTTP で独立した Chromium セッションを自動操作。必要なときは Web コンソールからページの操作を引き継げます。</strong></p>
 

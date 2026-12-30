@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="frontend/src/mark.svg" width="96" height="96" alt="BoringBrowser" />
+  <img src="frontend/src/mark.svg" width="96" height="96" alt="마우스 포인터를 끌어안고 지루한 듯 눈을 위로 굴리는 마멋" />
   <h1>BoringBrowser</h1>
   <p><strong>Python, TypeScript 또는 HTTP로 서로 격리된 Chromium 세션을 자동화하세요. 필요할 때는 웹 콘솔에서 페이지 제어권을 넘겨받을 수 있습니다.</strong></p>
 
