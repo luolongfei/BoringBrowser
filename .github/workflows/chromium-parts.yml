@@ -1,6 +1,11 @@
 name: Chromium Linux partitioned build
 on:
   workflow_dispatch:
+    inputs:
+      seed_run:
+        description: "Optional completed run ID with a matching common cache on main"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -25,10 +30,12 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Check repository cache allocation and graph tests
         id: quota
         env:
           GH_TOKEN: ${{ github.token }}
+          BB_SEED_RUN: ${{ inputs.seed_run }}
         run: |
           python3 -m unittest discover -s core/ci
           python3 core/ci/parts.py quota
@@ -38,6 +45,8 @@ jobs:
           BB_PREFIX: ${{ steps.quota.outputs.prefix }}
           BB_BUDGET: ${{ steps.quota.outputs.budget }}
           BB_PART: common
+          BB_SEED_PREFIX: ${{ steps.quota.outputs.seed_prefix }}
+          BB_SEED_REVISION: ${{ steps.quota.outputs.seed_revision }}
 
   objects:
     needs: common

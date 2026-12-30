@@ -10,6 +10,13 @@ outputs:
 runs:
   using: composite
   steps:
+    - uses: ./core/ci/cache-part
+      if: env.BB_PART == 'common' && env.BB_SEED_PREFIX != ''
+      env:
+        BB_PREFIX: ${{ env.BB_SEED_PREFIX }}
+      with:
+        operation: restore
+        part: common
     - uses: ./core/ci/prepare
     - name: Select targets
       id: select

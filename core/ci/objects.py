@@ -10,8 +10,8 @@ import sys
 from pathlib import Path
 from typing import NamedTuple
 
-INPUTS = "inputs implicit_inputs order_only_inputs validation_inputs".split()
-OUTPUTS = "extra_outputs implicit_outputs".split()
+INPUTS = ["inputs", "implicit_inputs", "order_only_inputs", "validation_inputs"]
+OUTPUTS = ["extra_outputs", "implicit_outputs"]
 # Only literal, generated object names can enter a Ninja phony target.
 SAFE_OBJECT = re.compile(r"obj/[\w+.-]+(?:/[\w+.-]+)*\.o", re.ASCII)
 
@@ -20,6 +20,12 @@ class Partition(NamedTuple):
     objects: list[str]
     common: list[str]
     leaves: list[str]
+
+    @property
+    def deferred(self):
+        warm = set(self.common)
+        warm.update(self.leaves)
+        return [name for name in self.objects if name not in warm]
 
     def select(self, part):
         if part == "common":
@@ -57,7 +63,7 @@ def demand(dependencies, seeds):
     return consumers
 
 
-def write_plan(path, groups, dependencies, count=8):
+def write_plan(path, groups, dependencies, count=8, *, defer_above=None):
     ids = {name: i for i, name in enumerate(groups.objects)}
     mask = demand(
         dependencies, {ids[x]: 1 << (i % count) for i, x in enumerate(groups.leaves)}
@@ -73,22 +79,116 @@ def write_plan(path, groups, dependencies, count=8):
         ],
     }
     print(json.dumps(stats))
+    plan = {
+        "version": 1,
+        "objects": groups.objects,
+        "common": [ids[x] for x in groups.common],
+        "deps": dependencies,
+        "stats": stats,
+    }
+    if defer_above is not None:
+        plan["defer_above"] = defer_above
+        plan["deferred"] = [ids[x] for x in groups.deferred]
     with gzip.open(path, "wt", encoding="utf-8", compresslevel=4) as out:
-        json.dump(
-            dict(
-                version=1,
-                objects=groups.objects,
-                common=[ids[x] for x in groups.common],
-                deps=dependencies,
-                stats=stats,
-            ),
-            out,
-            separators=(",", ":"),
-        )
+        json.dump(plan, out, separators=(",", ":"))
     return stats
 
 
-def partition(lines, root="chrome", *, plan=None):
+def components(dependencies, count):
+    """Tarjan's algorithm, dependencies first. Only start at cacheable objects."""
+    # Zero means unseen, positive means on the stack, -1 means complete.
+    rank = [0] * len(dependencies)
+    low = rank.copy()
+    active = []
+    serial = 0
+    for start in range(count):
+        if rank[start]:
+            continue
+        frames = [(start, iter(dependencies[start]))]
+        while frames:
+            node, inputs = frames[-1]
+            if not rank[node]:
+                serial += 1
+                rank[node] = low[node] = serial
+                active.append(node)
+            for dep in inputs:
+                if not rank[dep]:
+                    frames.append((dep, iter(dependencies[dep])))
+                    break
+                if 0 < rank[dep] < low[node]:
+                    low[node] = rank[dep]
+            else:
+                frames.pop()
+                if frames:
+                    parent = frames[-1][0]
+                    low[parent] = min(low[parent], low[node])
+                if low[node] == rank[node]:
+                    group = []
+                    while True:
+                        member = active.pop()
+                        rank[member] = -1
+                        group.append(member)
+                        if member == node:
+                            break
+                    yield group
+
+
+def bounded_partition(objects, dependencies, limit):
+    """Defer costly roots to the full build, never remove their dependencies."""
+    if limit < 0:
+        raise ValueError("negative dependency limit")
+    count = len(objects)
+    masks = [None] * len(dependencies)
+    unique = {}
+    deferred = bytearray(count)
+    common = 0
+    for group in components(dependencies, count):
+        members = [i for i in group if i < count]
+        bits = 0
+        for node in group:
+            for dep in dependencies[node]:
+                mask = masks[dep]
+                if mask is None:  # Internal edge of this component.
+                    continue
+                if mask == -1:
+                    bits = -1
+                    break
+                bits |= mask
+                if dep < count:
+                    bits |= 1 << dep
+            if bits == -1:
+                break
+        # Each object reaches the same external objects and all its peers.
+        # A consumer of an over-limit component must also exceed the limit.
+        if bits == -1 or bits.bit_count() + max(0, len(members) - 1) > limit:
+            bits = -1
+            for i in members:
+                deferred[i] = 1
+        else:
+            if members:
+                common |= bits
+            # Share identical masks across translation units. A singleton's
+            # own bit is added by its consumer, avoiding a large mask per leaf.
+            if len(group) > 1:
+                for i in members:
+                    bits |= 1 << i
+                if len(members) > 1:
+                    common |= bits
+            bits = unique.setdefault(bits, bits)
+        for node in group:
+            masks[node] = bits
+
+    # Test one byte per candidate instead of shifting a graph-sized mask.
+    shared_bits = common.to_bytes((count + 7) // 8, "little")
+    shared, leaves = [], []
+    for i, name in enumerate(objects):
+        if not deferred[i]:
+            is_shared = shared_bits[i // 8] & (1 << (i % 8))
+            (shared if is_shared else leaves).append(name)
+    return Partition(objects, shared, leaves)
+
+
+def partition(lines, root="chrome", *, plan=None, defer_above=None):
     edges = {}
     candidates = set()
     for line in lines:
@@ -119,10 +219,20 @@ def partition(lines, root="chrome", *, plan=None):
     found = sorted(visited & candidates)
     if not found:
         raise ValueError("no cacheable objects in target")
-    if plan is not None:
+    if plan is not None or defer_above is not None:
         deps = topology(edges, found, visited)
     del visited, candidates
+    if defer_above is None:
+        result = original_partition(found, edges)
+    else:
+        del edges
+        result = bounded_partition(found, deps, defer_above)
+    if plan is not None:
+        write_plan(plan, result, deps, defer_above=defer_above)
+    return result
 
+
+def original_partition(found, edges):
     # Start at objects, never at unrelated siblings under the build root.
     # Each node has one originating object, then None if a second reaches it.
     # A self-cycle keeps its first owner. Each edge is visited at most twice.
@@ -143,10 +253,7 @@ def partition(lines, root="chrome", *, plan=None):
             pending.append(dep)
     common = [name for name in found if owners[name] is None]
     leaves = [name for name in found if owners[name] is not None]
-    result = Partition(found, common, leaves)
-    if plan is not None:
-        write_plan(plan, result, deps)
-    return result
+    return Partition(found, common, leaves)
 
 
 def cached_objects(lines, root="chrome"):
@@ -187,29 +294,44 @@ def main():
     parser.add_argument("--out", type=Path, default=Path("out/BB"))
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument(
+        "--defer-above",
+        type=int,
+        help="Leave objects with more than N distinct transitive object dependencies for the full build",
+        metavar="N",
+    )
+    parser.add_argument(
         "--plan",
         action="store_true",
         help="Record the anonymous dependency graph and shard demand",
     )
     args = parser.parse_args()
+    if args.defer_above is not None and args.defer_above < 0:
+        parser.error("--defer-above must be nonnegative")
     args.report.mkdir(exist_ok=True, parents=True)
     groups = partition(
-        sys.stdin, plan=args.report / "plan.json.gz" if args.plan else None
+        sys.stdin,
+        plan=args.report / "plan.json.gz" if args.plan else None,
+        defer_above=args.defer_above,
     )
     chosen = groups.select(args.part)
-    summary = dict(
-        total=len(groups.objects),
-        common=len(groups.common),
-        leaves=len(groups.leaves),
-        selected=len(chosen),
-    )
+    summary = {
+        "total": len(groups.objects),
+        "common": len(groups.common),
+        "leaves": len(groups.leaves),
+        "selected": len(chosen),
+    }
+    names = ["common", *groups.common, "leaves", *groups.leaves]
+    if args.defer_above is not None:
+        deferred = groups.deferred
+        summary["deferred"] = len(deferred)
+        names.extend(["deferred", *deferred])
     digest = fingerprint(groups.objects)
     print(
         f"{len(groups.objects)} eligible objects, {len(chosen)} selected, set {digest}"
     )
     (args.report / "summary.json").write_text(json.dumps(summary) + "\n")
     (args.report / "objects.sha256").write_text(digest + "\n")
-    layout = fingerprint(["common", *groups.common, "leaves", *groups.leaves])
+    layout = fingerprint(names)
     (args.report / "partition.sha256").write_text(layout + "\n")
     (args.report / "targets.txt").write_text("".join(name + "\n" for name in chosen))
     manifest = args.out / "bb-shard.ninja"

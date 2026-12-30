@@ -33,6 +33,93 @@ def allocation(reported, live):
     return LIMIT - math.ceil(used / MB)
 
 
+def seed_identity(run, source, repo):
+    """Only accept earlier main-branch builds of this repository's manual workflow."""
+    revision = run.get("head_sha", "")
+    attempt = run.get("run_attempt")
+    if not (
+        str(run.get("id")) == source
+        and run.get("path") == ".github/workflows/chromium-parts.yml"
+        and run.get("head_branch") == "main"
+        and run.get("event") == "workflow_dispatch"
+        and run.get("status") == "completed"
+        and (run.get("head_repository") or {}).get("full_name") == repo
+        and type(attempt) is int
+        and attempt > 0
+        and re.fullmatch(r"[0-9a-f]{40}", revision)
+    ):
+        raise ValueError("Untrusted or incomplete cache source")
+    return revision, f"bb-linux-v1-{source}-{attempt}"
+
+
+def seed(source, keys):
+    if not re.fullmatch("[1-9][0-9]{0,19}", source):
+        raise ValueError("Expected a workflow run number")
+    repo = os.environ["GITHUB_REPOSITORY"]
+    run = json.loads(
+        subprocess.check_output(["gh", "api", f"repos/{repo}/actions/runs/{source}"])
+    )
+    revision, prefix = seed_identity(run, source, repo)
+    if f"{prefix}-common" not in keys:
+        raise ValueError("Prior common cache unavailable")
+    # Require the same Chromium, depot_tools, GN flags, patches and build steps.
+    subprocess.run(["git", "merge-base", "--is-ancestor", revision, "HEAD"], check=True)
+    subprocess.run(
+        [
+            "git",
+            "diff",
+            "--exit-code",
+            "--quiet",
+            revision,
+            "HEAD",
+            "--",
+            "core/args.gn",
+            "core/build.sh",
+            "core/revisions.env",
+            "core/patches",
+            "core/ci/prepare",
+        ],
+        check=True,
+    )
+    # Compare the restored cache against the original job's independent report.
+    subprocess.run(
+        [
+            "gh",
+            "run",
+            "download",
+            source,
+            "--repo",
+            repo,
+            "--name",
+            "chromium-report-common",
+            "--dir",
+            str(Path(os.environ["RUNNER_TEMP"]) / "bb-seed"),
+        ],
+        check=True,
+    )
+    emit("seed_prefix", prefix)
+    emit("seed_revision", revision)
+
+
+def import_seed(base, revision):
+    # A different partition may use the same objects. The final link still
+    # resolves every edge on a fresh checkout through ccache's content checks.
+    old = base.parent / "bb-seed"
+    report = old / "chromium" / "report"
+    current = Path(os.environ["BB_BUILD_ROOT"]) / "report"
+    graph = (report / "partition.sha256").read_text().strip()
+    if not re.fullmatch(r"[a-f0-9]{40}", revision):
+        raise ValueError("Invalid seed revision")
+    for name in ("objects.sha256", "args.gn"):
+        original = (report / name).read_bytes()
+        if not original or original != (current / name).read_bytes():
+            raise ValueError("Changed seed inputs: " + name)
+    expected = (old / "bb-parts" / "common" / "index.json").read_bytes()
+    if expected != (base / "common" / "index.json").read_bytes():
+        raise ValueError("Seed cache does not match its build report")
+    verify(base, graph, "common", revision=revision)
+
+
 def quota():
     api = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions"
     reported = json.loads(subprocess.check_output(["gh", "api", f"{api}/cache/usage"]))
@@ -45,6 +132,16 @@ def quota():
         item["size_in_bytes"] for page in pages for item in page["actions_caches"]
     )
     emit("budget", allocation(reported["active_caches_size_in_bytes"], live))
+    if source := os.environ.get("BB_SEED_RUN"):
+        seed(
+            source,
+            {
+                item["key"]
+                for page in pages
+                for item in page["actions_caches"]
+                if item["ref"] == "refs/heads/main"
+            },
+        )
     emit(
         "prefix",
         f"bb-linux-v1-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}",
@@ -131,9 +228,11 @@ def seal(base, graph, name, available):
         emit("leaf_mb", (available - math.ceil(info["bytes"] / MB)) // SHARDS)
 
 
-def verify(base, graph, name):
+def verify(base, graph, name, *, revision=None):
     meta = json.loads((base / name / "index.json").read_text())
     expected = identity(graph, name)
+    if revision is not None:
+        expected["revision"] = revision
     data = base / name / "data"
     info = measure(data)
     if meta != {**expected, **info} or not info["files"]:
@@ -148,7 +247,11 @@ def configure(base, graph, name):
     identity(graph, name)
     paths = [] if name == "common" else [verify(base, graph, "common")]
     data = base / name / "data"
-    data.mkdir(parents=True, exist_ok=False)
+    source = os.environ.get("BB_SEED_REVISION") if name == "common" else None
+    if source:
+        import_seed(base, source)
+    else:
+        data.mkdir(parents=True, exist_ok=False)
     return " ".join([*paths, backend(data)])
 
 

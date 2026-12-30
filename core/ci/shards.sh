@@ -12,7 +12,7 @@ case "${1:?select or warm}" in
       link) target=0/1 ;;
       *) exit 2 ;;
     esac
-    siso query graph -C out/BB | python3 "$here/objects.py" "$target" --report "$report"
+    siso query graph -C out/BB | python3 "$here/objects.py" "$target" --report "$report" --defer-above 1024
     graph=$(cat "$report/partition.sha256")
     if [[ "$BB_PART" != common ]]; then test "$graph" = "${BB_GRAPH:?}"; fi
     echo "BB_GRAPH=$graph" >> "$GITHUB_ENV"

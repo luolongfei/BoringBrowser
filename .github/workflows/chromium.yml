@@ -45,7 +45,7 @@ jobs:
           cd "$BB_BUILD_ROOT/src"
           report="$BB_BUILD_ROOT/report"
           gn desc out/BB //chrome/installer/linux:stable_deb outputs > "$report/package-target.txt"
-          siso query graph -C out/BB | python3 "$project/core/ci/objects.py" 0/1 --report "$report" --plan | tee -a "$GITHUB_STEP_SUMMARY"
+          siso query graph -C out/BB | python3 "$project/core/ci/objects.py" 0/1 --report "$report" --defer-above 1024 --plan | tee -a "$GITHUB_STEP_SUMMARY"
           cat "$report/package-target.txt" "$report/summary.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Compile the experimental object and verify rollback
         if: inputs.probe
