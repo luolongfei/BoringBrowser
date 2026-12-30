@@ -1,6 +1,13 @@
 <script setup lang="ts">
 const confirm = (message: string) => window.confirm(message);
-import { computed, ref, onMounted, onBeforeUnmount, watch } from "vue";
+import {
+  computed,
+  ref,
+  nextTick,
+  onMounted,
+  onBeforeUnmount,
+  watch,
+} from "vue";
 import {
   PhSmileyMeh,
   PhBrowsers,
@@ -27,12 +34,14 @@ import {
 } from "@phosphor-icons/vue";
 import {
   api,
+  ApiError,
   modes,
   policies,
   type Env,
   type Group,
   type Mode,
   type Policy,
+  type WebPreferences,
 } from "./api";
 import Viewer from "./Viewer.vue";
 const auth = ref(false),
@@ -143,8 +152,24 @@ onBeforeUnmount(() => {
   clearInterval(timer);
   window.removeEventListener("signed-out", signOut);
 });
+function preferences(e?: Env): WebPreferences {
+  return {
+    locale: e?.locale ?? "",
+    timezoneId: e?.timezoneId ?? "",
+    colorScheme: e?.colorScheme ?? "system",
+    reducedMotion: e?.reducedMotion ?? "system",
+  };
+}
+const preferenceErrors: Record<string, keyof WebPreferences> = {
+  invalid_locale: "locale",
+  invalid_timezone: "timezoneId",
+  invalid_color_scheme: "colorScheme",
+  invalid_reduced_motion: "reducedMotion",
+  invalid_preferences: "locale",
+};
 function empty() {
   return {
+    ...preferences(),
     name: "",
     groupId: group.value || "default",
     mode: "persistent" as Mode,
@@ -163,6 +188,25 @@ const draft = ref(empty()),
   cookies = ref(""),
   context = ref("default"),
   confirmClear = ref(false);
+const commonZones = [
+  "UTC",
+  "Asia/Shanghai",
+  "Asia/Tokyo",
+  "Europe/London",
+  "America/New_York",
+];
+const allZones = computed(() =>
+  Intl.supportedValuesOf
+    ? ["UTC", ...Intl.supportedValuesOf("timeZone")]
+    : commonZones,
+);
+const timeZones = computed(() => {
+  const query = draft.value.timezoneId.trim().toLowerCase();
+  if (!query) return commonZones;
+  return allZones.value
+    .filter((zone) => zone.toLowerCase().includes(query))
+    .slice(0, 20);
+});
 const effective = computed(() =>
   draft.value.policy === "auto"
     ? draft.value.mode === "temporary"
@@ -177,6 +221,7 @@ function edit(e?: Env) {
   draft.value = e
     ? {
         ...empty(),
+        ...preferences(e),
         name: e.name,
         groupId: e.groupId,
         mode: e.mode,
@@ -203,6 +248,12 @@ async function save() {
     pass,
     keep,
   } = draft.value;
+  if (!name.trim()) {
+    tab.value = "基础设置";
+    await nextTick();
+    document.getElementById("env-name")?.focus();
+    throw new Error("请填写环境名称。");
+  }
   const fields: Record<string, unknown> = {
     name: name.trim(),
     groupId,
@@ -213,11 +264,29 @@ async function save() {
     urls: urls.trim() ? urls.trim().split(/\s+/) : [],
   };
   if (selected.value) fields.id = selected.value.id;
+  // Omit untouched preferences, including defaults absent on older profiles.
+  const saved = preferences(selected.value);
+  for (const key of Object.keys(saved) as (keyof WebPreferences)[]) {
+    const value = draft.value[key].trim();
+    if (!selected.value || value !== saved[key]) fields[key] = value;
+  }
   if (!keep || !selected.value?.proxy)
     fields.proxy = server.trim()
       ? { server: server.trim(), username: user, password: pass }
       : null;
-  await api("v1/environments/" + (selected.value ? "edit" : "create"), fields);
+  try {
+    await api(
+      "v1/environments/" + (selected.value ? "edit" : "create"),
+      fields,
+    );
+  } catch (err) {
+    if (err instanceof ApiError && preferenceErrors[err.code]) {
+      tab.value = "网页偏好";
+      await nextTick();
+      document.getElementById(preferenceErrors[err.code])?.focus();
+    }
+    throw err;
+  }
   close();
 }
 function show(e: Env, key: string) {
@@ -547,10 +616,11 @@ function state(e: Env) {
         class="dialog"
         role="dialog"
         aria-modal="true"
+        aria-labelledby="dialog-title"
         :class="{ wide: modal === 'view', editor: modal === 'edit' }"
       >
         <div class="bar">
-          <h2>
+          <h2 id="dialog-title">
             {{
               modal === "edit"
                 ? selected
@@ -572,11 +642,12 @@ function state(e: Env) {
         </div>
         <p v-if="error" role="alert" class="danger">{{ error }}</p>
         <form v-if="modal === 'edit'" @submit.prevent="run(save)">
-          <nav class="tabs">
+          <nav class="tabs" aria-label="环境设置">
             <button
-              v-for="n in ['基础设置', '代理设置', '指纹设置']"
+              v-for="n in ['基础设置', '代理设置', '指纹设置', '网页偏好']"
               :key="n"
               type="button"
+              :aria-pressed="tab === n"
               :class="{ chosen: tab === n }"
               @click="tab = n"
             >
@@ -586,6 +657,7 @@ function state(e: Env) {
           <div class="fields" v-if="tab === '基础设置'">
             <label
               >环境名称<input
+                id="env-name"
                 v-model="draft.name"
                 placeholder="例如，网页回归测试"
                 maxlength="100"
@@ -647,6 +719,78 @@ function state(e: Env) {
                   : "留空表示直连。代理用户名和密码需同时填写。"
               }}
             </p>
+          </div>
+          <div v-else-if="tab === '网页偏好'" class="fields">
+            <label for="locale"
+              >语言和地区
+              <input
+                id="locale"
+                v-model="draft.locale"
+                list="locales"
+                autocomplete="off"
+                autocapitalize="none"
+                spellcheck="false"
+                aria-describedby="region-help"
+                placeholder="如 zh-CN 或 en-US"
+              />
+            </label>
+            <datalist id="locales">
+              <option value="zh-CN">简体中文</option>
+              <option value="zh-TW">繁体中文</option>
+              <option value="en-US">英语（美国）</option>
+              <option value="en-GB">英语（英国）</option>
+              <option value="ja-JP">日语</option>
+              <option value="ko-KR">韩语</option>
+              <option value="fr-FR">法语</option>
+              <option value="de-DE">德语</option>
+            </datalist>
+            <label for="timezoneId"
+              >时区（IANA）
+              <input
+                id="timezoneId"
+                v-model="draft.timezoneId"
+                list="time-zones"
+                maxlength="128"
+                autocomplete="off"
+                autocapitalize="none"
+                spellcheck="false"
+                aria-describedby="region-help"
+                placeholder="如 Asia/Shanghai"
+              />
+            </label>
+            <datalist id="time-zones">
+              <option v-for="zone in timeZones" :key="zone" :value="zone" />
+            </datalist>
+            <div class="preference">
+              <label for="colorScheme">网页配色</label>
+              <select id="colorScheme" v-model="draft.colorScheme">
+                <option
+                  v-for="[value, label] in themeOptions"
+                  :key="value"
+                  :value="value"
+                >
+                  {{ label }}
+                </option>
+              </select>
+            </div>
+            <div class="preference">
+              <label for="reducedMotion">动态效果</label>
+              <select id="reducedMotion" v-model="draft.reducedMotion">
+                <option value="system">跟随系统</option>
+                <option value="reduce">减少动态效果</option>
+                <option value="no-preference">无偏好</option>
+              </select>
+            </div>
+            <p id="region-help" class="note full">
+              <PhInfo />语言和时区留空时跟随浏览器所在系统。网页偏好在下次启动该环境时生效。
+            </p>
+            <button
+              type="button"
+              class="soft full"
+              @click="Object.assign(draft, preferences())"
+            >
+              恢复网页偏好默认值
+            </button>
           </div>
           <div v-else class="fields">
             <label class="full"

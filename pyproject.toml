@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "boringbrowser"
-version = "0.1.0"
+version = "0.2.0"
 description = "Independent Chromium sessions for authorized browser testing"
 requires-python = ">=3.11"
 license = "GPL-3.0-only"
-dependencies = ["playwright>=1.56,<2", "aiohttp>=3.12,<4", "cryptography>=45"]
+dependencies = ["playwright>=1.60,<2", "aiohttp>=3.12,<4", "cryptography>=45"]
 
 [project.optional-dependencies]
 test = ["pytest>=8", "pytest-asyncio>=1", "ruff>=0.12"]

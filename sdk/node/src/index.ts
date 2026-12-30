@@ -6,13 +6,22 @@ import { chromium, type Browser, type BrowserContext } from "playwright-core";
 export type Mode = "temporary" | "persistent" | "resident";
 export type Policy = "auto" | "fixed" | "random";
 export type Proxy = { server: string; username?: string; password?: string };
-export type Options = {
+export type Preferences = {
+  locale: string;
+  timezoneId: string;
+  colorScheme: "system" | "light" | "dark";
+  reducedMotion: "system" | "reduce" | "no-preference";
+};
+export type ContextOptions = {
+  proxy?: Proxy;
+  preferences?: Partial<Preferences>;
+};
+export type Options = ContextOptions & {
   mode?: Mode;
   policy?: Policy;
-  proxy?: Proxy;
   waitMs?: number;
 };
-export type Profile = {
+export type Profile = Partial<Preferences> & {
   name: string;
   groupId?: string;
   remark?: string;
@@ -30,6 +39,8 @@ export type Instance = {
   mode: Mode;
   policy: Policy;
   size: [number, number];
+  /** Absent on older drivers. */
+  preferences?: Preferences;
 };
 type Payload = Record<string, unknown>;
 type Envelope = { success: boolean; data: unknown; code?: string };
@@ -37,6 +48,64 @@ type Job = {
   resolve: (r: Envelope) => void;
   reject: (reason: Error) => void;
 };
+
+const defaults: Preferences = {
+  locale: "",
+  timezoneId: "",
+  colorScheme: "system",
+  reducedMotion: "system",
+};
+
+function contextPreferences(
+  base: Preferences,
+  changes: Partial<Preferences> = {},
+) {
+  // Context creation is local to Playwright and skips driver-side validation.
+  if (
+    !changes ||
+    typeof changes !== "object" ||
+    Array.isArray(changes) ||
+    Object.keys(changes).some((key) => !Object.hasOwn(defaults, key))
+  ) {
+    throw new Error("invalid_preferences");
+  }
+  const {
+    locale = base.locale,
+    timezoneId = base.timezoneId,
+    colorScheme = base.colorScheme,
+    reducedMotion = base.reducedMotion,
+  } = changes;
+  if (
+    typeof locale !== "string" ||
+    (locale &&
+      !/^[a-z]{2,3}(?:-[a-z]{4})?(?:-[a-z]{2}|-[0-9]{3})?$/i.test(locale))
+  )
+    throw new Error("invalid_locale");
+  if (
+    typeof timezoneId !== "string" ||
+    timezoneId.length > 128 ||
+    (timezoneId &&
+      !/^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)*$/.test(timezoneId))
+  )
+    throw new Error("invalid_timezone");
+  if (timezoneId) {
+    try {
+      new Intl.DateTimeFormat("en", { timeZone: timezoneId });
+    } catch {
+      throw new Error("invalid_timezone");
+    }
+  }
+  if (!["system", "light", "dark"].includes(colorScheme))
+    throw new Error("invalid_color_scheme");
+  if (!["system", "reduce", "no-preference"].includes(reducedMotion))
+    throw new Error("invalid_reduced_motion");
+  return {
+    locale: locale ? Intl.getCanonicalLocales(locale)[0] : undefined,
+    timezoneId: timezoneId || undefined,
+    colorScheme: colorScheme === "system" ? null : colorScheme,
+    reducedMotion: reducedMotion === "system" ? null : reducedMotion,
+  };
+}
 
 function deadline(value: number) {
   if (!Number.isSafeInteger(value) || value < 1 || value > 2_000_000_000)
@@ -204,11 +273,22 @@ export class Client {
       options,
     );
   }
+  async edit(id: string, changes: Partial<Profile>) {
+    return this.call<Profile & { id: string }>("/v1/environments/edit", {
+      ...changes,
+      id,
+    });
+  }
+  async detail(id: string) {
+    return this.call<Profile & { id: string }>("/v1/environments/detail", {
+      id,
+    });
+  }
   async launch(id: string, options: Options = {}) {
     const { waitMs, ...rest } = options;
     const info = await this.call<Instance>("/v1/start", {
-      id,
       ...rest,
+      id,
       wait_ms: waitMs ?? 0,
     });
     try {
@@ -248,7 +328,7 @@ export class Session {
   readonly context: BrowserContext;
   private constructor(
     private client: Client,
-    readonly info: Instance,
+    readonly info: Instance & { preferences: Preferences },
     private browser: Browser,
   ) {
     this.context = browser.contexts()[0];
@@ -256,7 +336,11 @@ export class Session {
   static async attach(client: Client, info: Instance) {
     let browser: Browser;
     try {
-      browser = await chromium.connectOverCDP(info.ws, { timeout: 30000 });
+      // A default CDP attachment would replace the driver's media settings.
+      browser = await chromium.connectOverCDP(info.ws, {
+        timeout: 30000,
+        noDefaults: true,
+      });
     } catch {
       // Playwright errors can contain the full URL, including the ticket.
       throw new Error("cdp_connect_failed");
@@ -265,7 +349,8 @@ export class Session {
       await browser.close().catch(() => {});
       throw new Error("missing_context");
     }
-    return new Session(client, { ...info, ws: "" }, browser);
+    const preferences = { ...defaults, ...info.preferences };
+    return new Session(client, { ...info, preferences, ws: "" }, browser);
   }
   private ref() {
     return { id: this.info.id, instanceId: this.info.instanceId };
@@ -273,7 +358,14 @@ export class Session {
   get page() {
     return this.context.pages()[0];
   }
-  async newContext(proxy?: Proxy) {
+  async newContext(options: Proxy | ContextOptions = {}) {
+    const settings: ContextOptions =
+      "server" in options ? { proxy: options } : options;
+    const preferences = contextPreferences(
+      this.info.preferences,
+      settings.preferences,
+    );
+    let { proxy } = settings;
     let routeId: string | undefined;
     if (proxy?.server.startsWith("socks5:") && proxy?.username) {
       const route = await this.client.call<Proxy & { routeId?: string }>(
@@ -294,6 +386,7 @@ export class Session {
       const context = await this.browser.newContext({
         proxy,
         viewport: { width, height },
+        ...preferences,
       });
       if (routeId) context.once("close", release);
       return context;

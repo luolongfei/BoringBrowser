@@ -61,7 +61,9 @@ def test_stack(compose, key, password):
         env = post(api, "/v1/environments/create", name="CI", mode="resident")
         window = post(api, "/browser/open", id=env["id"])
         require(window["ws"].startswith("ws://127.0.0.1:8830/connect/"))
-        browser = pw.chromium.connect_over_cdp(window["ws"], timeout=15000)
+        browser = pw.chromium.connect_over_cdp(
+            window["ws"], timeout=15000, no_defaults=True
+        )
         page = browser.contexts[0].pages[0]
         page.set_default_timeout(5000)
         page.set_content(
@@ -142,6 +144,23 @@ def main():
         print("Starting isolated services", flush=True)
         compose("up", "-d", "--wait", "--wait-timeout", "90", "--no-build")
         test_stack(compose, key, password)
+        print("Checking the packaged web console on desktop and mobile", flush=True)
+        compose("cp", "tools/admin_smoke.py", "driver:/tmp/admin_smoke.py")
+        # Secrets go over stdin, never through arguments or the browser environment.
+        ui = subprocess.run(
+            command + ["exec", "-T", "driver", "python", "/tmp/admin_smoke.py"],
+            cwd=ROOT,
+            env=env,
+            input=json.dumps({"key": key, "password": password}),
+            text=True,
+            capture_output=True,
+            timeout=180,
+        )
+        if ui.returncode:
+            for line in ui.stderr.splitlines():
+                if line.startswith("Console check failed during "):
+                    print(line, flush=True)
+            raise RuntimeError("console checks failed")
     finally:
         compose("down", "--volumes", "--rmi", "local", "--timeout", "15")
     print("Compose smoke test passed")

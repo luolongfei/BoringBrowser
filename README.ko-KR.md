@@ -64,4 +64,4 @@ docker compose --profile admin up -d --build --wait admin
 | HTTP API | 8831 | 프로필 그룹별로 권한을 지정한 API 키 |
 | [웹 콘솔](http://127.0.0.1:8832/) | 8832 | `BB_ADMIN_PASSWORD` |
 
-[배포](docs/deployment.en.md) · [Python 및 HTTP](docs/api.en.md) · [TypeScript](sdk/node/README.md) · [BitBrowser 호환성](docs/bitbrowser-api-compatibility.md) · [벤치마크](docs/benchmark.md) · [Chromium 빌드](core/README.md)
+[데스크톱](docs/desktop.md) · [배포](docs/deployment.en.md) · [Python 및 HTTP](docs/api.en.md) · [TypeScript](sdk/node/README.md) · [BitBrowser 호환성](docs/bitbrowser-api-compatibility.md) · [벤치마크](docs/benchmark.md) · [Chromium 빌드](core/README.md)

@@ -196,7 +196,12 @@ async def supervise(root, sock, keys, port=8830, host="127.0.0.1", url=None):
     with path.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         path.unlink(missing_ok=True)
-        async with Relay(host, port, url) as relay, Driver(root) as driver:
+        idle = int(os.getenv("BB_IDLE_SECONDS", "60"))
+        check(idle > 0, "invalid_idle_timeout")
+        async with (
+            Relay(host, port, url) as relay,
+            Driver(root, idle_seconds=idle) as driver,
+        ):
             api = API(driver, relay, int(os.getenv("BB_RECONNECT_SECONDS", "300")))
             runner = web.AppRunner(unix_app(api, keys), access_log=None)
             await runner.setup()

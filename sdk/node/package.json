@@ -1,6 +1,6 @@
 {
   "name": "@boringbrowser/sdk",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "GPL-3.0-only",
   "type": "module",
   "files": ["dist", "src", "tsconfig.json", "LICENSE"],
@@ -10,7 +10,7 @@
     "build": "tsc"
   },
   "dependencies": {
-    "playwright-core": ">=1.56.0 <2"
+    "playwright-core": ">=1.60.0 <2"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

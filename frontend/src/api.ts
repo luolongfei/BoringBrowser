@@ -4,7 +4,13 @@ export interface Group {
   id: string;
   groupName: string;
 }
-export interface Env {
+export interface WebPreferences {
+  locale: string;
+  timezoneId: string;
+  colorScheme: "system" | "light" | "dark";
+  reducedMotion: "system" | "reduce" | "no-preference";
+}
+export interface Env extends Partial<WebPreferences> {
   id: string;
   seq: number;
   groupId: string;
@@ -48,7 +54,17 @@ export const messages: Record<string, string> = {
   operation_failed: "操作未完成，请检查浏览器与代理配置。",
   driver_unavailable: "暂时无法连接驱动。",
   invalid_size: "宽度和高度请填写 320 到 4096 之间的整数。",
+  invalid_locale: "请使用有效的语言标签，如 zh-CN 或 en-US。",
+  invalid_timezone: "请填写有效的 IANA 时区，注意大小写，如 Asia/Shanghai。",
+  invalid_color_scheme: "请选择跟随系统、浅色或深色。",
+  invalid_reduced_motion: "请选择跟随系统、减少动态效果或无偏好。",
+  invalid_preferences: "请检查网页偏好设置。",
 };
+export class ApiError extends Error {
+  constructor(readonly code: string) {
+    super(messages[code] ?? code ?? "请求失败");
+  }
+}
 export async function api<T = unknown>(
   path: string,
   data: unknown = {},
@@ -66,7 +82,6 @@ export async function api<T = unknown>(
   if (!response.headers.get("content-type")?.includes("application/json"))
     throw new Error("服务暂不可用。");
   const body = await response.json();
-  if (!body.success)
-    throw new Error(messages[body.code] ?? body.code ?? "请求失败");
+  if (!body.success) throw new ApiError(body.code);
   return body.data;
 }

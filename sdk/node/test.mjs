@@ -6,11 +6,104 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inspect } from "node:util";
 
+function readPreferences(page) {
+  return page.evaluate(() => [
+    navigator.language,
+    Intl.DateTimeFormat().resolvedOptions().timeZone,
+    matchMedia("(prefers-color-scheme: dark)").matches,
+    matchMedia("(prefers-reduced-motion: reduce)").matches,
+  ]);
+}
+
+async function checkContextProxies(session, expected) {
+  const peer = createServer((request, response) => {
+    if (request.url === "http://probe.test/echo") response.end("through-proxy");
+    else response.writeHead(403).end();
+  });
+  await new Promise((resolve) => peer.listen(0, "127.0.0.1", resolve));
+  const proxy = { server: "http://127.0.0.1:" + peer.address().port };
+  try {
+    for (const [options, values] of [
+      [proxy, expected],
+      [
+        { proxy, preferences: { locale: "ja-JP" } },
+        ["ja-JP", "UTC", true, true],
+      ],
+    ]) {
+      const ctx = await session.newContext(options);
+      try {
+        const page = await ctx.newPage();
+        const response = await page.goto("http://probe.test/echo", {
+          timeout: 10000,
+        });
+        assert.equal(await response.text(), "through-proxy");
+        assert.deepEqual(await readPreferences(page), values);
+      } finally {
+        await ctx.close();
+      }
+    }
+  } finally {
+    peer.close();
+    peer.closeAllConnections();
+  }
+}
+
 const data = await mkdtemp(join(tmpdir(), "bb-ts-"));
 const client = Client.local({ python: process.env.PYTHON, data });
 try {
-  const { id } = await client.create({ name: "Local test", mode: "resident" });
-  const s = await client.launch(id);
+  const { id } = await client.create({
+    name: "Local test",
+    mode: "resident",
+    locale: "de-DE",
+    timezoneId: "Asia/Tokyo",
+    colorScheme: "dark",
+  });
+  await client.edit(id, { reducedMotion: "reduce" });
+  const saved = await client.detail(id);
+  await assert.rejects(
+    client.launch(id, { preferences: { args: ["--invalid"] } }),
+    /invalid_preferences/,
+  );
+  const s = await client.launch(id, {
+    preferences: { locale: "en-gb", timezoneId: "UTC" },
+  });
+  const expected = ["en-GB", "UTC", true, true];
+  assert.deepEqual(s.info.preferences, {
+    locale: "en-GB",
+    timezoneId: "UTC",
+    colorScheme: "dark",
+    reducedMotion: "reduce",
+  });
+  assert.deepEqual(await readPreferences(s.page), expected);
+  const inherited = await s.newContext();
+  assert.deepEqual(await readPreferences(await inherited.newPage()), expected);
+  const alternate = await s.newContext({
+    preferences: {
+      locale: "fr-FR",
+      colorScheme: "light",
+      reducedMotion: "no-preference",
+    },
+  });
+  assert.deepEqual(await readPreferences(await alternate.newPage()), [
+    "fr-FR",
+    "UTC",
+    false,
+    false,
+  ]);
+  await alternate.close();
+  await inherited.close();
+  await checkContextProxies(s, expected);
+  for (const [preferences, error] of [
+    [{ args: ["--invalid"] }, /invalid_preferences/],
+    [{ locale: "en_US" }, /invalid_locale/],
+    [{ timezoneId: "../UTC" }, /invalid_timezone/],
+    [{ timezoneId: "Unknown/Zone" }, /invalid_timezone/],
+    [{ colorScheme: "invalid" }, /invalid_color_scheme/],
+    [{ reducedMotion: false }, /invalid_reduced_motion/],
+  ]) {
+    await assert.rejects(s.newContext({ preferences }), error);
+  }
+  assert.deepEqual(await readPreferences(s.page), expected);
   assert.equal(s.info.policy, "fixed");
   assert.equal(s.info.ws, "");
   await s.page.setContent('<input id="check"/>');
@@ -18,18 +111,29 @@ try {
   await s.finish();
   const again = await client.connect(id);
   assert.equal(again.info.instanceId, s.info.instanceId);
+  assert.deepEqual(again.info.preferences, s.info.preferences);
+  assert.deepEqual(await readPreferences(again.page), expected);
   assert.equal(await again.page.inputValue("input"), "original");
   await again.stop();
   await again.stop();
   const temp = await client.launch(id, { mode: "temporary" });
   assert.equal(temp.info.policy, "random");
+  assert.deepEqual(await readPreferences(temp.page), [
+    "de-DE",
+    "Asia/Tokyo",
+    true,
+    true,
+  ]);
   await assert.rejects(again.stop(), /instance_changed/);
   await temp.finish();
   const fixed = await client.launch(id, { mode: "temporary", policy: "fixed" });
   assert.equal(fixed.info.policy, "fixed");
   await fixed.stop();
   assert.deepEqual(await client.call("/v1/instances"), []);
-  console.log("TypeScript resident reconnect and lifecycle policies passed");
+  assert.deepEqual(await client.detail(id), saved);
+  console.log(
+    "TypeScript preferences, context isolation, resident reconnect and lifecycle policies passed",
+  );
 } finally {
   await Promise.all([client.close(), client.close()]);
   await rm(data, { recursive: true, force: true });

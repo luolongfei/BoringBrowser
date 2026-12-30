@@ -12,6 +12,8 @@ from pathlib import Path
 
 from playwright.async_api import async_playwright
 
+from .desktop import browser_options, extension_paths, verify_extensions
+from .preferences import context_options, normalize_preferences
 from .proxy import AuthSocks
 from .settings import (
     Error,
@@ -56,7 +58,7 @@ async def _debug_endpoint(port_file: Path, timeout=5.0):
 class Session:
     """Own a single browser process tree. New contexts share its lifetime."""
 
-    def __init__(self, driver, profile, mode, setting, proxy):
+    def __init__(self, driver, profile, mode, setting, proxy, preferences=None):
         self.driver = driver
         self.id = new_id()
         self.profile = profile
@@ -65,6 +67,7 @@ class Session:
         self.policy = policy(mode, setting)
         self.size = choose_size() if self.policy == "random" else profile["size"]
         self.proxy = proxy
+        self.preferences = normalize_preferences(profile, preferences)
         self.stack = AsyncExitStack()
         self.closed = asyncio.Event()
         self.stopping = False
@@ -104,7 +107,24 @@ class Session:
             return server
         return p
 
-    async def _open(self, directory, ignore_urls, headed):
+    async def _open(
+        self, directory, ignore_urls, headed, full_browser=False, extensions=()
+    ):
+        paths = (
+            await asyncio.to_thread(extension_paths, extensions) if extensions else ()
+        )
+        options = {}
+        if headed or full_browser or paths:
+            options = browser_options(self.driver.executable, paths)
+        options.setdefault("args", []).extend(
+            ["--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1"]
+        )
+        # A desktop window must resize its page with the OS window. A fixed
+        # test viewport is appropriate only for programmatic launches.
+        if headed:
+            options["no_viewport"] = True
+        else:
+            options["viewport"] = dict(zip(("width", "height"), self.size))
         route = await self._route(self.proxy)
         port_file = directory / "DevToolsActivePort"
         port_file.unlink(missing_ok=True)
@@ -114,8 +134,6 @@ class Session:
             executable_path=self.driver.executable,
             chromium_sandbox=True,
             proxy=route,
-            viewport=dict(zip(("width", "height"), self.size)),
-            args=["--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1"],
             env={
                 k: v
                 for k, v in os.environ.items()
@@ -133,6 +151,8 @@ class Session:
                     "TZ",
                 )
             },
+            **options,
+            **context_options(self.preferences),
         )
         self.stack.push_async_callback(self.context.close)
         self.contexts["default"] = self.context
@@ -146,6 +166,8 @@ class Session:
             )
         finally:
             await session.detach()
+        if paths:
+            await verify_extensions(self.context, paths)
         if not self.context.pages:
             await self.context.new_page()
         if not ignore_urls:
@@ -162,7 +184,8 @@ class Session:
             instanceId=self.id,
             mode=self.mode,
             policy=self.policy,
-            size=self.size,
+            size=list(self.size),
+            preferences=dict(self.preferences),
             state=self.phase,
             created=self.created,
             pid=getattr(self, "pid", None),
@@ -174,13 +197,16 @@ class Session:
     def page(self):
         return self.context.pages[0]
 
-    async def new_context(self, proxy=None):
+    async def new_context(self, proxy=None, *, preferences=None):
         check(self.phase == "running", "instance_busy", 409)
+        overrides = context_options(self.preferences, preferences)
         ident = new_id()
         route = await self._route(proxy, ident) if proxy else None
         try:
             context = await self.browser.new_context(
-                proxy=route, viewport=dict(zip(("width", "height"), self.size))
+                proxy=route,
+                viewport=dict(zip(("width", "height"), self.size)),
+                **overrides,
             )
         except BaseException:
             await self.release_route(ident)
@@ -223,6 +249,8 @@ class Session:
             self.phase = "stopped"
             self.driver.running.pop(self.env, None)
             self.closed.set()
+            if getattr(self.driver, "idle_seconds", None) is not None:
+                self.driver._arm_idle()
 
     async def __aenter__(self):
         return self
@@ -232,13 +260,28 @@ class Session:
 
 
 class Driver:
-    def __init__(self, root=None, executable=None):
+    """An optional idle timeout releases Playwright, never the profile lock."""
+
+    def __init__(self, root=None, executable=None, *, idle_seconds=None):
+        if idle_seconds is not None:
+            check(type(idle_seconds) in (int, float), "invalid_idle_timeout")
+            try:
+                idle_seconds = float(idle_seconds)
+            except OverflowError:
+                raise Error("invalid_idle_timeout") from None
+            check(0 < idle_seconds < float("inf"), "invalid_idle_timeout")
         self.store = Store(root or os.environ.get("BB_DATA", "var"), exclusive=True)
         self.executable = executable or os.environ.get("BB_CHROME") or None
+        self.idle_seconds = idle_seconds
         self.running = {}
         self.tasks = set()
         self.pw = None
-        self._closing = False
+        self._entered = False
+        self._closing = None
+        self._transition = None
+        self._timer = None
+        self._waiters = 0
+        self._opening = set()
 
     def schedule(self, coro):
         t = asyncio.create_task(coro)
@@ -247,25 +290,94 @@ class Driver:
         return t
 
     async def __aenter__(self):
-        if self._closing and self.pw is None:
+        if self._closing is not None:
+            check(self._closing.done(), "driver_closing", 409)
             self.store = Store(self.store.root, exclusive=True)
-            self._closing = False
+            self._closing = None
         self.store.ensure_owner()
-        check(self.pw is None, "driver_already_started", 409)
-        try:
-            self.pw = await async_playwright().start()
-        except BaseException:
-            self.store.close()
-            raise
+        check(not self._entered, "driver_already_started", 409)
+        self._entered = True
+        if self.idle_seconds is None:
+            try:
+                await self._ensure_runtime()
+            except BaseException:
+                await self.close()
+                raise
         return self
 
     async def __aexit__(self, *_):
         await self.close()
 
-    async def close(self):
-        """Release the data root, including when used for configuration only."""
-        self._closing = True
+    def _cancel_idle(self):
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+
+    def _idle(self):
+        return (
+            self._entered
+            and self.pw is not None
+            and not self.running
+            and not self._opening
+            and not self._waiters
+        )
+
+    def _arm_idle(self):
+        if self.idle_seconds is not None and self._timer is None and self._idle():
+            # call_later uses the event loop's monotonic clock.
+            self._timer = asyncio.get_running_loop().call_later(
+                self.idle_seconds, self._expire
+            )
+
+    def _expire(self):
+        self._timer = None
+        if self._idle():
+            # Remove the retiring process from circulation before yielding.
+            old, self.pw = self.pw, None
+            self._begin_transition(old)
+
+    def _begin_transition(self, old=None):
+        task = self.schedule(self._change_runtime(old))
+        # An eager task factory may complete the operation inside create_task.
+        self._transition = None if task.done() else task
+        task.add_done_callback(self._observe)
+        return task
+
+    async def _change_runtime(self, old=None):
         try:
+            if old is None:
+                self.pw = await async_playwright().start()
+            else:
+                await old.stop()
+        finally:
+            self._transition = None
+            self._arm_idle()
+
+    @staticmethod
+    def _observe(task):
+        # All callers may have cancelled while the operation was in flight.
+        if not task.cancelled():
+            task.exception()
+
+    async def _ensure_runtime(self):
+        # Only controller transitions are shared. Browser launches stay parallel.
+        while self.pw is None:
+            check(self._entered, "driver_not_started")
+            await asyncio.shield(self._transition or self._begin_transition())
+        check(self._entered, "driver_not_started")
+
+    async def close(self):
+        """Finish pending launches and release the data root exactly once."""
+        if self._closing is None:
+            self._entered = False
+            self._cancel_idle()
+            self._closing = asyncio.create_task(self._shutdown())
+        await asyncio.shield(self._closing)
+
+    async def _shutdown(self):
+        try:
+            # Do not tear down an exit stack while _open still adds resources.
+            await asyncio.gather(*self._opening, return_exceptions=True)
             await asyncio.gather(
                 *(s.stop() for s in list(self.running.values())), return_exceptions=True
             )
@@ -294,13 +406,29 @@ class Driver:
         mode=None,
         policy=None,
         proxy=None,
+        preferences=None,
         wait_ms=0,
         ignore_urls=False,
+        start_url=None,
         headed=False,
+        full_browser=False,
+        extensions=(),
     ):
-        check(self.pw is not None and not self._closing, "driver_not_started")
+        """Start an isolated session, optionally with trusted local MV3 directories.
+
+        A visible window, full_browser=True, or nonempty extensions selects full
+        Chromium. An explicit executable or BB_CHROME takes precedence. Extension
+        paths must be absolute. They are never saved as environment settings.
+        """
+        check(self._entered, "driver_not_started")
         check(type(wait_ms) is int and 0 <= wait_ms <= 3600000, "invalid_wait")
-        check(type(headed) is bool and type(ignore_urls) is bool)
+        check(
+            type(headed) is bool
+            and type(ignore_urls) is bool
+            and type(full_browser) is bool
+        )
+        check(isinstance(extensions, (list, tuple)), "invalid_extension_paths")
+        extensions = tuple(extensions)
         if env is None:
             check(mode is None or mode == "temporary", "environment_required")
             p = validate_profile({"id": new_id(), "seq": 1, "mode": "temporary"})
@@ -311,6 +439,14 @@ class Driver:
         mode = p["mode"] if mode is None else mode
         setting = p["policy"] if policy is None else policy
         chosen = proxy_config(p["proxy"] if proxy is None else proxy)
+        # Resolve this one-off URL before waiting, while retaining the saved
+        # profile object for the identity check after a busy instance closes.
+        launch_profile = p
+        if start_url is not None:
+            check(ignore_urls, "invalid_url_override")
+            launch_profile = validate_profile({**p, "urls": [start_url]})
+            ignore_urls = False
+        requested = normalize_preferences(p, preferences)
         deadline = time.monotonic() + wait_ms / 1000
         # The root lock excludes other processes. There is no await between
         # checking this registry and reserving a slot, even for anonymous tasks.
@@ -319,23 +455,40 @@ class Driver:
                 raise Error("environment_busy", 409)
             remaining = deadline - time.monotonic()
             check(remaining > 0, "wait_timeout", 408)
+            self._waiters += 1
             try:
                 await asyncio.wait_for(self.running[env].closed.wait(), remaining)
             except TimeoutError:
                 raise Error("wait_timeout", 408) from None
+            finally:
+                self._waiters -= 1
+                self._arm_idle()
             check(time.monotonic() < deadline, "wait_timeout", 408)
             check(self.store.data["profiles"].get(env) is p, "environment_changed", 409)
         self.store.ensure_owner()
-        check(self.pw is not None and not self._closing, "driver_not_started")
-        item = Session(self, p, mode, setting, chosen)
+        check(self._entered, "driver_not_started")
+        item = Session(self, launch_profile, mode, setting, chosen, requested)
         self.running[env] = item
+        self._cancel_idle()
         try:
+            await self._ensure_runtime()
+            check(not item.stopping, "task_ended", 409)
             if mode == "temporary":
                 directory = Path(tempfile.mkdtemp(prefix="bb-", dir=self.store.root))
                 item.stack.callback(shutil.rmtree, directory, ignore_errors=True)
             else:
                 directory = private_dir(private_dir(self.store.root / "profiles") / env)
-            await item._open(directory, ignore_urls, headed)
+            opening = asyncio.create_task(
+                item._open(directory, ignore_urls, headed, full_browser, extensions)
+            )
+            self._opening.add(opening)
+            try:
+                await opening
+            finally:
+                self._opening.discard(opening)
+                self._arm_idle()
+            check(self._entered, "driver_not_started")
+            check(not item.stopping, "task_ended", 409)
             return item
         except BaseException:
             with suppress(Exception):

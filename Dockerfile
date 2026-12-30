@@ -29,12 +29,22 @@ CMD ["api"]
 FROM base AS driver
 COPY deploy/constraints.txt /app/constraints.txt
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/engines
-RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 && pip install --no-cache-dir -c /app/constraints.txt 'playwright>=1.56,<2' && playwright install --with-deps --only-shell chromium && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 && pip install --no-cache-dir -c /app/constraints.txt 'playwright>=1.60,<2' && playwright install --with-deps --only-shell chromium && rm -rf /var/lib/apt/lists/*
 COPY --from=wheel /wheel /wheel
 RUN pip install --no-cache-dir -c /app/constraints.txt /wheel/*.whl && python -c 'import boringbrowser._socks5'
 USER bb
 ENTRYPOINT ["boringbrowser"]
 CMD ["driver"]
+
+# Integration target only. The shipped driver keeps Headless Shell alone.
+FROM driver AS desktop-check
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends xauth xvfb \
+    && pip install --no-cache-dir -c /app/constraints.txt pytest pytest-asyncio \
+    && playwright install --with-deps --no-shell chromium
+USER bb
+ENTRYPOINT ["xvfb-run", "-a", "python", "-m", "pytest", "-o", "asyncio_mode=auto", "-p", "no:cacheprovider", "-q"]
+CMD ["/tests/test_desktop.py", "/tests/test_desktop_linux.py"]
 
 FROM api AS admin
 COPY --from=ui /app/dist /app/static

@@ -3,7 +3,21 @@
 import asyncio
 import re
 import shutil
+from contextlib import nullcontext
+from datetime import datetime, timezone
 
+from .compat import (
+    LOG_FIELDS,
+    bit_options,
+    group_page,
+    group_view,
+    is_alive,
+    log_page,
+    open_options,
+    selected_ids,
+    window_fields,
+    window_page,
+)
 from .control import control, cookies, resume_resident
 from .settings import (
     Error,
@@ -16,55 +30,18 @@ from .settings import (
 )
 
 
-def paginate(rows, data):
-    a, b = data.get("page", 0), data.get("pageSize", 10)
-    check(type(a) is int and a >= 0 and type(b) is int and b > 0)
-    n = min(b, 100)
-    return dict(
-        list=rows[a * n : (a + 1) * n],
-        totalNum=len(rows),
-        total=len(rows),
-        page=a,
-        pageSize=n,
-    )
-
-
-def bit_proxy(data):
-    t = data.get("proxyType", "noproxy")
-    if t in ("noproxy", "direct"):
-        return None
-    check(
-        t in ("http", "https", "socks5") and isinstance(data.get("host"), str),
-        "invalid_proxy",
-    )
-    host = data["host"]
-    if ":" in host and not host.startswith("["):
-        host = f"[{host}]"
-    return {
-        "server": f"{t}://{host}:{data.get('port')}",
-        "username": data.get("proxyUserName", ""),
-        "password": data.get("proxyPassword", ""),
-    }
-
-
-def bit_options(data):
-    p = {k: data[k] for k in ("name", "remark", "groupId") if k in data}
-    if "url" in data:
-        check(isinstance(data["url"], str))
-        p["urls"] = data["url"].split()
-    if "proxyType" in data:
-        p["proxy"] = bit_proxy(data)
-    if "randomFingerprint" in data:
-        check(type(data["randomFingerprint"]) is bool)
-        p["policy"] = "random" if data["randomFingerprint"] else "fixed"
-    if data.get("browserFingerPrint"):
-        raise Error("unsupported_fingerprint_options", 422)
-    check(
-        not any(data.get(k) for k in ("userName", "password", "faSecretKey", "cookie")),
-        "unsupported_credential_fields",
-        422,
-    )
-    return p
+def save_maps(store, **changes):
+    """Publish complete, validated maps or restore the previous in-memory state."""
+    db = store.data
+    previous = {key: db[key] for key in changes if key in db}
+    db.update(changes)
+    try:
+        store.save()
+    except BaseException:
+        for key in changes.keys() - previous.keys():
+            del db[key]
+        db.update(previous)
+        raise
 
 
 class API:
@@ -72,6 +49,7 @@ class API:
         self.driver = driver
         self.relay = relay
         self.grace = grace
+        self.queued_starts = asyncio.Lock()
 
     async def dispatch(self, path, d, scope, admin=False):
         check(isinstance(d, dict))
@@ -88,7 +66,7 @@ class API:
             return p and allowed(p["groupId"])
 
         def get(id):
-            p = profiles.get(key_id(id))
+            p = db["profiles"].get(key_id(id))
             check(authorized(p), "not_found", 404)
             return p
 
@@ -105,23 +83,18 @@ class API:
         def view(p):
             item = public(p)
             s = running.get(p["id"])
-            return {
-                **item,
-                "groupName": groups[p["groupId"]],
-                "instance": s.info() if s else None,
-            }
-
-        def ids(field):
-            values = d.get(field)
-            check(
-                isinstance(values, list)
-                and 0 < len(values) <= 1000
-                and all(isinstance(v, str) for v in values)
+            item.update(
+                groupName=groups[p["groupId"]], instance=s.info() if s else None
             )
-            return [get(id) for id in dict.fromkeys(values)]
+            if path.startswith("/browser/"):
+                item.update(window_fields(item))
+            return item
+
+        def ids(field, limit=1000):
+            return [get(id) for id in selected_ids(d, field, limit=limit)]
 
         def group_check(g):
-            check(g in groups and allowed(g), "group_forbidden", 403)
+            check(key_id(g) in groups and allowed(g), "group_forbidden", 403)
 
         def update_many(rows, params):
             if "groupId" in params:
@@ -130,33 +103,39 @@ class API:
             for p in rows:
                 writable(p)
             updated = [validate_profile({**p, **params}) for p in rows]
-            profiles.update((p["id"], p) for p in updated)
-            drv.store.save()
+            save_maps(drv.store, profiles={**profiles, **{p["id"]: p for p in updated}})
             return [view(p) for p in updated]
 
         active = [s for s in running.values() if authorized(s.profile)]
         visible = [s for s in active if s.phase not in ("starting", "stopping")]
         if path in ("/health", "/v1/health"):
             return {"ok": True}
-        if path in ("/group/list", "/v1/groups"):
-            rows = [
+        if path == "/v1/groups":
+            return [
                 dict(id=g, groupName=name) for g, name in groups.items() if allowed(g)
             ]
-            return paginate(rows, d) if path == "/group/list" else rows
         if path.startswith("/group/"):
+            order = db.get("groupSort", {})
+            if path == "/group/list":
+                return group_page(groups, order, allowed, d)
             g = d.get("id")
             if path == "/group/detail":
                 group_check(g)
-                return dict(id=g, groupName=groups[g])
+                return group_view(groups, order, g)
             check(scope == "*", "forbidden", 403)
             name = d.get("groupName")
+            next_groups = groups.copy()
+            next_order = order.copy()
             if path in ("/group/edit", "/group/add"):
                 check(isinstance(name, str) and 0 < len(name.strip()) <= 100)
                 if path == "/group/add":
                     g = new_id()
                 else:
                     group_check(g)
-                groups[g] = name.strip()
+                if "sortNum" in d:
+                    check(type(d["sortNum"]) is int, "invalid_sort_number")
+                    next_order[g] = d["sortNum"]
+                next_groups[g] = name.strip()
             elif path == "/group/delete":
                 group_check(g)
                 check(
@@ -165,13 +144,21 @@ class API:
                     "group_not_empty",
                     409,
                 )
-                del groups[g]
+                del next_groups[g]
+                next_order.pop(g, None)
             else:
                 raise Error("unsupported", 501)
-            drv.store.save()
+            save_maps(drv.store, groups=next_groups, groupSort=next_order)
             return {"id": g}
-        if path in ("/browser/list", "/v1/environments"):
-            rows = [
+        if path == "/browser/list":
+            return window_page(
+                (p for p in profiles.values() if authorized(p)),
+                {s.env for s in visible},
+                d,
+                view,
+            )
+        if path == "/v1/environments":
+            return [
                 view(p)
                 for p in profiles.values()
                 if authorized(p)
@@ -179,9 +166,6 @@ class API:
                 and (not d.get("name") or d["name"] in p["name"])
                 and (not d.get("ids") or p["id"] in d["ids"])
             ]
-            if path == "/browser/list":
-                return paginate(rows, d)
-            return rows
         if path in ("/v1/environments/create", "/browser/add") or (
             path == "/browser/update" and not d.get("id")
         ):
@@ -195,6 +179,7 @@ class API:
                 if path.startswith("/v1")
                 else bit_options(d)
             )
+            check(params or path.startswith("/v1"), "unsupported_field")
             return update_many([p], params)[0]
         if path in ("/browser/detail", "/v1/environments/detail"):
             return view(get(d.get("id")))
@@ -210,6 +195,14 @@ class API:
                 else [get(d["id"])]
             )
             params = bit_options(d)
+            target_field = {
+                "/browser/group/update": "groupId",
+                "/browser/remark/update": "remark",
+                "/browser/proxy/update": "proxy",
+            }.get(path)
+            if target_field:
+                check(target_field in params, "unsupported_field")
+                params = {target_field: params[target_field]}
             check(params, "unsupported_field")
             return update_many(rows, params)
         if path in (
@@ -217,12 +210,13 @@ class API:
             "/browser/delete/ids",
             "/v1/environments/delete",
         ):
-            rows = ids("ids") if path.endswith("/ids") else [get(d.get("id"))]
+            rows = ids("ids", 100) if path.endswith("/ids") else [get(d.get("id"))]
             for p in rows:
                 writable(p)
+            remaining = profiles.copy()
             for p in rows:
-                del profiles[p["id"]]
-            drv.store.save()
+                del remaining[p["id"]]
+            save_maps(drv.store, profiles=remaining)
             for p in rows:
                 directory = drv.store.root / "profiles" / p["id"]
                 if directory.exists():
@@ -230,21 +224,35 @@ class API:
             return {}
         if path == "/v1/instances":
             return [s.info() for s in active]
-        if path in ("/v1/start", "/browser/open"):
+        if path == "/browser/open":
             p = get(d.get("id"))
-            if path == "/browser/open":
-                args = d.get("args", [])
-                check(isinstance(args, list))
-                # Never pass client-supplied Chromium command lines through.
-                opts = {"ignore_urls": bool(d.get("ignoreDefaultUrls"))}
-                if "--incognito" in args:
-                    opts["mode"] = "temporary"
-            else:
-                opts = {
-                    k: d[k]
-                    for k in ("mode", "policy", "proxy", "wait_ms", "ignore_urls")
-                    if k in d
-                }
+            opts = open_options(p, d)
+            # Only opt-in requests serialize. Recheck scope when the request reaches
+            # the front because a queued profile can have moved groups meanwhile.
+            async with self.queued_starts if d.get("queue") else nullcontext():
+                p = get(d["id"])
+                s = await drv.launch(p["id"], **opts)
+            version = getattr(getattr(s, "browser", None), "version", "")
+            return {
+                **s.info(),
+                **{k: p[k] for k in ("seq", "name", "remark", "groupId")},
+                "coreVersion": version.split(".", 1)[0],
+                **self.relay.grant(s),
+            }
+        if path == "/v1/start":
+            p = get(d.get("id"))
+            opts = {
+                k: d[k]
+                for k in (
+                    "mode",
+                    "policy",
+                    "proxy",
+                    "wait_ms",
+                    "ignore_urls",
+                    "preferences",
+                )
+                if k in d
+            }
             s = await drv.launch(p["id"], **opts)
             return {**s.info(), **self.relay.grant(s)}
         if path == "/v1/context-route":
@@ -285,7 +293,8 @@ class API:
             if path == "/browser/close/byseqs":
                 seqs = d.get("seqs")
                 check(isinstance(seqs, list) and all(type(i) is int for i in seqs))
-                rows = [s for s in rows if s.profile["seq"] in seqs]
+                wanted = set(seqs)
+                rows = [s for s in rows if s.profile["seq"] in wanted]
             await asyncio.gather(*(s.stop() for s in rows))
             return {"closed": len(rows)}
         if path == "/browser/closing/reset":
@@ -302,10 +311,12 @@ class API:
             "/browser/pids/alive",
             "/browser/ports",
         ):
+            wanted = selected_ids(d, allow_empty=True) if "ids" in d else None
+            probe = path in ("/browser/pids/all", "/browser/pids/alive")
             return {
                 s.env: self.relay.port if path.endswith("/ports") else s.pid
                 for s in visible
-                if not d.get("ids") or s.env in d["ids"]
+                if (wanted is None or s.env in wanted) and (not probe or is_alive(s))
             }
         if path.startswith("/v1/window/"):
             check(admin, "forbidden", 403)
@@ -316,6 +327,10 @@ class API:
             check(d.get("instanceId") == s.id, "instance_changed", 409)
             await s.checkpoint()
             return s.info()
+        if path == "/browser/cookies/format":
+            from .cookies import format_cookies
+
+            return format_cookies(d.get("cookie"), d.get("hostname"))
         if path.startswith(("/browser/cookies/", "/v1/cookies/")):
             s = target(get(d.get("browserId", d.get("id"))))
             return await cookies(s, path.split("/")[-1], d)
@@ -330,12 +345,17 @@ class API:
 def catalog(path, d, store, get, writable):
     _, kind, action = path.split("/")
     tags = kind == "browserTag"
-    rows = store.data["tags" if tags else "records"]
+    table = "tags" if tags else "records"
+    rows = store.data[table]
     profiles = store.data["profiles"]
     ident = str(d.get("id", ""))
     if action == "list":
         entries = list(rows.values())
-        return entries if tags else paginate(entries, d)
+        return entries if tags else log_page(entries, d)
+    if action == "detail" and not tags:
+        check(ident in rows, "not_found", 404)
+        return rows[ident]
+    rows = rows.copy()
     if action in ("create" if tags else "add", "update"):
         if action == "update":
             check(ident in rows, "not_found", 404)
@@ -343,18 +363,17 @@ def catalog(path, d, store, get, writable):
             ident = (
                 new_id() if tags else str(max((int(i) for i in rows), default=0) + 1)
             )
-        fields = (
-            ("tagName", "tagColor")
-            if tags
-            else (
-                "log_key",
-                "log_value",
-                "log_name",
-                "log_type",
-                "log_desc",
-                "log_result",
-            )
-        )
+        fields = ("tagName", "tagColor") if tags else LOG_FIELDS
+        if not tags:
+            check(all(isinstance(d[key], str) for key in fields if key in d))
+            if action == "add":
+                check(
+                    all(
+                        k in d for k in ("log_name", "log_key", "log_type", "log_value")
+                    )
+                )
+            else:
+                check(d.keys() & set(fields), "unsupported_field")
         entry = {
             **rows.get(ident, {}),
             **{k: d[k] for k in fields if k in d},
@@ -365,33 +384,41 @@ def catalog(path, d, store, get, writable):
             check(
                 isinstance(entry.get("tagName"), str)
                 and 0 < len(entry["tagName"]) <= 50
-                and re.fullmatch(r"#[0-9A-Fa-f]{6}", entry.get("tagColor", "")),
+                and isinstance(entry.get("tagColor"), str)
+                and re.fullmatch(r"#[0-9A-Fa-f]{6}", entry["tagColor"]),
                 "invalid_tag",
+            )
+        elif action == "add":
+            entry["created_time"] = datetime.now(timezone.utc).strftime(
+                "%Y-%m-%d %H:%M:%S"
             )
         rows[ident] = entry
     elif action == "delete":
-        check(ident in rows, "not_found", 404)
+        remove = set(selected_ids(d, limit=20)) if tags and "ids" in d else {ident}
+        check(remove <= rows.keys(), "not_found", 404)
         if tags:
             check(
-                not any(ident in p["tags"] for p in profiles.values()),
+                not any(remove.intersection(p["tags"]) for p in profiles.values()),
                 "tag_in_use",
                 409,
             )
-        del rows[ident]
-    elif action == "detail" and not tags:
-        check(ident in rows, "not_found", 404)
-        return rows[ident]
+        for key in remove:
+            del rows[key]
     elif action == "clear" and not tags:
         rows.clear()
     elif action == "updateRelation" and tags:
         p = get(d["browserId"])
         writable(p)
-        values = (set(p["tags"]) | set(d.get("addTagIds", []))) - set(
-            d.get("removeTagIds", [])
+        add, remove = (
+            set(selected_ids(d, field, allow_empty=True)) if field in d else set()
+            for field in ("addTagIds", "removeTagIds")
         )
+        values = (set(p["tags"]) | add) - remove
         check(len(values) <= 3 and values <= rows.keys(), "invalid_tags")
-        p["tags"] = sorted(values)
+        updated = {**p, "tags": sorted(values)}
+        save_maps(store, profiles={**profiles, p["id"]: updated})
+        return {}
     else:
         raise Error("unsupported", 501)
-    store.save()
+    save_maps(store, **{table: rows})
     return rows.get(ident, {})

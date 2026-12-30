@@ -75,10 +75,13 @@ BB_KEYS_FILE="$PWD/.env.keys" .venv/bin/boringbrowser driver
 - `BB_KEYS` maps API keys of at least 24 ASCII characters to lists of group IDs. The initial key covers `default` only. Use `"*"` for all groups. `/browser/close/all` affects all authorized windows, including those opened manually.
 - POST `{}` to `/health` with `Content-Type: application/json` and `X-Api-Key`. Expect `success=true`. Without a key, expect HTTP 401.
 - Connect to `data.ws` from `/v1/start` within 60 seconds. For a new single-use ticket, disconnect and call `/v1/connect`. Never log tickets, credentials or cookies.
-- Keep ports on loopback and the `run` socket volume private. Across hosts, restrict access to private HTTPS/WSS endpoints and set `BB_CDP_URL` to the reachable WSS base. Protect the proxy link because [SOCKS5 password authentication](https://www.rfc-editor.org/rfc/rfc1929) sends credentials in cleartext.
+- Keep ports on loopback and the `run` socket volume private. In Compose, use `http://api:8831` and `BB_CDP_URL=ws://driver:8830` for internal clients only.
+- Across hosts, use private HTTPS/WSS endpoints. Set `BB_CDP_URL` to the reachable WSS base and `BB_SECURE_COOKIE=1` behind HTTPS. Suppress ticket paths in proxy logs.
+- Protect the proxy link because [SOCKS5 password authentication](https://www.rfc-editor.org/rfc/rfc1929) sends credentials in cleartext.
 
 | Operation | Behavior |
 | --- | --- |
+| Idle driver | Start Playwright on demand. Release it `BB_IDLE_SECONDS` (default 60) after the last browser exits. |
 | Restart API | `docker compose restart api` preserves CDP connections. Check instance state before retrying requests. |
 | Human takeover | Scripts pause at `checkpoint()`. Reconnect within `BB_RECONNECT_SECONDS` (default 300). On timeout, confirmed tasks end. Only resident instances keep their pages. |
 | Rotate keys | Finish tasks, then recreate the affected service. Restarting the driver closes every browser. |

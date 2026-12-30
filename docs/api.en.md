@@ -34,7 +34,7 @@ Send JSON POST requests with `Content-Type: application/json` and `X-Api-Key`. S
 | `/v1/environments/detail`, `/v1/environments/edit` | Pass `id` and any changes. Stop before editing. |
 | `/v1/environments/delete` | Permanently delete a stopped profile and its files |
 | `/v1/instances` | List visible processes and their `instanceId` values |
-| `/v1/start` | Pass `id`, optional `mode`, `policy`, `proxy`, `wait_ms`, `ignore_urls` |
+| `/v1/start` | Pass `id`, optional `mode`, `policy`, `proxy`, `preferences`, `wait_ms`, `ignore_urls` |
 | `/v1/connect` | Obtain a fresh CDP ticket for a running instance |
 | `/v1/checkpoint` | Pause at a safe boundary if an operator requested control |
 | `/v1/finish`, `/v1/stop` | Finish a task or close the browser, including a resident browser |
@@ -49,7 +49,15 @@ Pass `id` and `instanceId` for running tasks. The latter protects against stale 
 - `mode` accepts `temporary`, `persistent` (saved default) or `resident`. Anonymous local launches are temporary.
 - `policy` accepts `fixed`, `random` or `auto`. Auto samples a viewport on each fresh temporary launch and keeps the configured size otherwise. `size` is `[width,height]`, 320–4096 per side.
 - `proxy` takes `server` (HTTP or SOCKS5 URL with port), plus optional `username` and `password`. Launch overrides last one run. Use `await task.new_context(proxy=...)` for a separate route.
+- Set `locale`, `timezoneId`, `colorScheme` and `reducedMotion` directly on a profile. Use `preferences` for per-launch or per-context overrides.
 - `wait_ms` defaults to zero. Set up to 3,600,000 to wait for a busy profile. Check instance state before retrying a timed-out request.
+
+```python
+prefs = {"locale": "en-GB", "timezoneId": "Europe/London", "colorScheme": "dark"}
+async with api.task(env_id, preferences=prefs) as task:
+    context = await task.new_context(preferences={"reducedMotion": "reduce"})
+    await context.close()
+```
 
 ## Handoff
 

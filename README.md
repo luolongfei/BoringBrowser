@@ -64,4 +64,4 @@ docker compose --profile admin up -d --build --wait admin
 | HTTP API | 8831 | API key scoped to profile groups |
 | [Web console](http://127.0.0.1:8832/) | 8832 | `BB_ADMIN_PASSWORD` |
 
-[Deployment](docs/deployment.en.md) · [Python & HTTP](docs/api.en.md) · [TypeScript](sdk/node/README.md) · [BitBrowser compatibility](docs/bitbrowser-api-compatibility.md) · [Benchmarks](docs/benchmark.md) · [Chromium builds](core/README.md)
+[Desktop](docs/desktop.md) · [Deployment](docs/deployment.en.md) · [Python & HTTP](docs/api.en.md) · [TypeScript](sdk/node/README.md) · [BitBrowser compatibility](docs/bitbrowser-api-compatibility.md) · [Benchmarks](docs/benchmark.md) · [Chromium builds](core/README.md)

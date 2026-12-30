@@ -438,6 +438,11 @@ th:last-child {
 .fields label + label {
   margin: 0;
 }
+.preference {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
 .full {
   grid-column: 1/-1;
 }
@@ -535,10 +540,15 @@ th:last-child {
     padding: 18px;
   }
   .fields {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .tabs {
-    gap: 12px;
+    justify-content: space-between;
+    gap: 4px;
+  }
+  .tabs button {
+    padding-inline: 2px;
+    min-height: 44px;
   }
   .table {
     border: 0;

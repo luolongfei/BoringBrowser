@@ -13,6 +13,8 @@ from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet
 
+from .preferences import PREFERENCE_DEFAULTS, normalize_preferences
+
 MODES = ("temporary", "persistent", "resident")
 POLICIES = ("auto", "fixed", "random")
 SIZES = ((1280, 720), (1366, 768), (1440, 900), (1536, 864), (1600, 900), (1920, 1080))
@@ -121,6 +123,7 @@ def validate_profile(raw):
         "urls",
         "proxy",
         "tags",
+        *PREFERENCE_DEFAULTS,
     }
     check(isinstance(raw, dict) and not set(raw) - keys, "unsupported_field")
     p = {
@@ -170,6 +173,7 @@ def validate_profile(raw):
         except ValueError:
             raise Error("invalid_url") from None
     p["proxy"] = proxy_config(p["proxy"])
+    p.update(normalize_preferences(p))
     return p
 
 
@@ -266,6 +270,11 @@ class Store:
                 "records": {},
             }
         )
+
+        # Older vaults lack the new keys. Reading a snapshot must not rewrite it.
+        for profile in self.data["profiles"].values():
+            for field, default in PREFERENCE_DEFAULTS.items():
+                profile.setdefault(field, default)
 
     def save(self):
         if self._writer is not None:

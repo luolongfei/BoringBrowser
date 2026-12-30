@@ -24,9 +24,16 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install CDP client
-        run: python -m pip install -c deploy/constraints.txt 'playwright>=1.56,<2'
+        run: python -m pip install -c deploy/constraints.txt 'playwright>=1.60,<2'
       - name: Verify isolated services, admin authentication and CDP continuity
         run: python tools/docker_smoke.py
+      - name: Test headed Chromium and trusted local extensions under Xvfb
+        run: |
+          docker build --target desktop-check -t bb-desktop-check .
+          docker run --rm --init --network none --shm-size 1gb \
+            --security-opt seccomp="$PWD/deploy/seccomp_profile.json" \
+            --mount "type=bind,src=$PWD/tests,dst=/tests,readonly" \
+            -e BB_TEST_DESKTOP=1 bb-desktop-check
       - name: Measure the isolated Linux x64 driver image
         if: github.event_name != 'pull_request'
         run: |
@@ -37,10 +44,31 @@ jobs:
             --mount "type=bind,src=$PWD/tools,dst=/app/tools,readonly" \
             --entrypoint python bb-bench -m tools.benchmark \
             --counts 1 4 8 --seconds 5 --rounds 3 | tee docker-metrics.jsonl
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - name: Check repeated launches, resident reuse and cleanup
+        if: github.event_name != 'pull_request'
+        run: |
+          set -eo pipefail
+          docker run --rm --init --network none --shm-size 1gb \
+            --security-opt seccomp="$PWD/deploy/seccomp_profile.json" \
+            --mount "type=bind,src=$PWD/tools,dst=/app/tools,readonly" \
+            --entrypoint python bb-bench -m tools.soak \
+            --count 4 --rounds 5 --seconds 3 | tee soak.json
+      - name: Measure the idle driver before and after controller release
+        if: github.event_name != 'pull_request'
+        run: |
+          set -eo pipefail
+          docker run --rm --init --network none --shm-size 1gb \
+            --security-opt seccomp="$PWD/deploy/seccomp_profile.json" \
+            --mount "type=bind,src=$PWD/tools,dst=/app/tools,readonly" \
+            --entrypoint python bb-bench -m tools.idle_benchmark \
+            --rounds 3 --idle-seconds 1 | tee idle.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name != 'pull_request'
         with:
           name: linux-x64-headless-shell-metrics
-          path: docker-metrics.jsonl
+          path: |
+            docker-metrics.jsonl
+            soak.json
+            idle.json
           retention-days: 7
           if-no-files-found: error

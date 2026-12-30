@@ -1,4 +1,4 @@
-"""Run the independent driver, HTTP API, Docker admin app or a local SDK child."""
+"""Start a desktop window, service or local SDK child."""
 
 import argparse
 import asyncio
@@ -10,6 +10,7 @@ import sys
 from .api import API
 from .driver import Driver
 from .gateway import start
+from .open_browser import add_open_options, run_open
 from .server import Relay, handle, keyring, supervise
 
 
@@ -41,9 +42,15 @@ async def serve(root, sock, host):
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("service", choices=["driver", "api", "web", "stdio"])
+    parser = argparse.ArgumentParser(prog="boringbrowser")
+    services = parser.add_subparsers(dest="service", required=True)
+    for name in ("driver", "api", "web", "stdio"):
+        services.add_parser(name)
+    add_open_options(services.add_parser("open", help="Open a desktop browser"))
     args = parser.parse_args()
+    if args.service == "open":
+        run_open(args)
+        return
     root = os.getenv("BB_DATA", "var")
     host = os.getenv("BB_HOST", "127.0.0.1")
     sock = os.getenv("BB_SOCKET", os.path.join(root, "run", "driver.sock"))

@@ -12,6 +12,7 @@ services:
       - seccomp=./deploy/seccomp_profile.json
     environment:
       BB_KEYS: ${BB_KEYS:-}
+      BB_IDLE_SECONDS: ${BB_IDLE_SECONDS:-60}
       BB_RECONNECT_SECONDS: ${BB_RECONNECT_SECONDS:-300}
       BB_CDP_URL: ${BB_CDP_URL:-ws://127.0.0.1:8830}
     ports:

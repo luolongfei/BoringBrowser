@@ -64,4 +64,4 @@ docker compose --profile admin up -d --build --wait admin
 | HTTP API | 8831 | 依環境群組授權的 API 金鑰 |
 | [管理後台](http://127.0.0.1:8832/) | 8832 | `BB_ADMIN_PASSWORD` |
 
-[部署](docs/deployment.md) · [Python 與 HTTP](docs/api.md) · [TypeScript](sdk/node/README.md) · [比特瀏覽器 API 相容性](docs/bitbrowser-api-compatibility.md) · [資源用量實測](docs/benchmark.md) · [核心編譯](core/README.md)
+[桌面瀏覽](docs/desktop.md) · [部署](docs/deployment.md) · [Python 與 HTTP](docs/api.md) · [TypeScript](sdk/node/README.md) · [比特瀏覽器 API 相容性](docs/bitbrowser-api-compatibility.md) · [資源用量實測](docs/benchmark.md) · [核心編譯](core/README.md)

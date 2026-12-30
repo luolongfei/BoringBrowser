@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 from aiohttp import ClientSession, ClientTimeout, DummyCookieJar
 from playwright.async_api import async_playwright
 
+from .preferences import context_options
 from .settings import Error, check, proxy_config
 
 
@@ -141,7 +142,9 @@ class Client:
         """Consume a one-time CDP ticket and disconnect on exit."""
         async with async_playwright() as pw:
             try:
-                browser = await pw.chromium.connect_over_cdp(session["ws"])
+                browser = await pw.chromium.connect_over_cdp(
+                    session["ws"], no_defaults=True
+                )
             except Exception:
                 raise Error("cdp_connect_failed", 502) from None
             try:
@@ -190,7 +193,8 @@ class RemoteSession:
     async def checkpoint(self):
         return await self.client.checkpoint(self.info)
 
-    async def new_context(self, proxy=None):
+    async def new_context(self, proxy=None, *, preferences=None):
+        overrides = context_options(self.info.get("preferences", {}), preferences)
         route = proxy_config(proxy)
         if route and route["server"].startswith("socks5://") and route.get("username"):
             route = await self.client.call(
@@ -208,7 +212,7 @@ class RemoteSession:
 
         try:
             ctx = await self.browser.new_context(
-                proxy=route, viewport={"width": width, "height": height}
+                proxy=route, viewport={"width": width, "height": height}, **overrides
             )
         except BaseException:
             await release()
