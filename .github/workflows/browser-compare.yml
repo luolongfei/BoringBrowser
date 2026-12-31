@@ -1,0 +1,63 @@
+name: Offline Linux browser comparison
+on:
+  push:
+    branches: ['bench/linux-browser-resources-v0.3.14']
+    paths:
+      - .github/workflows/browser-compare.yml
+      - tools/browser_compare.py
+      - tools/browser_compare.sh
+permissions:
+  contents: read
+jobs:
+  comparison:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Prepare a common runtime
+        run: |
+          docker build -t bb-compare -f - . <<'EOF'
+          FROM python:3.12-slim-trixie
+          COPY deploy/constraints.txt /tmp/constraints.txt
+          RUN apt-get update && apt-get install -y --no-install-recommends xauth xvfb libatomic1 libgl1 libgl1-mesa-dri \
+            && pip install --no-cache-dir -c /tmp/constraints.txt 'playwright==1.66.1' 'aiohttp>=3.12,<4' 'cryptography>=45' \
+            && playwright install-deps chromium firefox \
+            && useradd -m -u 10001 bench
+          USER bench
+          WORKDIR /home/bench
+          ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/app BB_TEST_DESKTOP=1
+          EOF
+      - name: Fetch versioned binaries and verify archives
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/engines"/{bb,cloak,camoucat,chrome}
+          cd "$RUNNER_TEMP/engines"
+          fetch() {
+            curl --retry 3 --fail --silent --show-error --location --proto '=https' --max-time 420 -o "$1" "$2"
+            echo "$3  $1" | sha256sum --check -
+          }
+          fetch bb.tar.xz https://github.com/luolongfei/BoringBrowser/releases/download/v0.3.14/chromium-linux-amd64-159.0.8154.112.tar.xz a4e518cc2f5235a3037116c7d0430f643d825a3454ba8a6b6f8d023fe6c3efea
+          fetch cloak.tar.gz https://github.com/CloakHQ/CloakBrowser/releases/download/chromium-v146.0.7680.177.5/cloakbrowser-linux-x64.tar.gz 4a12bcde95fa1bb1beef2b41ab5e5c27c36be78e3be3d0dac8c64d705216670e
+          fetch chrome.zip https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/linux64/chrome-linux64.zip 6b10f4a9d82f26bff4c2ad4884f3ff955245de7cd8c9ec0745eee485fdd2f4eb
+          fetch camoucat.zip https://github.com/daijro/camoucat/releases/download/v159.0-beta.54/camoucat-159.0-beta.54-lin.x86_64.zip 120c0be0073fb6918fd4af8b0c643cc43454146e39546c59b9b2ae41881e4336
+          tar -xJf bb.tar.xz -C bb
+          (cd bb && sha256sum -c --quiet SHA256SUMS)
+          tar -xzf cloak.tar.gz -C cloak
+          unzip -q chrome.zip -d chrome
+          unzip -q camoucat.zip -d camoucat
+          chmod -R a+rX bb chrome camoucat cloak
+          chmod a+x camoucat/camoucat camoucat/camoucat-bin camoucat/gfxtest
+          test -x bb/opt/chromium.org/chromium/chrome
+          test -x chrome/chrome-linux64/chrome
+          test -x cloak/chrome
+      - name: Measure all groups on this runner
+        run: bash tools/browser_compare.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: offline-resources
+          path: ${{ runner.temp }}/samples.jsonl
+          retention-days: 7
+          if-no-files-found: warn
