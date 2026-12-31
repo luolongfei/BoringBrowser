@@ -8,12 +8,11 @@ import html
 import os
 import stat
 from contextlib import ExitStack
-from urllib.parse import urlsplit, urlunsplit
 
 from yarl import URL
 
 from .cookies import MAX_COOKIES, format_cookies, validate_cookies
-from .settings import Error, check
+from .settings import Error, check, validate_start_url
 
 PRIVATE = frozenset(("account", "startupCookies", "lastTabs"))
 HISTORY = ("History", "History-journal", "History-wal", "History-shm")
@@ -135,24 +134,29 @@ def restore_urls(configured, saved):
 
 
 def local_tabs(pages):
-    # The setting is opt-in. Keep only HTTP(S) paths, never usernames,
-    # passwords, query parameters, hash fragments or browser-internal URLs.
+    # urlsplit caches its input. Only pass a bounded origin and path to the
+    # startup validator. One extra character distinguishes a long path from
+    # a valid 4096-character address followed by a query or fragment.
     result = []
     for page in pages:
-        try:
-            u = urlsplit(page.url)
-            if (
-                u.scheme not in ("http", "https")
-                or not u.hostname
-                or u.username is not None
-                or u.port == 0
-            ):
-                continue
-            address = urlunsplit((u.scheme, u.netloc, u.path, "", ""))
-        except ValueError:
+        raw = page.url
+        if not isinstance(raw, str):
             continue
-        if address not in result and len(address) <= 4096 and "\\" not in address:
-            result.append(address)
+        scheme, separator, rest = raw[:4097].partition("://")
+        if not separator or scheme.lower() not in ("http", "https"):
+            continue
+        rest = rest.partition("?")[0].partition("#")[0]
+        authority = rest.partition("/")[0]
+        if not authority or "@" in authority:
+            continue
+        address = scheme.lower() + separator + rest
+        if address in result:
+            continue
+        try:
+            validate_start_url(address)
+        except Error:
+            continue
+        result.append(address)
         if len(result) == 12:
             break
     return result
@@ -177,11 +181,13 @@ class TabSnapshot:
         page.once("close", self._closed)
 
     def _opened(self, page):
+        if self._frozen:
+            return
         self._watch(page)
         self._capture()
 
     def _navigated(self, frame):
-        if frame.parent_frame is None:
+        if not self._frozen and frame.parent_frame is None:
             self._capture()
 
     def _cancel_timer(self):
@@ -194,7 +200,9 @@ class TabSnapshot:
         if not self._frozen and self.context.browser.is_connected():
             self._urls = local_tabs(self.context.pages)
 
-    def _closed(self, _):
+    def _closed(self, page):
+        # The caller can keep a closed page after the browser is gone.
+        page.remove_listener("framenavigated", self._navigated)
         if self._frozen:
             return
         # Window shutdown also sends individual page closes before disconnect.
@@ -205,23 +213,38 @@ class TabSnapshot:
             self._probe = self._schedule(self._confirm_close())
 
     async def _confirm_close(self):
+        if self._frozen:
+            return
         from playwright.async_api import Error as PlaywrightError
 
         # A browser round trip confirms an individual close before a later quit.
         # Allocate one browser-owned session lazily. It never reads page content.
         try:
             if self._cdp is None:
-                self._cdp = await self.context.browser.new_browser_cdp_session()
+                cdp = await self.context.browser.new_browser_cdp_session()
+                if self._frozen:
+                    return
+                self._cdp = cdp
             else:
                 await self._cdp.send("Browser.getVersion")
         except PlaywrightError:
             return
-        if self.context.pages:
+        if not self._frozen and self.context.pages:
             self._capture()
 
     def _freeze(self, _=None):
+        if self._frozen:
+            return
         self._frozen = True
         self._cancel_timer()
+        # Do not keep the driver's bound scheduler or other tabs alive through
+        # a retained context. Leave the user's own event handlers untouched.
+        self.context.remove_listener("page", self._opened)
+        self.context.remove_listener("close", self._freeze)
+        for page in self.context.pages:
+            page.remove_listener("framenavigated", self._navigated)
+            page.remove_listener("close", self._closed)
+        self._schedule = self._probe = self._cdp = self.context = None
 
     def finish(self):
         self._capture()

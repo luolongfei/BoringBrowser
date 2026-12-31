@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import assert from "node:assert/strict";
 import test from "node:test";
-import { clearControlTickets, useControlTicket } from "./src/controlTickets.ts";
+import {
+  beginControlSync,
+  clearControlTickets,
+  useControlTicket,
+} from "./src/controlTickets.ts";
 import { heartbeatDelay, viewerPoll } from "./src/viewerPoll.ts";
 
 test("a blocked frame does not interrupt a short lease", async (t) => {
@@ -133,6 +137,46 @@ test("a previous login cannot grant control or unlock a new request", async (t) 
   assert.equal(current.token.value, "current");
 });
 
+test("a retired claim cannot publish late or unlock its replacement", async (t) => {
+  t.after(clearControlTickets);
+  const owner = useControlTicket("stopped");
+  const old = Promise.withResolvers();
+  const abandoned = owner.request(() => old.promise);
+  const accept = beginControlSync();
+  accept(new Set());
+  assert.equal(owner.requesting.value, false);
+  const fresh = Promise.withResolvers();
+  const replacement = owner.request(() => fresh.promise);
+  old.resolve({ ticket: "obsolete" });
+  assert.equal(await abandoned, undefined);
+  assert.equal(owner.requesting.value, true);
+  assert.equal(owner.token.value, "");
+  fresh.resolve({ ticket: "current" });
+  await replacement;
+  assert.equal(owner.token.value, "current");
+});
+
+test("a sync cannot revoke a newly issued ticket or newer pending claim", async (t) => {
+  t.after(clearControlTickets);
+  const first = useControlTicket("new-grant");
+  const second = useControlTicket("new-claim");
+  const old = Promise.withResolvers();
+  const inFlight = first.request(() => old.promise);
+  const accept = beginControlSync();
+  old.resolve({ ticket: "first" });
+  await inFlight;
+  const next = Promise.withResolvers();
+  const pending = second.request(() => next.promise);
+  accept(new Set());
+  assert.equal(first.token.value, "first");
+  assert.equal(second.requesting.value, true);
+  beginControlSync()(new Set(["new-claim"]));
+  assert.equal(first.token.value, "");
+  next.resolve({ ticket: "second" });
+  await pending;
+  assert.equal(second.token.value, "second");
+});
+
 test("grace updates do not rewrite storage, and returning control forgets the saved ticket", async (t) => {
   const original = Object.getOwnPropertyDescriptor(
     globalThis,
@@ -166,6 +210,16 @@ test("grace updates do not rewrite storage, and returning control forgets the sa
   assert.equal(heartbeatDelay(reopened.reconnectSeconds.value), 666);
   assert.equal(writes, 1);
   assert.equal(storage["bb.control.example"], "demo");
+  storage.other = "unrelated";
+  const retired = useControlTicket("retired");
+  await retired.request(async () => ({ ticket: "expired" }));
+  assert.equal(storage["bb.control.retired"], "expired");
+  beginControlSync()(new Set(["example"]));
+  assert.equal(storage["bb.control.retired"], undefined);
+  assert.equal(retired.token.value, "");
+  assert.equal(storage["bb.control.example"], "demo");
+  assert.equal(storage.other, "unrelated");
+  assert.equal(writes, 2);
   reopened.clear("demo");
   active.renew(300);
   assert.equal(storage["bb.control.example"], undefined);

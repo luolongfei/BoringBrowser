@@ -42,7 +42,7 @@ import markUrl from "./mark.svg?no-inline";
 import Modal from "./Modal.vue";
 import CacheReview from "./CacheReview.vue";
 import PrivacyNotice from "./PrivacyNotice.vue";
-import { clearControlTickets } from "./controlTickets";
+import { beginControlSync, clearControlTickets } from "./controlTickets";
 import PanelDrawer from "./PanelDrawer.vue";
 import ToastHost from "./ToastHost.vue";
 import ThemeButton from "./ThemeButton.vue";
@@ -460,6 +460,35 @@ type ConsoleSync = SyncCursor &
     | { groups?: never; instances?: LiveInstance[] }
   );
 let cursor: SyncCursor | undefined;
+function liveIds(next: ConsoleSync) {
+  if (typeof next.revision !== "string" || !next.revision) return;
+  const rows = next.groups ? next.environments : next.instances;
+  if (!Array.isArray(rows)) return;
+  if ("groups" in next) {
+    if (
+      !Array.isArray(next.groups) ||
+      !("catalogRevision" in next) ||
+      typeof next.catalogRevision !== "string" ||
+      !next.catalogRevision ||
+      "instances" in next
+    )
+      return;
+  } else if ("environments" in next) return;
+  const active = new Set<string>();
+  const ids = new Set<string>();
+  for (const row of rows) {
+    if (!row?.id || typeof row.id !== "string" || ids.has(row.id)) return;
+    if ("instance" in row !== !!next.groups) return;
+    ids.add(row.id);
+    const instance = "instance" in row ? row.instance : row;
+    if (instance === null) continue;
+    const id = instance?.instanceId;
+    if (!id || typeof id !== "string" || active.has(id)) return;
+    if ("id" in instance && instance.id !== row.id) return;
+    active.add(id);
+  }
+  return active;
+}
 function mergeInstances(rows: Env[], instances: LiveInstance[]) {
   const live = new Map<string, LiveInstance>();
   for (const instance of instances) {
@@ -498,6 +527,7 @@ async function refresh(probe = false, incremental = false) {
       return;
     }
     const previous = incremental && catalogRevision ? cursor : undefined;
+    const pruneTickets = beginControlSync();
     const next = await api<ConsoleSync>(
       "v1/console/sync",
       previous ?? {},
@@ -524,6 +554,10 @@ async function refresh(probe = false, incremental = false) {
       previous.revision !== next.revision
     ) {
       throw new Error(t("服务暂不可用。"));
+    }
+    if (pruneTickets) {
+      const active = liveIds(next);
+      if (active) pruneTickets(active);
     }
     auth.value = true;
     stale.value = false;

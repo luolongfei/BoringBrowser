@@ -330,8 +330,16 @@ class Session:
             if not urls and startup.get("showHome"):
                 await self.page.set_content(home_page(self.profile))
         self.phase = "running"
-        self.browser.once("disconnected", lambda *_: self.driver.schedule(self.stop()))
+        # A lost controller pipe can skip the disconnect event entirely.
+        self.browser.once("disconnected", self._on_disconnected)
+        self.stack.callback(
+            self.browser.remove_listener, "disconnected", self._on_disconnected
+        )
         check(self.browser.is_connected(), "browser_disconnected", 503)
+
+    def _on_disconnected(self, *_):
+        if not self.stopping:
+            return self.driver.schedule(self.stop())
 
     def _save_tabs(self, snapshot):
         store_private(self.driver.store, self.env, "lastTabs", snapshot.finish())

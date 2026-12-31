@@ -76,7 +76,7 @@ async function mount(t) {
     },
     "./activity": { activity: vue.ref([]) },
     "./toasts": { clearToasts: noop },
-    "./controlTickets": { clearControlTickets: noop },
+    "./controlTickets": { beginControlSync: noop, clearControlTickets: noop },
   };
   script.runInNewContext({
     exports,

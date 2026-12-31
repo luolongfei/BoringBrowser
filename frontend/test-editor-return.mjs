@@ -7,6 +7,7 @@ import { Script } from "node:vm";
 import ts from "typescript";
 import * as vue from "vue";
 import { compileScript, parse } from "vue/compiler-sfc";
+import * as tickets from "./src/controlTickets.ts";
 import { reusableSettings } from "./src/reusableSettings.ts";
 
 // Execute App's real setup, including the session, catalog and opener watchers.
@@ -98,7 +99,7 @@ async function mount(t, { health = false } = {}) {
     },
     "./i18n": { t: (key) => key, locale: vue.ref("zh-CN") },
     "./activity": { record: nothing, activity: vue.ref([]) },
-    "./controlTickets": { clearControlTickets: nothing },
+    "./controlTickets": tickets,
     "./toasts": { notify: nothing, clearToasts: nothing },
     "./reusableSettings": { reusableSettings },
     "./api": {
@@ -132,6 +133,7 @@ async function mount(t, { health = false } = {}) {
   t.after(() => {
     stop();
     scope.stop();
+    tickets.clearControlTickets();
     assert(
       reads.every(
         ({ path }) =>
@@ -530,6 +532,104 @@ const active = {
   state: "running",
   contexts: [],
 };
+
+test("only a complete accepted list can retire a closed viewer's ticket", async (t) => {
+  const { app, respond, one, two } = await mountLive(t);
+  const owner = tickets.useControlTicket(active.instanceId);
+  await owner.request(async () => ({ ticket: "current" }));
+  respond({
+    ...snapshot([{ ...one, instance: active }, two]),
+    profilesRevision: "saved",
+  });
+  await app.refresh();
+  app.query.value = "no match";
+  assert.equal(app.rows.value.length, 0);
+  respond({ revision: "catalog-next" });
+  await app.refresh(false, true);
+  assert.equal(owner.token.value, "current");
+
+  const late = Promise.withResolvers();
+  respond(late.promise);
+  const old = app.refresh(false, true);
+  respond({ revision: "live", instances: [active] });
+  await app.refresh(false, true);
+  late.resolve({ revision: "older", instances: [] });
+  await old;
+  assert.equal(owner.token.value, "current");
+  respond({
+    revision: "bad",
+    instances: [{ ...active, id: "unknown", instanceId: "new" }],
+  });
+  await assert.rejects(app.refresh(false, true));
+  assert.equal(owner.token.value, "current");
+  for (const malformed of [
+    snapshot([{ ...one, instance: {} }, two]),
+    snapshot([{ ...two, instance: { ...active, instanceId: "another" } }]),
+    snapshot([two, two]),
+    { ...snapshot([]), instances: [] },
+  ]) {
+    respond(malformed);
+    await app.refresh();
+    assert.equal(owner.token.value, "current");
+  }
+  respond(snapshot([two]));
+  await app.refresh();
+  assert.equal(owner.token.value, "");
+});
+
+test("live sync retires only the stopped or replaced generation", async (t) => {
+  const { app, respond } = await mountLive(t);
+  const first = tickets.useControlTicket(active.instanceId);
+  const second = tickets.useControlTicket("new");
+  await first.request(async () => ({ ticket: "first" }));
+  const pending = Promise.withResolvers();
+  respond(pending.promise);
+  const read = app.refresh(false, true);
+  await second.request(async () => ({ ticket: "second" }));
+  pending.resolve({ revision: "same", instances: [active] });
+  await read;
+  assert.equal(first.token.value, "first");
+  assert.equal(second.token.value, "second");
+  respond({
+    revision: "changed",
+    instances: [{ ...active, instanceId: "new" }],
+  });
+  await app.refresh(false, true);
+  assert.equal(first.token.value, "");
+  assert.equal(second.token.value, "second");
+  respond({ revision: "empty", instances: [] });
+  await app.refresh(false, true);
+  assert.equal(second.token.value, "");
+});
+
+test("an open drawer checks health without retiring a ticket", async (t) => {
+  const { app, respond, reads } = await mount(t, { health: true });
+  const owner = tickets.useControlTicket("open");
+  await owner.request(async () => ({ ticket: "current" }));
+  app.show(app.envs.value[0], "details");
+  respond({ ok: true });
+  app.sync();
+  await setImmediate();
+  assert.equal(reads.at(-1).path, "v1/health");
+  assert.equal(owner.token.value, "current");
+});
+
+test("a full response from a previous login cannot retire new tickets", async (t) => {
+  const { app, respond } = await mountLive(t);
+  await tickets
+    .useControlTicket("old")
+    .request(async () => ({ ticket: "old" }));
+  const late = Promise.withResolvers();
+  respond(late.promise);
+  const old = app.refresh();
+  app.signOut();
+  await app.refresh();
+  const current = tickets.useControlTicket("fresh");
+  await current.request(async () => ({ ticket: "current" }));
+  late.resolve(snapshot([]));
+  await old;
+  assert.equal(current.token.value, "current");
+});
 
 test("live updates replace sessions by environment without rewriting saved rows", async (t) => {
   const { app, respond, reads, one, two } = await mountLive(t);
