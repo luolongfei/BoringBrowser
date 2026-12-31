@@ -7,7 +7,6 @@ import math
 import platform
 import re
 import secrets
-import shutil
 from contextlib import nullcontext
 from datetime import datetime, timezone
 
@@ -33,6 +32,7 @@ from .compat import (
     open_options,
     ordered_groups,
     selected_ids,
+    window_assertion,
     window_fields,
     window_page,
 )
@@ -255,6 +255,9 @@ class API:
             from .window_layout import x11
 
             check(x11(), "x11_required", 422)
+            from .bit_tools import BitTools
+
+            self.bit_tools = BitTools()
         self.driver = driver
         self.relay = relay
         self.grace = grace
@@ -333,6 +336,26 @@ class API:
                 check(s.id == identity["instanceId"], "instance_changed", 409)
             return s
 
+        if path in (
+            "/browser/close/all",
+            "/browser/close/byseqs",
+            "/browser/closing/reset",
+            "/v1/stop-all",
+        ):
+            from .bit_closing import dispatch_closing
+
+            return await dispatch_closing(drv, path, d, get, authorized)
+        if path in ("/utils/readexcel", "/autopaste"):
+            check(self.desktop, "desktop_disabled", 403)
+            check(not admin and scope == "*", "forbidden", 403)
+            return await self.bit_tools.dispatch(
+                path, d, lambda ident: target(get(ident))
+            )
+        if path in ("/rpa/run", "/rpa/stop", "/v1/rpa/status"):
+            from .bit_rpa import dispatch_rpa
+
+            return await dispatch_rpa(drv, path, d, get)
+
         # A handoff can outlive many edits. Wait before retaining any of the
         # replaceable maps, including records outside the caller's group.
         if path in ("/v1/checkpoint", "/v1/ack-pause"):
@@ -373,7 +396,7 @@ class API:
         def update_many(rows, params):
             compat = path.startswith("/browser/")
             if compat:
-                check(params or "isSynOpen" in d, "unsupported_field")
+                check(params or window_assertion(d), "unsupported_field")
             if "groupId" in params:
                 group_check(params["groupId"])
             check(not {"id", "seq", "lastTabs"} & params.keys(), "immutable_id")
@@ -401,7 +424,8 @@ class API:
             return (
                 s
                 for s in running.values()
-                if authorized(s.profile) and s.phase not in ("starting", "stopping")
+                if authorized(s.profile)
+                and s.phase not in ("starting", "stopping", "stopped")
             )
 
         def group_list():
@@ -523,6 +547,10 @@ class API:
             self._checking_proxy = True
             self._next_check = now + 3
             try:
+                if path == "/checkagent":
+                    return await check_proxy(
+                        drv, proxy, check_exists=d.get("checkExists", 0)
+                    )
                 return await check_proxy(drv, proxy)
             finally:
                 self._checking_proxy = False
@@ -604,9 +632,7 @@ class API:
                 save_maps(drv.store, groups=next_groups, groupSort=next_order)
             return {"id": g}
         if path == "/browser/list":
-            # Without an explicit filter, view() reads only the page's sessions.
-            opened = {s.env for s in visible()} if type(d.get("opened")) is bool else ()
-            return window_page(profiles.values(), opened, d, view, authorized)
+            return window_page(profiles, running, d, view, authorized)
         if path == "/v1/environments":
             wanted = None
             if "ids" in d:
@@ -691,6 +717,8 @@ class API:
             )
             return update_many([p], params)[0]
         if path in ("/browser/detail", "/v1/environments/detail"):
+            if path == "/browser/detail":
+                check(d.keys() == {"id"})
             return view(get(d.get("id")))
         if path in (
             "/browser/update/partial",
@@ -706,7 +734,7 @@ class API:
                 if "id" not in d
                 else [get(d["id"])]
             )
-            params = bit_options(d)
+            params = bit_options(d, path=path, targets=len(rows))
             target_field = {
                 "/browser/group/update": "groupId",
                 "/browser/remark/update": "remark",
@@ -723,6 +751,8 @@ class API:
         ):
             expected = "ids" if path.endswith("/ids") else "id"
             check(d.keys() & {"id", "ids", "browserId", "browserIds"} == {expected})
+            if path.startswith("/browser/"):
+                check(d.keys() == {expected})
             if admin and path == "/v1/environments/delete" and "revision" in d:
                 rows = [snapshot(d.get("id"))]
             else:
@@ -732,11 +762,15 @@ class API:
             remaining = profiles.copy()
             for p in rows:
                 del remaining[p["id"]]
-            save_maps(drv.store, profiles=remaining)
-            for p in rows:
-                directory = drv.store.root / "profiles" / p["id"]
-                if directory.exists():
-                    shutil.rmtree(directory)
+            from .profile_files import finish_change, stage_change
+
+            batch = stage_change(
+                drv,
+                [p["id"] for p in rows],
+                lambda: save_maps(drv.store, profiles=remaining),
+            )
+            profiles = groups = proxies = rows = remaining = p = None
+            await finish_change(batch)
             return {}
 
         # Keep only the targets of later waits so edits can free replaced maps.
@@ -768,6 +802,7 @@ class API:
                     409,
                 )
             targets = [p["id"] for p in batch]
+            del batch
             packages = d.get("includeExtensionCache", path == "/cache/clear")
             if path == "/v1/environments/cache-usage":
                 return await drv.cache_usage(
@@ -787,7 +822,8 @@ class API:
             if path == "/alldisplays":
                 check(not d)
                 return await drv.window_layout.displays(
-                    s for s in windows if s.phase == "running"
+                    (s for s in windows if s.phase == "running"),
+                    allow_system=scope == "*",
                 )
             return await drv.window_layout.arrange(
                 windows, d, flexible=path.endswith("/flexable")
@@ -805,7 +841,20 @@ class API:
                 p = get(d["id"])
                 s = await drv.launch(p["id"], **opts)
             version = getattr(getattr(s, "browser", None), "version", "")
-            connection = {**self.relay.grant(s)}
+            try:
+                # An opt-in launch must reach a real CDP handshake. HTTP
+                # discovery alone cannot claim ownership of the browser.
+                connection = (
+                    self.relay.grant(s, require_attachment=True)
+                    if d.get("requireAttachment")
+                    else self.relay.grant(s)
+                )
+            except BaseException as exc:
+                if running.get(p["id"]) is s:
+                    from ._lifecycle import rollback
+
+                    await rollback(s.stop(), exc)
+                raise
             scheme, _, address = connection.get("ws", "").partition("://")
             if scheme == "ws":
                 connection.update(http=address, httpUrl="http://" + address)
@@ -920,24 +969,6 @@ class API:
             else:
                 await s.stop()
             return {}
-        if path in ("/browser/close/all", "/browser/close/byseqs", "/v1/stop-all"):
-            if path == "/browser/close/byseqs":
-                check(d.keys() == {"seqs"})
-                seqs = d["seqs"]
-                check(isinstance(seqs, list) and all(type(i) is int for i in seqs))
-                wanted = set(seqs)
-                rows = [s for s in visible() if s.profile["seq"] in wanted]
-            else:
-                check(not d)
-                rows = list(visible())
-            await asyncio.gather(*(s.stop() for s in rows))
-            return {"closed": len(rows)}
-        if path == "/browser/closing/reset":
-            p = get(d.get("id"))
-            check(
-                p["id"] not in running or not running[p["id"]].stopping, "closing", 409
-            )
-            return {}
         if path == "/browser/opened/ids":
             return [s.env for s in visible()]
         if path in (
@@ -950,9 +981,12 @@ class API:
             probe = path in ("/browser/pids/all", "/browser/pids/alive")
             ports = path == "/browser/ports"
             if ports:
+                check(d.keys() <= {"ids"})
                 port = getattr(self.relay, "public_port", None)
                 if type(port) is not int:
                     port = getattr(self.relay, "port", None)
+                check(type(port) is int and 0 < port <= 65535, "cdp_unavailable", 503)
+                port = str(port)
             return {
                 s.env: port if ports else s.pid
                 for s in visible()
@@ -962,21 +996,23 @@ class API:
             check(admin, "forbidden", 403)
             s = target(get(d.get("id")))
             return await control(s, path.split("/")[-1], d, self.grace)
-        if path == "/browser/cookies/format":
-            from .cookies import format_cookies
+        if path.startswith("/browser/cookies/"):
+            from .bit_cookies import dispatch_cookies
 
-            return format_cookies(d.get("cookie"), d.get("hostname"))
-        if path.startswith(("/browser/cookies/", "/v1/cookies/")):
-            action = path.split("/")[-1]
-            if path.startswith("/browser/"):
-                check(path.count("/") == 3 and len(d.keys() & {"id", "browserId"}) == 1)
-                fields = {"id", "browserId", "instanceId", "context"}
-                if action == "set":
-                    fields.add("cookies")
-                check(d.keys() <= fields)
+            check(path.count("/") == 3)
+            return await dispatch_cookies(drv, path.rsplit("/", 1)[1], d, get, target)
+        if path.startswith("/v1/cookies/"):
+            check(path.count("/") == 3)
             s = target(get(d.get("browserId", d.get("id"))))
-            return await cookies(s, action, d)
-        if path in ("/v1/preview", "/browser/fingerprint/random"):
+            return await cookies(s, path.rsplit("/", 1)[1], d)
+        if path == "/browser/fingerprint/random":
+            check(d.keys() == {"browserId"})
+            profile = get(d["browserId"])
+            # Preview the supported preferences without committing a new
+            # profile, changing the active session or touching device APIs.
+            options = window_fields({**public(profile), "instance": None})
+            return {**options.get("browserFingerPrint", {}), "size": choose_size()}
+        if path == "/v1/preview":
             return {"size": choose_size()}
         if path.startswith(("/browserTag/", "/extralog/")):
             check(scope == "*", "forbidden", 403)
@@ -984,25 +1020,41 @@ class API:
         raise Error("unsupported", 501)
 
 
+def _log_view(row):
+    """Project historical records without changing or attributing old entries."""
+    fields = ("id", "created_time", "log_username", "log_userid", *LOG_FIELDS)
+    return {key: row.get(key, "") for key in fields}
+
+
 def catalog(path, d, store, get, writable):
+    check(path.count("/") == 2)
     _, kind, action = path.split("/")
     tags = kind == "browserTag"
     table = "tags" if tags else "records"
     rows = store.data[table]
     profiles = store.data["profiles"]
     ident = str(d.get("id", ""))
+    if not tags and action in ("detail", "update", "delete"):
+        check(
+            type(d.get("id")) in (int, str)
+            and re.fullmatch("[1-9][0-9]{0,15}", ident)
+            and int(ident) < 2**53,
+            "invalid_id",
+        )
     if action == "list":
         if tags:
             return [tag.copy() for tag in rows.values()]
         page = log_page(list(rows.values()), d)
-        page["list"] = [row.copy() for row in page["list"]]
+        page["list"] = [_log_view(row) for row in page["list"]]
         return page
     if action == "detail" and not tags:
+        check(d.keys() <= {"id", "name"} and isinstance(d.get("name", ""), str))
         check(ident in rows, "not_found", 404)
-        return rows[ident].copy()
+        return _log_view(rows[ident])
     # Preserve the greatest issued ID even when deleting the last row of a
     # legacy store. A delayed delete must never target a later insertion.
     sequence = None
+    metadata = {}
     if not tags:
         sequence = max(store.data.get("recordSeq", 0), max(map(int, rows), default=0))
     rows = rows.copy()
@@ -1040,6 +1092,12 @@ def catalog(path, d, store, get, writable):
             if rows.get(ident) == entry:
                 return entry.copy()
         elif action == "add":
+            # The store is the only local principal. Never use an OS login,
+            # a credential or its digest as a public owner identifier.
+            owner = store.data.get("logOwnerId")
+            if not owner:
+                metadata["logOwnerId"] = owner = new_id()
+            entry.update(log_username="local", log_userid=owner)
             entry["created_time"] = datetime.now(timezone.utc).strftime(
                 "%Y-%m-%d %H:%M:%S"
             )
@@ -1090,5 +1148,7 @@ def catalog(path, d, store, get, writable):
     if tags:
         save_maps(store, tags=rows)
     else:
-        save_maps(store, records=rows, recordSeq=sequence)
+        save_maps(store, records=rows, recordSeq=sequence, **metadata)
+        if ident in rows:
+            return _log_view(rows[ident])
     return rows.get(ident, {}).copy()

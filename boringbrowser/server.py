@@ -23,7 +23,7 @@ from . import context_proxy
 from ._lifecycle import protected
 from .api import API, CHECKED_SAVES
 from .driver import Driver, StartOwner
-from .gateway import api_error, desktop_mode, envelope, json_errors
+from .gateway import api_error, desktop_mode, envelope, json_errors, request_json
 from .gateway import frontend as frontend
 from .gateway import secret as secret
 from .gateway import tls as tls
@@ -330,7 +330,7 @@ def unix_app(api, keys):
             scope = "*" if admin else scope_for(keys, req.headers.get("X-Api-Key", ""))
             if req.content_type != "application/json":
                 raise web.HTTPUnsupportedMediaType()
-            data = await req.json()
+            data = await req.json(loads=request_json)
         except Error as e:
             return api_error(e.status, e.code)
         except (ValueError, LookupError, RecursionError):
@@ -348,6 +348,7 @@ def unix_app(api, keys):
             "/v1/window/snapshot",
             "/v1/proxy/check",
             "/checkagent",
+            "/autopaste",
             "/v1/environments/cache-usage",
             "/v1/instances/resources",
             "/v1/console/resources",

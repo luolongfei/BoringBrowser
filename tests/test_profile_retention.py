@@ -325,3 +325,58 @@ async def test_invalid_opened_does_not_scan_sessions(api, windows):
             await api.dispatch("/browser/list", {"opened": bad}, ["default"])
         assert wrong.value.status == 400
     assert active.visited == 0 and not lookups
+
+
+@pytest.mark.parametrize("opened", [None, False, True])
+async def test_bit_id_queries_never_scan_unrelated_profiles_or_sessions(
+    api, windows, opened
+):
+    active, lookups = windows
+    seen = []
+
+    class Scoped(dict):
+        def values(self):
+            raise AssertionError("ID selection must not walk all saved profiles")
+
+        def get(self, key):
+            seen.append(key)
+            return super().get(key)
+
+    db = api.driver.store.data
+    original = db["profiles"]
+    db["profiles"] = Scoped(original)
+    try:
+        selection = ["d", "a", "b", "missing", "z", "b"]
+        data = {"ids": selection, "sort": "desc", "pageSize": 2}
+        if opened is not None:
+            data["opened"] = opened
+        result = await api.dispatch("/browser/list", data, ["default"])
+        expected = {None: ["d", "b", "z"], True: ["b", "z"], False: ["d"]}[opened]
+        assert result["totalNum"] == len(expected)
+        assert [item["id"] for item in result["list"]] == expected[:2]
+        assert seen == list(dict.fromkeys(selection))
+        assert active.visited == 0 and set(lookups) <= {"b", "d", "z"}
+        seen.clear()
+        assert not (await api.dispatch("/browser/list", {"ids": []}, ["default"]))[
+            "list"
+        ]
+        assert not seen
+    finally:
+        db["profiles"] = original
+
+
+async def test_opened_query_uses_running_index_and_keeps_profile_order(api, windows):
+    class Indexed(dict):
+        def values(self):
+            raise AssertionError("Only running IDs can match opened=true")
+
+    db = api.driver.store.data
+    original = db["profiles"]
+    db["profiles"] = Indexed(original)
+    try:
+        # Launch order is independent of the saved sequence number.
+        api.driver.running["z"] = api.driver.running.pop("z")
+        page = await api.dispatch("/browser/list", {"opened": True}, ["default"])
+        assert [row["id"] for row in page["list"]] == ["z", "b", "c"]
+    finally:
+        db["profiles"] = original

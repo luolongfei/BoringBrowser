@@ -336,17 +336,18 @@ async def _input(s, page, action, data):
     return {}
 
 
-async def cookies(s, action, data):
-    from .cookies import validate_cookies
-
+async def cookies(s, action, data, *, validate=None):
     ident = data.get("context", "default")
     check(isinstance(ident, str), "context_not_found", 404)
     context = s.contexts.get(ident)
-    check(context, "context_not_found", 404)
+    check(context is not None, "context_not_found", 404)
     if action == "get":
         return await context.cookies()
     if action == "set":
-        incoming = validate_cookies(data.get("cookies"))
+        if validate is None:
+            from .cookies import validate_cookies as validate
+
+        incoming = validate(data.get("cookies"))
         await context.add_cookies(incoming)
     elif action == "clear":
         await context.clear_cookies()

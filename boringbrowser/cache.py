@@ -45,7 +45,7 @@ def _available(ok):
     check(ok, "cache_directory_unavailable", 409)
 
 
-def _mounted(profiles, ids, include_extensions):
+def _mounted(profiles, ids, include_extensions, *, entire_profile=False):
     # A Linux bind mount can share st_dev with the cache. Check once per
     # explicit batch, including descendants shutil.rmtree would otherwise enter.
     blocked = set()
@@ -65,7 +65,8 @@ def _mounted(profiles, ids, include_extensions):
             if parts[0] not in ids:
                 continue
             if (
-                len(parts) == 1
+                entire_profile
+                or len(parts) == 1
                 or parts[1] in ROOT_CACHES
                 or (include_extensions and parts[1] == "extensions_crx_cache")
                 or (
@@ -86,6 +87,15 @@ def _open(stack, name, parent=None):
         raise Error("cache_directory_unavailable", 409) from exc
     stack.callback(os.close, fd)
     return fd
+
+
+def _check_unlocked(folder):
+    # Do not follow a Chromium lock symlink or assume it is stale.
+    try:
+        os.stat("SingletonLock", dir_fd=folder, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    raise Error("environment_busy", 409)
 
 
 def _locations(stack, folder, include_extensions):
@@ -124,39 +134,68 @@ def _detach(root, ids, include_extensions):
             folder = _open(stack, ident, profiles)
             if folder is None:
                 continue
+            _check_unlocked(folder)
             for parent, names in _locations(stack, folder, include_extensions):
                 _available(os.fstat(parent).st_dev == device)
                 for name, info in _directories(parent, names):
                     _available(info.st_dev == device)
                     found.append((parent, name, info))
-        if not found:
-            return None, 0
-        quarantine = "bb-cache-" + new_id()
-        os.mkdir(quarantine, 0o700, dir_fd=anchor)
-        moved = []
-        try:
-            staging = _open(stack, quarantine, anchor)
-            _available(staging is not None)
-            for parent, name, info in found:
-                dest = str(len(moved))
-                os.rename(name, dest, src_dir_fd=parent, dst_dir_fd=staging)
-                moved.append((parent, name, dest))
-                actual = os.stat(dest, dir_fd=staging, follow_symlinks=False)
-                if not os.path.samestat(info, actual):
-                    raise OSError("cache directory changed")
-            entries = [info for _, _, info in found]
-            return (root / quarantine, os.fstat(staging), entries), len(found)
-        except (OSError, Error):
-            # Continue restoring the rest even if one slot has been reoccupied.
-            for parent, name, dest in reversed(moved):
-                with suppress(OSError):
-                    try:
-                        os.stat(name, dir_fd=parent, follow_symlinks=False)
-                    except FileNotFoundError:
-                        os.rename(dest, name, src_dir_fd=staging, dst_dir_fd=parent)
+        return _stage(stack, root, anchor, found)
+
+
+def _stage(stack, root, anchor, found, *, prefix="bb-cache-", commit=None):
+    """Detach before publishing the new metadata. Roll back either failure."""
+    if not found:
+        if commit:
+            commit()
+        return None, 0
+    quarantine = prefix + new_id()
+    os.mkdir(quarantine, 0o700, dir_fd=anchor)
+    created = os.stat(quarantine, dir_fd=anchor, follow_symlinks=False)
+    moved = []
+    try:
+        staging = _open(stack, quarantine, anchor)
+        _available(staging is not None)
+        _available(os.path.samestat(created, os.fstat(staging)))
+        for parent, name, info in found:
+            dest = str(len(moved))
+            os.rename(name, dest, src_dir_fd=parent, dst_dir_fd=staging)
+            actual = os.stat(dest, dir_fd=staging, follow_symlinks=False)
+            moved.append((parent, name, dest, actual))
+            if not os.path.samestat(info, actual):
+                raise OSError("cache directory changed")
+        entries = [info for _, _, info in found]
+        batch = (root / quarantine, os.fstat(staging), entries)
+        if commit:
+            commit()
+        return batch, len(found)
+    except BaseException as failure:
+        # Continue restoring the rest even if one slot has been reoccupied.
+        # BB_DATA requires exclusive ownership. POSIX cannot prevent another
+        # same-user writer bypassing the driver's lock between stat and rename.
+        for parent, name, dest, staged in reversed(moved):
             with suppress(OSError):
-                os.rmdir(quarantine, dir_fd=anchor)
-            raise
+                current = os.stat(dest, dir_fd=staging, follow_symlinks=False)
+                if (
+                    not os.path.samestat(staged, current)
+                    or staged.st_mode != current.st_mode
+                    or staged.st_ctime_ns != current.st_ctime_ns
+                ):
+                    continue
+                try:
+                    os.stat(name, dir_fd=parent, follow_symlinks=False)
+                except FileNotFoundError:
+                    os.rename(dest, name, src_dir_fd=staging, dst_dir_fd=parent)
+        try:
+            current = os.stat(quarantine, dir_fd=anchor, follow_symlinks=False)
+            if not os.path.samestat(created, current):
+                raise OSError("staging directory changed")
+            os.rmdir(quarantine, dir_fd=anchor)
+        except OSError:
+            # Never prune an incomplete rollback. Preserve the quarantine.
+            if isinstance(failure, Exception):
+                raise Error("cache_cleanup_failed", 500) from None
+        raise
 
 
 def _remove(directory, info, entries):
@@ -168,7 +207,10 @@ def _remove(directory, info, entries):
         target = directory / str(index)
         if not os.path.samestat(expected, target.lstat()):
             raise OSError("cache directory changed")
-        shutil.rmtree(target)
+        if stat.S_ISDIR(expected.st_mode):
+            shutil.rmtree(target)
+        else:
+            target.unlink()
     directory.rmdir()
 
 

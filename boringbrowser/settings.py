@@ -293,6 +293,7 @@ class Store:
         self._writer = writer_lock(self.root) if exclusive else None
         # In-memory change counter. Reopening a store invalidates console polls.
         self.revision = secrets.randbits(128)
+        self._cache_watch = None
         self._owner = os.getpid()
         try:
             self._load()
@@ -365,6 +366,32 @@ class Store:
                 atomic(self.file, raw)
                 self._snapshot = raw
         self.revision += 1
+        if self._cache_watch is not None:
+            # Committers still hold the replaced rows for rollback. Invalidate
+            # now, before a later allocation can reuse a retired object's ID.
+            self._cache_unchanged()
+
+    def _watch_cache(self, ids):
+        profiles = self.data["profiles"]
+        self._cache_watch = {
+            key: (id(profiles[key]), profiles[key]["groupId"]) for key in ids
+        }
+
+    def _invalidate_cache_scan(self, ids):
+        # Starting and stopping a session can change caches without saving.
+        if self._cache_watch and any(key in self._cache_watch for key in ids):
+            self._cache_watch = None
+
+    def _cache_unchanged(self):
+        # Never retain old profiles or block unrelated changes during a scan.
+        if self._cache_watch is None:
+            return False
+        for key, (stamp, group) in self._cache_watch.items():
+            row = self.data["profiles"].get(key)
+            if row is None or id(row) != stamp or row.get("groupId") != group:
+                self._cache_watch = None
+                return False
+        return True
 
     def _encode(self):
         return self.cipher.encrypt(json.dumps(self.data, ensure_ascii=False).encode())

@@ -43,7 +43,7 @@ CMD ["driver"]
 
 FROM candidate-driver AS candidate-check
 USER root
-RUN apt-get update && apt-get install -y --no-install-recommends xauth xvfb \
+RUN apt-get update && apt-get install -y --no-install-recommends xauth xvfb x11-xserver-utils x11-utils \
     && pip install --no-cache-dir -c /app/constraints.txt pytest pytest-asyncio \
     && rm -rf /var/lib/apt/lists/*
 USER bb

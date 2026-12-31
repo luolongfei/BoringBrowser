@@ -44,6 +44,18 @@ def tls():
     raise ValueError("Cannot load BB_TLS_CERT and BB_TLS_KEY")
 
 
+def _request_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("invalid_request")
+    return result
+
+
+def request_json(payload):
+    """Reject conflicting targets or credentials before choosing a value."""
+    return json.loads(payload, object_pairs_hook=_request_object)
+
+
 def _failure(code):
     return {"success": False, "msg": code, "code": code}
 
@@ -118,6 +130,7 @@ def frontend(sock, static=None, password=None, *, desktop=False):
         "/v1/start": launches,
         "/v1/console/start": launches,
         "/browser/open": launches,
+        "/rpa/run": launches,
         "/v1/checkpoint": pauses,
         "/v1/ack-pause": pauses,
     }
@@ -168,7 +181,7 @@ def frontend(sock, static=None, password=None, *, desktop=False):
                 if len(recent) >= 8:
                     raise web.HTTPTooManyRequests()
                 try:
-                    body = json.loads(raw.decode("utf-8"))
+                    body = request_json(raw.decode("utf-8"))
                     entered = body["password"]
                     valid = isinstance(entered, str) and secrets.compare_digest(
                         entered.encode(), password.encode()

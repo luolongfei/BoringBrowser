@@ -59,6 +59,17 @@ export type Display = {
   scaleFactor: number;
   colorDepth: number;
   internal: boolean;
+  /** The driver uses X11 coordinates until a desktop window is available. */
+  source: "x11" | "cdp";
+  isPrimary: boolean;
+  rotation: 0 | 90 | 180 | 270;
+  monochrome: boolean;
+  depthPerComponent: number;
+  /** Zero when the underlying display API did not report a refresh rate. */
+  displayFrequency: number;
+  colorSpace: string;
+  accelerometerSupport: "unknown" | "available" | "unavailable";
+  touchSupport: "unknown" | "available" | "unavailable";
 };
 export type LayoutOptions = {
   ids?: string[];
@@ -93,6 +104,24 @@ export type StartupCookies =
   | { cookie: string; hostname?: string }[];
 export type GroupInfo = { id: string; groupName: string; sortNum?: number };
 export type TagInfo = { id: string; tagName: string; tagColor: string };
+const rpaStates = [
+  "idle",
+  "starting",
+  "running",
+  "stopping",
+  "completed",
+  "stopped",
+  "failed",
+] as const;
+export type RpaState = (typeof rpaStates)[number];
+export type RpaReceipt = Readonly<{
+  id: string;
+  browserId: string;
+  state: RpaState;
+  runId: string | null;
+  instanceId?: string;
+  error?: string;
+}>;
 type ProfileFields = {
   name: string;
   platform?: string;
@@ -179,6 +208,14 @@ const defaults: Preferences = {
   reducedMotion: "system",
 };
 const maxWaitMs = 3_600_000;
+
+function validId(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(value);
+}
+
+function validRunId(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9a-f]{32}$/.test(value);
+}
 
 // Mixing HTTP or compatibility spellings into SDK options can drop a URL.
 function hasRawUrlOptions(options: object) {
@@ -467,6 +504,13 @@ export class Client {
     };
     return client;
   }
+  #publicCode(code: unknown) {
+    return typeof code === "string" &&
+      code !== this.#remote?.apiKey.trim() &&
+      publicCodes.has(code)
+      ? code
+      : "request_failed";
+  }
   async call<T = unknown>(path: string, data: Payload = {}): Promise<T> {
     if (this.closed) throw new Error("driver_disconnected");
     if (
@@ -482,8 +526,9 @@ export class Client {
       throw new Error("forbidden");
     // The saved wait is known only to the driver. Reserve its maximum in the
     // transport deadline without writing a launch override.
-    const opening = path === "/v1/start" || path === "/browser/open";
-    const wait = !opening
+    const profileWait = path === "/v1/start" || path === "/browser/open";
+    const opening = profileWait || path === "/rpa/run";
+    const wait = !profileWait
       ? 0
       : path === "/browser/open" || data.wait_ms === undefined
         ? maxWaitMs
@@ -570,15 +615,60 @@ export class Client {
     }
     if (typeof result?.success !== "boolean")
       throw new Error("invalid_response");
-    if (!result.success)
-      throw new Error(
-        typeof result.code === "string" &&
-          result.code !== this.#remote?.apiKey.trim() &&
-          publicCodes.has(result.code)
-          ? result.code
-          : "request_failed",
-      );
+    if (!result.success) throw new Error(this.#publicCode(result.code));
     return result.data as T;
+  }
+  async #rpa(path: string, id: string, ifRunId?: string): Promise<RpaReceipt> {
+    if (!validId(id)) throw new Error("invalid_id");
+    const row = await this.call<RpaReceipt>(
+      path,
+      ifRunId === undefined ? { id } : { id, ifRunId },
+    );
+    if (
+      row?.id !== id ||
+      !validId(row.browserId) ||
+      !rpaStates.includes(row.state) ||
+      (path === "/rpa/run" && row.state === "idle") ||
+      (row.state === "idle" ? row.runId !== null : !validRunId(row.runId)) ||
+      ("instanceId" in row && !validId(row.instanceId))
+    )
+      throw new Error("invalid_response");
+    if (ifRunId !== undefined && ifRunId !== row.runId)
+      throw new Error("instance_changed");
+    return {
+      id,
+      browserId: row.browserId,
+      state: row.state,
+      runId: row.runId,
+      ...("instanceId" in row && { instanceId: row.instanceId }),
+      ...("error" in row && { error: this.#publicCode(row.error) }),
+    };
+  }
+  /** Start a registered task. The receipt acknowledges page readiness. */
+  runRpa(id: string): Promise<RpaReceipt> {
+    return this.#rpa("/rpa/run", id);
+  }
+  /** Read the current or last state without changing the run. */
+  rpaStatus(id: string): Promise<RpaReceipt> {
+    return this.#rpa("/v1/rpa/status", id);
+  }
+  /** Pass the launch runId to avoid stopping a later run of this task. */
+  async stopRpa(
+    id: string,
+    options?: { ifRunId: string },
+  ): Promise<RpaReceipt> {
+    if (options === undefined) return this.#rpa("/rpa/stop", id);
+    if (
+      !options ||
+      typeof options !== "object" ||
+      Array.isArray(options) ||
+      !Object.hasOwn(options, "ifRunId") ||
+      Object.keys(options).length !== 1
+    )
+      throw new Error("invalid_request");
+    const { ifRunId } = options;
+    if (!validRunId(ifRunId)) throw new Error("invalid_id");
+    return this.#rpa("/rpa/stop", id, ifRunId);
   }
   async groups() {
     return this.call<GroupInfo[]>("/v1/groups");
@@ -654,8 +744,7 @@ export class Client {
       if (!Array.isArray(ids)) throw new Error("invalid_request");
       const selected = [...ids];
       for (const id of selected) {
-        if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(id))
-          throw new Error("invalid_id");
+        if (!validId(id)) throw new Error("invalid_id");
       }
       filters = { ...filters, ids: selected };
       empty = selected.length === 0;

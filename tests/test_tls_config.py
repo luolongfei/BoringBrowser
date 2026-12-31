@@ -127,11 +127,13 @@ async def test_browser_ports_report_advertised_port_in_scope(relay, expected):
     api = API(SimpleNamespace(store=store, running=running), relay)
     bound = relay.port
     assert await api.dispatch("/browser/ports", {}, ["mine"]) == {
-        "a": expected,
-        "b": expected,
+        "a": str(expected),
+        "b": str(expected),
     }
     selected = {"ids": ["b", "c"]}
-    assert await api.dispatch("/browser/ports", selected, ["mine"]) == {"b": expected}
+    assert await api.dispatch("/browser/ports", selected, ["mine"]) == {
+        "b": str(expected)
+    }
     assert await api.dispatch("/browser/pids", selected, ["mine"]) == {"b": 2}
     assert relay.port == bound
 

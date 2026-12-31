@@ -47,10 +47,10 @@ function snapshot(rows, revision = "catalog-next") {
     environments: rows,
   };
 }
-async function mount(t) {
+async function mount(t, { health = false } = {}) {
   const window = Object.assign(new EventTarget(), {
     setTimeout,
-    setInterval: () => 0,
+    setInterval,
   });
   const document = new EventTarget();
   class Element {
@@ -132,7 +132,12 @@ async function mount(t) {
   t.after(() => {
     stop();
     scope.stop();
-    assert(reads.every((call) => call.path === "v1/console/sync"));
+    assert(
+      reads.every(
+        ({ path }) =>
+          path === "v1/console/sync" || (health && path === "v1/health"),
+      ),
+    );
   });
   await start();
   assert.equal(app.auth.value, true);
@@ -152,6 +157,76 @@ async function mount(t) {
     },
   };
 }
+
+function visibility(document, hidden) {
+  document.hidden = hidden;
+  document.dispatchEvent(new Event("visibilitychange"));
+}
+
+test("returning just before the old tick starts a fresh eight-second interval", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const { document, reads } = await mount(t);
+  visibility(document, true);
+  t.mock.timers.tick(7900);
+  visibility(document, false);
+  await setImmediate();
+  assert.equal(reads.length, 2);
+  assert.equal(reads[1].body.revision, "catalog-v1");
+  t.mock.timers.tick(7999);
+  assert.equal(reads.length, 2);
+  t.mock.timers.tick(1);
+  assert.equal(reads.length, 3);
+});
+
+test("a hidden tab drops the timer even after an outstanding read finishes", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const { app, document, reads, respond } = await mount(t);
+  const pending = Promise.withResolvers();
+  respond(pending.promise);
+  t.mock.timers.tick(8000);
+  visibility(document, true);
+  visibility(document, false);
+  assert.equal(reads.length, 2);
+  assert.equal(reads[1].signal.aborted, false);
+  visibility(document, true);
+  pending.resolve({ revision: "catalog-v1" });
+  await setImmediate();
+  let checks = 0;
+  Object.defineProperty(document, "hidden", {
+    configurable: true,
+    get: () => (++checks, true),
+  });
+  t.mock.timers.tick(24000);
+  assert.equal(checks, 0);
+  delete document.hidden;
+  visibility(document, false);
+  assert.equal(reads.length, 3);
+  await setImmediate();
+  app.signOut();
+  t.mock.timers.tick(24000);
+  assert.equal(reads.length, 3);
+});
+
+test("a drawer probe cannot replace the list refresh after returning to the list", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const { app, document, reads, respond } = await mount(t, { health: true });
+  app.show(app.envs.value[0], "edit");
+  const pending = Promise.withResolvers();
+  respond(pending.promise);
+  t.mock.timers.tick(8000);
+  assert.equal(reads[1].path, "v1/health");
+  await app.dismissEditor();
+  visibility(document, true);
+  visibility(document, false);
+  assert.equal(reads.length, 2);
+  pending.resolve({ ok: true });
+  await setImmediate();
+  assert.equal(reads.length, 3);
+  assert.equal(reads[2].path, "v1/console/sync");
+  assert.equal(reads[2].body.revision, "catalog-v1");
+  t.mock.timers.tick(7999);
+  assert.equal(reads.length, 3);
+});
 
 test("direct list editing returns focus to the original list item without scrolling", async (t) => {
   const { app, document, opener, reads } = await mount(t);

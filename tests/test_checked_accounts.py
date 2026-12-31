@@ -4,17 +4,16 @@
 import asyncio
 import tempfile
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 from aiohttp import ClientSession, UnixConnector, web
 from aiohttp.test_utils import TestClient, TestServer
 
+from boringbrowser import Driver, Error
 from boringbrowser.api import API
 from boringbrowser.gateway import frontend
 from boringbrowser.server import unix_app
-from boringbrowser.settings import Error, Store
 
 CREATE = "/v1/console/create-checked"
 EDIT = "/v1/console/edit-checked"
@@ -29,10 +28,10 @@ VERIFIED = {"X-Internal-Verified": "1"}
 
 
 @pytest.fixture
-def api(tmp_path):
-    store = Store(tmp_path / "vault")
-    store.data["groups"]["extra"] = "Second group"
-    return API(SimpleNamespace(store=store, running={}), None)
+async def api(tmp_path):
+    async with Driver(tmp_path / "vault", idle_seconds=60) as driver:
+        driver.store.data["groups"]["extra"] = "Second group"
+        yield API(driver, None)
 
 
 async def rejected(api, path, data, code, status=409, *, scope="*", admin=True):

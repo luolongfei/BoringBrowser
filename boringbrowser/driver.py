@@ -11,9 +11,6 @@ from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from playwright.async_api import Error as PlaywrightError
-from playwright.async_api import async_playwright
-
 from ._lifecycle import acquire_context, exit_scope, protected, rollback
 from .browsing import (
     configure_context,
@@ -43,6 +40,13 @@ from .startup import clear_history, home_page, restore_urls, store_private
 _INHERIT = object()
 
 
+def async_playwright():
+    # Keep the HTTP supervisor lean until it starts its first controller.
+    from playwright.async_api import async_playwright as manager
+
+    return manager()
+
+
 async def _wait_browser_exit(pid, birth, timeout=5):
     # If Node died abruptly, Chromium may still be flushing its profile after
     # the pipe closed. Bound the wait. Never send a termination signal.
@@ -61,6 +65,8 @@ async def _wait_browser_exit(pid, birth, timeout=5):
 
 
 async def _open_start_page(page, url, proxied):
+    from playwright.async_api import Error as PlaywrightError
+
     # Headless Shell may commit a final 407. Full Chromium can instead reject
     # the same navigation with a generic HTTP error. Inspect only its document.
     proxy_error = False
@@ -475,7 +481,8 @@ class Session:
             await protected(self.stack.aclose())
         finally:
             self.phase = "stopped"
-            self.driver.running.pop(self.env, None)
+            if self.driver.running.get(self.env) is self:
+                self.driver.running.pop(self.env)
             self.closed.set()
             if (capacity := getattr(self.driver, "_capacity", None)) is not None:
                 capacity.set()
@@ -536,7 +543,7 @@ class Driver:
         self.idle_seconds = idle_seconds
         self.running = {}
         self.tasks = set()
-        self._cache_measuring = False
+        self._cache_measuring = None
         self.pw = None
         self._entered = False
         self._closing = None
@@ -544,6 +551,7 @@ class Driver:
         self._timer = None
         self._waiters = 0
         self._opening = {}
+        self._retiring = {}
 
     def schedule(self, coro):
         t = asyncio.create_task(coro)
@@ -555,6 +563,9 @@ class Driver:
         if self._closing is not None:
             check(self._closing.done(), "driver_closing", 409)
             self.store = Store(self.store.root, exclusive=True)
+            if self._retiring:
+                for env in self._retiring.keys() - self.store.data["profiles"].keys():
+                    del self._retiring[env]
             self._closing = None
         self.store.ensure_owner()
         check(not self._entered, "driver_already_started", 409)
@@ -598,12 +609,31 @@ class Driver:
             old, self.pw = self.pw, None
             self._begin_transition(old)
 
+    async def _retire_browser(self, env, mode, pid, birth):
+        await _wait_browser_exit(pid, birth)
+        if mode != "temporary" and env in self.store.data["profiles"]:
+            from ._closing import process_exited
+
+            if not process_exited(pid, birth):
+                # A bounded wait may expire before Chromium has flushed its files.
+                # At most one identity per saved profile, no timer or Session.
+                self._retiring[env] = pid, birth
+
+    def check_retiring(self, env):
+        if previous := self._retiring.get(env):
+            from ._closing import process_exited
+
+            check(process_exited(*previous), "environment_busy", 409)
+            del self._retiring[env]
+
     def _controller_exited(self, runtime):
         if self.pw is not runtime:
             return
         for item in self.running.values():
             if pid := getattr(item, "pid", None):
-                item.stack.push_async_callback(_wait_browser_exit, pid, item._pid_start)
+                item.stack.push_async_callback(
+                    self._retire_browser, item.env, item.mode, pid, item._pid_start
+                )
         if self._entered:
             self._cancel_idle()
             self.pw = None
@@ -665,11 +695,18 @@ class Driver:
 
     async def _shutdown(self):
         try:
+            if getattr(self, "_bit_rpa", None) is not None:
+                from .bit_rpa import close_rpa
+
+                await close_rpa(self)
             # Do not tear down an exit stack while _open still adds resources.
             await asyncio.gather(*self._opening.values(), return_exceptions=True)
-            await asyncio.gather(
-                *(s.stop() for s in list(self.running.values())), return_exceptions=True
-            )
+            if self.running:
+                from ._closing import close_many
+
+                # Preserve shutdown's best-effort policy, including when one
+                # exit stack fails. Always join the remaining sessions first.
+                await close_many(self)
             await asyncio.gather(*self.tasks, return_exceptions=True)
         finally:
             try:
@@ -689,39 +726,25 @@ class Driver:
         for ident in ids:
             check(ident in self.store.data["profiles"], "not_found", 404)
             check(ident not in self.running, "environment_busy", 409)
+            self.check_retiring(ident)
         return ids
 
     async def cache_usage(
         self, *environments, include_extension_cache=False, include_storage=False
     ):
         """Estimate logical bytes in rebuildable caches without reserving a browser."""
-        from .cache import usage
+        from .cache_scan import measure
 
         check(type(include_storage) is bool)
         ids = self._cache_targets(environments, include_extension_cache)
-        check(not self._cache_measuring, "cache_usage_busy", 429)
-        before = {k: self.store.data["profiles"][k] for k in ids}
-        self._cache_measuring = True
-        try:
-            result = await self.schedule(
-                usage(self.store.root, ids, include_extension_cache, include_storage)
-            )
-            # A launch or edit takes precedence over this optional measurement.
-            self._cache_targets(environments, include_extension_cache)
-            check(
-                all(self.store.data["profiles"][k] is p for k, p in before.items()),
-                "profile_changed",
-                409,
-            )
-            return result
-        finally:
-            self._cache_measuring = False
+        return await measure(self, ids, include_extension_cache, include_storage)
 
     async def clear_cache(self, *environments, include_extension_cache=False):
         """Clear local browser caches for up to 100 stopped profiles."""
         from .cache import discard
 
         ids = self._cache_targets(environments, include_extension_cache)
+        self.store._invalidate_cache_scan(ids)
         return await discard(self.store.root, ids, include_extension_cache)
 
     @property
@@ -733,9 +756,10 @@ class Driver:
         return self._window_layout
 
     async def displays(self):
-        """Read displays through a running window owned by this driver."""
+        """Read local X11 displays, preferring a window already owned by this driver."""
         return await self.window_layout.displays(
-            s for s in self.running.values() if s.headed and s.phase == "running"
+            (s for s in self.running.values() if s.headed and s.phase == "running"),
+            allow_system=True,
         )
 
     async def arrange_windows(self, *, flexible=False, **options):
@@ -743,7 +767,7 @@ class Driver:
         windows = [
             s
             for s in self.running.values()
-            if s.headed and s.phase not in ("starting", "stopping")
+            if s.headed and s.phase not in ("starting", "stopping", "stopped")
         ]
         return await self.window_layout.arrange(windows, options, flexible=flexible)
 
@@ -865,7 +889,10 @@ class Driver:
                 )
         self.store.ensure_owner()
         check(self._entered, "driver_not_started")
+        if mode != "temporary":
+            self.check_retiring(env)
         item = Session(self, launch_profile, mode, setting, chosen, requested)
+        self.store._invalidate_cache_scan((env,))
         self.running[env] = item
         # Include controller startup, before an _open task exists.
         self._starting += 1

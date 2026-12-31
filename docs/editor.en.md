@@ -23,6 +23,8 @@ Create and edit use the same right drawer. Select a section or scroll. Back, swi
 
 Cancel an edit or a copy opened from profile details to return to that profile. Saving returns to the list.
 
+The console waits 8 seconds between polls. An open drawer checks only the session and keeps your draft. Hidden tabs pause polling. Returning checks immediately or waits for a matching request already in progress. If you close a drawer during a session check, the list refreshes when it finishes. [Polling tests](../frontend/test-editor-return.mjs)
+
 Choose **Reuse settings** in the profile details to copy the group, tags, browser preferences and window settings. The draft excludes names, notes, accounts, cookies, URLs, startup cleanup settings and browsing data. It also excludes the original proxy address and credentials. If the source uses a proxy, select a route or explicitly switch to **Direct**.
 
 If another edit changes a profile, select **Review changes** to compare the original, draft and latest settings. Accounts, proxy credentials, cookies, notes and URLs stay out of the comparison. **Keep draft** preserves your edits. **Reload latest settings** discards all unsaved edits after confirmation and a second version check.
@@ -54,4 +56,4 @@ Use the eye button in a drawer to hide its contents. Revealing it restores the d
 - Temporary sessions use a fresh directory. Extension package cleanup preserves installed extensions. Cleanup may already have run if launch fails.
 - Provider extraction, IP rotation, geolocation lookup, UDP relay, cloud sync, IP change monitoring, managed Chrome sign-in, arbitrary flags and engine switching are unavailable.
 
-Based on BitBrowser 7.2.1's edit window and its [guide](https://doc.bitbrowser.cn/help1/chuang-kou-guan-li/liu-lan-qi-chuang-kou-gong-neng-gai-shu). See [API coverage](bitbrowser-api-compatibility.md).
+Based on BitBrowser 7.2.1's edit window and its [guide](https://doc.bitbrowser.cn/help1/chuang-kou-guan-li/liu-lan-qi-chuang-kou-gong-neng-gai-shu). See [API coverage](bitbrowser-api-compatibility.en.md).

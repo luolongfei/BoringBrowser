@@ -16,6 +16,7 @@ import asyncio
 import re
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from copy import deepcopy
+from typing import Literal, NotRequired, TypedDict, get_args, overload
 from urllib.parse import urlsplit
 
 from aiohttp import (
@@ -29,15 +30,42 @@ from aiohttp import (
 from ._cdp import CDPConnection
 from ._lifecycle import acquire_context, exit_scope, protected, rollback
 from .preferences import context_options
-from .settings import Error, check, key_id, proxy_config, validate_start_override
+from .settings import (
+    IDENTIFIER,
+    Error,
+    check,
+    key_id,
+    proxy_config,
+    validate_start_override,
+)
 
 _MAX_WAIT_MS = 3_600_000
 _WAITS = {
     "/v1/start": "start",
     "/browser/open": "start",
+    "/rpa/run": "rpa",
     "/v1/checkpoint": "pause",
     "/v1/ack-pause": "pause",
 }
+
+
+RpaState = Literal[
+    "idle", "starting", "running", "stopping", "completed", "stopped", "failed"
+]
+_UNSET = object()
+
+
+class RpaReceipt(TypedDict):
+    id: str
+    browserId: str
+    state: RpaState
+    runId: str | None
+    instanceId: NotRequired[str]
+    error: NotRequired[str]
+
+
+def _run_id(value):
+    return isinstance(value, str) and re.fullmatch("[0-9a-f]{32}", value)
 
 
 def _ref(session):
@@ -157,6 +185,13 @@ class Client:
     async def __aexit__(self, _type, failure, _traceback):
         await exit_scope(self.close(), failure)
 
+    def _public_code(self, code):
+        from ._wire_codes import PUBLIC_CODES
+
+        if isinstance(code, str) and code in PUBLIC_CODES and code != self.key.strip():
+            return code
+        return "request_failed"
+
     async def call(self, path, **payload):
         check(
             isinstance(path, str)
@@ -200,16 +235,7 @@ class Client:
                 ):
                     raise Error("invalid_response", 502)
                 if resp.status >= 400 or not result["success"]:
-                    from ._wire_codes import PUBLIC_CODES
-
-                    code = result.get("code")
-                    if (
-                        not isinstance(code, str)
-                        or code not in PUBLIC_CODES
-                        or code == self.key.strip()
-                    ):
-                        code = "request_failed"
-                    raise Error(code, resp.status)
+                    raise Error(self._public_code(result.get("code")), resp.status)
                 return result.get("data")
         except TimeoutError:
             failure = Error("request_timeout", 504)
@@ -224,6 +250,63 @@ class Client:
         # aiohttp exceptions can retain request headers. Leave the exception
         # handler first so even the new exception's context has no API key.
         raise failure
+
+    async def _rpa(self, path: str, task_id: str, **options: str) -> RpaReceipt:
+        row = await self.call(path, id=key_id(task_id), **options)
+
+        def valid(value):
+            return isinstance(value, str) and IDENTIFIER.fullmatch(value)
+
+        check(
+            isinstance(row, dict)
+            and row.get("id") == task_id
+            and row.get("state") in get_args(RpaState)
+            and (path != "/rpa/run" or row["state"] != "idle")
+            and valid(row.get("browserId"))
+            and ("instanceId" not in row or valid(row["instanceId"]))
+            and "runId" in row
+            and (
+                row["runId"] is None
+                if row["state"] == "idle"
+                else _run_id(row["runId"])
+            ),
+            "invalid_response",
+            502,
+        )
+        if "ifRunId" in options:
+            check(options["ifRunId"] == row["runId"], "instance_changed", 409)
+        result: RpaReceipt = {
+            "id": task_id,
+            "browserId": row["browserId"],
+            "state": row["state"],
+            "runId": row["runId"],
+        }
+        if "instanceId" in row:
+            result["instanceId"] = row["instanceId"]
+        if "error" in row:
+            result["error"] = self._public_code(row["error"])
+        return result
+
+    async def run_rpa(self, task_id: str) -> RpaReceipt:
+        """Start a registered task. The receipt acknowledges page readiness."""
+        return await self._rpa("/rpa/run", task_id)
+
+    @overload
+    async def stop_rpa(self, task_id: str) -> RpaReceipt: ...
+
+    @overload
+    async def stop_rpa(self, task_id: str, *, if_run_id: str) -> RpaReceipt: ...
+
+    async def stop_rpa(self, task_id: str, *, if_run_id=_UNSET) -> RpaReceipt:
+        """Pass the launch runId to avoid stopping a later run of this task."""
+        if if_run_id is _UNSET:
+            return await self._rpa("/rpa/stop", task_id)
+        check(_run_id(if_run_id), "invalid_id")
+        return await self._rpa("/rpa/stop", task_id, ifRunId=if_run_id)
+
+    async def rpa_status(self, task_id: str) -> RpaReceipt:
+        """Read the current or last state without changing the run."""
+        return await self._rpa("/v1/rpa/status", task_id)
 
     async def groups(self):
         return await self.call("/v1/groups")

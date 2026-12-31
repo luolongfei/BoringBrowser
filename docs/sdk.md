@@ -112,3 +112,15 @@ try {
 在 `client.task` 回调里，同一客户端对原实例成功执行 `session.stop()`、`session.finish()`、`client.stop(row)` 或 `client.finish(row)` 后，退出时不会重复结束任务。
 
 参见[启动与自动清理](api.md#http)。
+
+## 本地 RPA 任务
+
+先在驱动[注册任务](bit-rpa.md#中文)。以下方法都返回 `RpaReceipt`。启动回执表示页面已就绪，最终结果看 `state` 和 `error`。
+
+| 操作 | Python | Node.js |
+| --- | --- | --- |
+| 启动 | `run = await api.run_rpa("smoke")` | `const run = await client.runRpa("smoke")` |
+| 查询 | `await api.rpa_status("smoke")` | `await client.rpaStatus("smoke")` |
+| 仅停止本次运行 | `if run["runId"]: await api.stop_rpa("smoke", if_run_id=run["runId"])` | `if (run.runId) await client.stopRpa("smoke", { ifRunId: run.runId })` |
+
+查询返回当前或最近一次运行，首次启动前 `runId` 为 `null`。停止时传入启动回执的非空 `runId`。如果任务已重新启动，接口返回 `instance_changed`。省略条件会停止当前运行。启动请求超时或取消后先查询状态，SDK 不会自动重试或停止任务。

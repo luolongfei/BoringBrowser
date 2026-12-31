@@ -56,19 +56,32 @@ def test_stack(compose, key, password):
         require(admin.post("/api/login", data={"password": "invalid"}).status == 401)
         post(admin, "/api/login", password=password)
         require(post(admin, "/api/v1/groups"))
+        for path in ("/utils/readexcel", "/autopaste"):
+            denied = api.post(path, data={}, max_redirects=0)
+            require(denied.status == 200)
+            body = denied.json()
+            require(body["success"] is False and body["code"] == "desktop_disabled")
 
         print("Opening a resident window via the compatibility API", flush=True)
         env = post(api, "/v1/environments/create", name="CI", mode="resident")
-        window = post(api, "/browser/open", id=env["id"])
+        window = post(api, "/browser/open", id=env["id"], requireAttachment=True)
         require(window["ws"].startswith("ws://127.0.0.1:8830/connect/"))
         browser = pw.chromium.connect_over_cdp(
             window["ws"], timeout=15000, no_defaults=True
         )
         page = browser.contexts[0].pages[0]
         page.set_default_timeout(5000)
-        page.set_content(
-            '<input><button onclick="this.textContent=Number(this.textContent)+1">0</button>'
+        ports = {env["id"]: "8830"}
+        require(post(api, "/browser/ports") == ports)
+        # Serve both paths in this page. No test site or public network required.
+        page.route(
+            "**/*",
+            lambda route: route.fulfill(
+                content_type="text/html",
+                body='<input><button onclick="this.textContent=Number(this.textContent)+1">0</button>',
+            ),
         )
+        page.goto("https://probe.test/")
         print(
             "Checking administrator Cookie changes from the attached page", flush=True
         )
@@ -80,6 +93,21 @@ def test_stack(compose, key, password):
         require(any(c["name"] == "smoke" and c["value"] == "example" for c in exported))
         post(admin, "/api/v1/cookies/clear", **ref)
         require(not page.context.cookies())
+
+        bit_ref = {"browserId": env["id"], "instanceId": window["instanceId"]}
+        scoped = {
+            "name": "scoped",
+            "value": "kept",
+            "domain": "probe.test",
+            "path": "/ci/",
+            "secure": True,
+            "sameSite": "lax",
+        }
+        post(api, "/browser/cookies/set", **bit_ref, cookies=[scoped])
+        require(page.evaluate("document.cookie") == "")
+        require(not page.context.cookies("https://other.test/ci/form"))
+        page.goto("https://probe.test/ci/form")
+        require(page.evaluate("document.cookie") == "scoped=kept")
         page.fill("input", "unsaved")
         print("Operating on the same CDP page while the API is offline", flush=True)
         compose("stop", "api")
@@ -99,6 +127,15 @@ def test_stack(compose, key, password):
         require(len(instances) == 1)
         for field in ("id", "instanceId", "pid"):
             require(instances[0][field] == window[field])
+        require(post(api, "/browser/ports", ids=[env["id"]]) == ports)
+        require(page.evaluate("document.cookie") == "scoped=kept")
+        saved = post(api, "/browser/cookies/get", **bit_ref)
+        require(
+            len(saved) == 1
+            and saved[0].items() >= {**scoped, "sameSite": "Lax"}.items()
+        )
+        post(api, "/browser/cookies/clear", **bit_ref, saveSynced=False)
+        require(page.evaluate("document.cookie") == "")
         require(page.input_value("input") == "unsaved")
         require(page.inner_text("button") == "1")
         post(api, "/browser/close", id=env["id"])

@@ -479,7 +479,10 @@ function mergeInstances(rows: Env[], instances: LiveInstance[]) {
 let catalogRevision = "";
 const selectedCatalog = ref("");
 let refreshController: AbortController | undefined;
+let mounted = false;
+let timer = 0;
 function cancelRefresh() {
+  clearTimeout(timer);
   refreshController?.abort();
   refreshController = undefined;
 }
@@ -533,7 +536,12 @@ async function refresh(probe = false, incremental = false) {
     }
   } finally {
     clearTimeout(deadline);
-    if (read === refreshController) refreshController = undefined;
+    if (read === refreshController) {
+      refreshController = undefined;
+      // A probe started in a drawer cannot refresh a newly visible list.
+      if (probe && !modal.value) sync();
+      else scheduleSync();
+    }
   }
 }
 
@@ -577,10 +585,25 @@ async function run(task: () => Promise<unknown>, reload = true, success = "") {
         : (e as Error).message;
   } finally {
     loading.value = false;
+    scheduleSync();
   }
 }
+function canSync() {
+  return (
+    mounted &&
+    auth.value &&
+    !loading.value &&
+    !document.hidden &&
+    !refreshController
+  );
+}
+function scheduleSync() {
+  clearTimeout(timer);
+  if (canSync()) timer = window.setTimeout(sync, 8000);
+}
 function sync() {
-  if (auth.value && !loading.value && !document.hidden && !refreshController)
+  clearTimeout(timer);
+  if (canSync())
     void refresh(!!modal.value, true).catch(() => {
       /* The connection indicator offers a retry. */
     });
@@ -611,13 +634,12 @@ function shortcut(event: KeyboardEvent) {
   search.value.select();
 }
 
-let timer = 0;
 onMounted(async () => {
+  mounted = true;
   window.addEventListener("signed-out", expired);
   window.addEventListener("profile-changed", refreshAfterConflict);
   window.addEventListener("keydown", shortcut);
   document.addEventListener("visibilitychange", sync);
-  timer = window.setInterval(sync, 8000);
   try {
     await refresh();
   } catch {
@@ -627,9 +649,9 @@ onMounted(async () => {
   }
 });
 onBeforeUnmount(() => {
+  mounted = false;
   cancelRefresh();
   clearToasts();
-  clearInterval(timer);
   window.removeEventListener("signed-out", expired);
   window.removeEventListener("profile-changed", refreshAfterConflict);
   window.removeEventListener("keydown", shortcut);
@@ -693,6 +715,7 @@ function catalogChanged() {
   cancelRefresh();
   cursor = undefined;
   catalogRevision = "";
+  scheduleSync();
 }
 async function dismissEditor() {
   const back = modal.value === "edit" ? editorOrigin : undefined;

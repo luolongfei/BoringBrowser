@@ -304,3 +304,112 @@ async def test_flexible_single_keeps_a_normal_window(sessions, w, h, expected):
     result = await WindowLayout().arrange([s], {}, flexible=True)
     first = result["windows"][0]
     assert (first["width"], first["height"]) == expected
+
+
+async def test_secondary_absolute_and_relative_starts(sessions):
+    screen = dict(
+        SCREEN,
+        id="left",
+        isPrimary=False,
+        left=-1280,
+        top=-840,
+        availLeft=-1280,
+        availTop=-800,
+        orientation={"angle": 270},
+        colorDepth=30,
+    )
+    for s in sessions:
+        s.cdp.screens.append(screen.copy())
+    layout = WindowLayout()
+    primary, other = await layout.displays(sessions)
+    assert primary["source"] == "cdp" and primary["isPrimary"] is True
+    assert other["rotation"] == 270 and other["depthPerComponent"] == 10
+    assert other["displayFrequency"] == 0 and other["colorSpace"] == "unknown"
+    assert other["touchSupport"] == other["accelerometerSupport"] == "unknown"
+    grid = dict(BOX, screenId=other["id"], spaceX=12, spaceY=4)
+    absolute = await layout.arrange(sessions, dict(grid, startX=-1275, startY=-793))
+    relative = await layout.arrange(sessions, dict(grid, startX=5, startY=7))
+    assert absolute == relative
+    assert [(r["left"], r["top"]) for r in relative["windows"]] == [
+        (-1275, -793),
+        (-763, -793),
+        (-1275, -589),
+    ]
+    assert all(len(s.cdp.writes) == 1 for s in sessions)
+    fit = await layout.arrange(sessions, {"screenId": other["id"]}, flexible=True)
+    assert all(r["left"] < 0 and r["top"] < 0 for r in fit["windows"])
+
+
+async def test_later_move_never_overwrites_prior_manual_adjustment(sessions):
+    a, b, c = sessions
+    external = dict(ORIGINAL, left=123)
+    send = c.cdp.send
+
+    async def move_earlier(method, args=None):
+        result = await send(method, args)
+        if method == "Browser.setWindowBounds":
+            a.cdp.bounds = external
+        return result
+
+    c.cdp.send = move_earlier
+    with pytest.raises(Error, match="layout_restore_failed"):
+        await WindowLayout().arrange(sessions, BOX)
+    assert a.cdp.bounds == external and len(a.cdp.writes) == 1
+    assert b.cdp.bounds == c.cdp.bounds == ORIGINAL
+    for s in sessions:
+        s.cdp.detach.assert_awaited_once()
+
+
+async def test_last_window_readback_checks_generation(sessions):
+    a, b, c = sessions
+    send = c.cdp.send
+
+    async def replace_last(method, args=None):
+        result = await send(method, args)
+        if method == "Browser.setWindowBounds":
+            c.id = "replacement"
+        return result
+
+    c.cdp.send = replace_last
+    with pytest.raises(Error, match="layout_restore_failed"):
+        await WindowLayout().arrange(sessions, BOX)
+    assert len(c.cdp.writes) == 1
+    assert a.cdp.bounds == b.cdp.bounds == ORIGINAL
+
+
+async def test_display_disappears_during_arrangement(sessions):
+    a = sessions[0]
+    send = a.cdp.send
+
+    async def unplug(method, args=None):
+        result = await send(method, args)
+        if method == "Browser.setWindowBounds":
+            a.cdp.screens[0]["id"] = "replacement"
+        return result
+
+    a.cdp.send = unplug
+    with pytest.raises(Error, match="display_changed"):
+        await WindowLayout().arrange(sessions, BOX)
+    assert all(s.cdp.bounds == ORIGINAL for s in sessions)
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"id": 9007199254740993},
+        {"orientation": None},
+        {"orientation": {"angle": 45}},
+        {"devicePixelRatio": float("inf")},
+        {"devicePixelRatio": True},
+        {"colorDepth": 0},
+        {"availWidth": -1},
+        {"left": 2**31 - 1},
+    ],
+)
+async def test_invalid_screen_never_moves_a_window(sessions, broken):
+    s = sessions[0]
+    s.cdp.screens[0].update(broken)
+    with pytest.raises(Error, match="display_unavailable"):
+        await WindowLayout().arrange([s], BOX)
+    s.cdp.detach.assert_awaited_once()
+    assert not s.cdp.writes

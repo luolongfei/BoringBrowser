@@ -112,3 +112,15 @@ Each instance allows one CDP connection at a time. Disconnect the previous clien
 Inside `client.task`, a successful `session.stop()`, `session.finish()`, `client.stop(row)` or `client.finish(row)` by the same client for the same instance prevents a second finish on exit.
 
 See [launch and automatic cleanup](api.en.md#http).
+
+## Local RPA tasks
+
+[Register a task](bit-rpa.md) on the driver. Each method returns an `RpaReceipt`. Startup confirms page readiness. Check `state` and `error` for the outcome.
+
+| Action | Python | Node.js |
+| --- | --- | --- |
+| Start | `run = await api.run_rpa("smoke")` | `const run = await client.runRpa("smoke")` |
+| Query | `await api.rpa_status("smoke")` | `await client.rpaStatus("smoke")` |
+| Stop only this run | `if run["runId"]: await api.stop_rpa("smoke", if_run_id=run["runId"])` | `if (run.runId) await client.stopRpa("smoke", { ifRunId: run.runId })` |
+
+Status returns the current or last run. Before the first run, `runId` is `null`. Pass the non-null startup `runId` to stop. A newer run returns `instance_changed`. Omitting the guard stops the current run. If startup times out or the request is cancelled, query status. The SDK never retries or stops a task automatically.

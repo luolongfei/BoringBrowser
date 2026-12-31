@@ -9,8 +9,6 @@ import re
 from contextlib import suppress
 from pathlib import Path
 
-from playwright.async_api import Error as PlaywrightError
-
 from .settings import Error, check
 
 
@@ -90,6 +88,8 @@ def browser_options(executable, extensions: tuple[str, ...]) -> dict:
 
 async def verify_extensions(context, paths: tuple[str, ...]) -> None:
     """Fail closed if this Chromium build ignores sideloading or a manifest."""
+    from playwright.async_api import Error as PlaywrightError
+
     # Query Chromium's own local extensions page. Do not assume that every MV3
     # extension has a worker, or put paths/credentials in the public session.
     page = await context.new_page()

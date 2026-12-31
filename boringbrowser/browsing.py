@@ -7,8 +7,6 @@ import stat
 from contextlib import AsyncExitStack, suppress
 from pathlib import Path
 
-from playwright.async_api import Error as PlaywrightError
-
 _FLAGS = {
     "blockImages": "--blink-settings=imagesEnabled=false",
     "muteAudio": "--mute-audio",
@@ -171,6 +169,8 @@ def prepare_browsing(directory: Path, options: dict) -> None:
 
 
 async def _deny_permissions(context, names):
+    from playwright.async_api import Error as PlaywrightError
+
     # A browser session owns its permission overrides until detach. A page
     # session would lose them when the first tab closes.
     async with asyncio.timeout(10):
@@ -207,6 +207,8 @@ async def _deny_permissions(context, names):
 
 async def configure_context(context, options: dict) -> None:
     """Apply context-wide controls before the first application navigation."""
+    from playwright.async_api import Error as PlaywrightError
+
     from .settings import Error
 
     enabled = normalize_browsing(options)

@@ -378,11 +378,57 @@ async def test_checkagent_requires_owner_and_explicit_proxy(tmp_path, monkeypatc
         assert not hits
         result, status = await handle(api, "/checkagent", body, "*", False)
         assert status == 200 and result["success"] and result["data"]["ok"]
-        assert set(result["data"]) == {"ok", "elapsedMs"}
+        assert set(result["data"]) == {"ok", "elapsedMs", "success", "data"}
+        assert result["data"]["success"] and result["data"]["data"] == {}
         assert hits and all(hit[:2] == ("HEAD", URL) for hit in hits)
         assert not driver.running and not driver.store.data["profiles"]
         with pytest.raises(Error, match="^proxy_check_busy$"):
             await api.dispatch("/v1/proxy/check", {"proxy": good}, "*", True)
+
+
+async def test_checkagent_reads_only_selected_https_metadata(tmp_path, monkeypatch):
+    """Chromium runs the same HEAD fetch against an intercepted .test response."""
+    target = "https://health.test/check"
+    monkeypatch.setenv("BB_PROXY_CHECK_URL", target)
+    hits = []
+
+    async def intercept(route):
+        request = route.request
+        if request.url == target and request.method == "GET":
+            return await route.fallback()  # Locally supplied inert document.
+        if request.url != target or request.method != "HEAD":
+            return await route.abort()
+        hits.append(request.method)
+        await route.fulfill(
+            status=204,
+            headers={
+                "X-BB-IP": "192.0.2.42",
+                "X-BB-Country-Code": "GB",
+                "X-BB-Used": "0",
+                "X-BB-Extra": "ignored",
+                "Set-Cookie": "unused=synthetic",
+            },
+        )
+
+    async with Driver(tmp_path) as driver:
+        launch = driver.launch
+
+        async def stub_endpoint(**kwargs):
+            session = await launch(**kwargs)
+            await session.page.route("**/*", intercept)
+            return session
+
+        monkeypatch.setattr(driver, "launch", stub_endpoint)
+        result = await check_proxy(driver, PROXY, check_exists=1)
+        assert hits == ["HEAD"]
+        assert result["success"] and result["data"] == {
+            "ip": "192.0.2.42",
+            "countryCode": "GB",
+            "used": False,
+            "usedTime": None,
+        }
+        assert not driver.running and not driver.store.data["profiles"]
+        assert not list(tmp_path.glob("bb-*"))
 
 
 async def test_compat_launch_network_settings_roundtrip(tmp_path):

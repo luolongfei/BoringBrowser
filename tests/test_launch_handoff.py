@@ -108,11 +108,12 @@ async def test_plain_and_console_launch_do_not_require_cdp(service, tmp_path):
 
 
 @pytest.mark.parametrize("mode", ["temporary", "persistent", "resident"])
-async def test_discovery_or_reissued_ticket_is_not_a_connection(service, mode):
+@pytest.mark.parametrize("route", ["/v1/start", "/browser/open"])
+async def test_discovery_or_reissued_ticket_is_not_a_connection(service, mode, route):
     api, sock = service
     ident = api.driver.configure(mode=mode)
     async with gateway(sock) as client, ClientSession() as http:
-        launch = await client.call("/v1/start", id=ident, requireAttachment=True)
+        launch = await client.call(route, id=ident, requireAttachment=True)
         session = api.driver.running[ident]
         url = launch["ws"].replace("ws://", "http://", 1) + "/json/version"
         async with http.get(url) as response:
@@ -126,13 +127,14 @@ async def test_discovery_or_reissued_ticket_is_not_a_connection(service, mode):
 
 
 @pytest.mark.parametrize("reissued", [False, True])
+@pytest.mark.parametrize("route", ["/v1/start", "/browser/open"])
 async def test_connected_then_detached_survives_the_original_deadline(
-    service, reissued
+    service, reissued, route
 ):
     api, sock = service
     ident = api.driver.configure()
     async with gateway(sock) as client:
-        launch = await client.call("/v1/start", id=ident, requireAttachment=True)
+        launch = await client.call(route, id=ident, requireAttachment=True)
         current = api.driver.running[ident]
         ticket = await client.call("/v1/connect", id=ident) if reissued else launch
         async with ClientSession() as http, http.ws_connect(ticket["ws"]) as ws:
@@ -149,14 +151,17 @@ async def test_connected_then_detached_survives_the_original_deadline(
         assert not current.stopping
 
 
-async def test_expired_grant_cannot_stop_replacement_for_same_environment(service):
+@pytest.mark.parametrize("route", ["/v1/start", "/browser/open"])
+async def test_expired_grant_cannot_stop_replacement_for_same_environment(
+    service, route
+):
     api, sock = service
     ident = api.driver.configure()
     async with gateway(sock) as client:
-        first = await client.call("/v1/start", id=ident, requireAttachment=True)
+        first = await client.call(route, id=ident, requireAttachment=True)
         old = api.driver.running[ident]
         await client.stop(first)
-        second = await client.call("/v1/start", id=ident)
+        second = await client.call(route, id=ident)
         await drained(api)
         assert old.closed.is_set() and old.id != second["instanceId"]
         assert api.driver.running[ident].id == second["instanceId"]

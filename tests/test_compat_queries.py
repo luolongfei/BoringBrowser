@@ -79,8 +79,8 @@ def test_scope_and_pagination_are_stable_even_after_reordering(sort, order):
     for page in (0, 1, 2, 3, 10**30):
         rendered.clear()
         result = window_page(
-            profiles,
-            set(),
+            dict(enumerate(profiles)),
+            {},
             {"sort": sort, "page": page, "pageSize": 2},
             view,
             lambda p: p["groupId"] == "default",

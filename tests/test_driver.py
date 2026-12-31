@@ -125,7 +125,9 @@ async def test_api_restart_and_scope(tmp_path, sock):
             http = await start_http()
             assert await page.input_value("input") == "still here"
             assert await page.inner_text("button") == "1"
-            assert (await request("/browser/ports"))["data"][first] == api.relay.port
+            assert (await request("/browser/ports"))["data"][first] == str(
+                api.relay.port
+            )
             assert (await request("/browser/pids/alive", ids=[first]))["data"][
                 first
             ] == item["pid"]

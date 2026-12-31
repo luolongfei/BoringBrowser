@@ -31,7 +31,7 @@ Sign in with `BB_ADMIN_PASSWORD`. Sessions expire after eight hours or on the ne
 
 Select a profile name to compare saved and live settings. The [profile editor](editor.en.md), cookies and live view open on the right. Swipe right to close on mobile.
 
-The visible console polls every 8 seconds. An unchanged list returns only a revision. Session changes return the current instances. Saved changes or a driver restart trigger a full refresh. An open drawer checks the session only. Hidden tabs stop polling.
+The visible console waits eight seconds after each completed poll. An unchanged list returns only a revision. Session changes return the current instances. Saved changes or a driver restart trigger a full refresh. An open drawer checks the session only. Hidden tabs stop polling.
 
 | Shortcut | Action |
 | --- | --- |
@@ -102,6 +102,7 @@ BB_KEYS_FILE="$PWD/.env.keys" .venv/bin/boringbrowser driver
 - POST `{}` to `/health` with `Content-Type: application/json` and `X-Api-Key`. Expect `success=true`. Without a key, expect HTTP 401.
 - Connect to `data.ws` from `/v1/start` within 60 seconds. For a new single-use ticket, disconnect and call `/v1/connect`. Never log tickets, credentials or cookies.
 - Restrict the `run` volume to the driver, API and console. It contains the trusted control socket.
+- Only the driver may write to `BB_DATA`. If rollback detects a replacement, stop the driver and review the preserved `bb-*` directory before restoring.
 - Protect the proxy link because [SOCKS5 password authentication](https://www.rfc-editor.org/rfc/rfc1929) sends credentials in cleartext.
 
 | Operation | Behavior |
@@ -111,6 +112,7 @@ BB_KEYS_FILE="$PWD/.env.keys" .venv/bin/boringbrowser driver
 | Controller | `BB_COMPACT_CONTROLLER=1` uses a smaller Node young generation in the shared driver and local Node SDK. Off by default. Check memory and CPU with your workload. |
 | Idle driver | Start Playwright on demand. Release it `BB_IDLE_SECONDS` (default 60) after the last browser exits. |
 | Restart API | `docker compose restart api` preserves browsers, established CDP connections and the console. Pending HTTP starts or checkpoints may disconnect. Check `id` and `instanceId` after recovery before retrying. |
+| Local tasks | Configure [`BB_RPA_TASKS`](bit-rpa.md) on the driver. Restart the driver after changes. Off by default. |
 | Proxy check | Off by default. Set the driver's `BB_PROXY_CHECK_URL` to your own HTTP(S) DNS endpoint without credentials, query or fragment. Manual checks use a temporary instance. Launch checks use an isolated context after cache and history cleanup, before cookies or navigation. HEAD must return 2xx within 12 seconds. Redirects fail. Restrict proxy egress. |
 | Human takeover | Reconnect within `BB_RECONNECT_SECONDS` (default 300). On timeout a console-only window stays open in read-only mode. A task paused at `checkpoint()` ends and releases its context proxies. Only resident tasks keep their pages. See [Handoff](api.en.md#handoff). |
 | Rotate keys | Finish tasks, then recreate the affected service. Restarting the driver closes every browser. |

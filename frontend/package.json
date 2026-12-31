@@ -1,7 +1,7 @@
 {
   "name": "boringbrowser-admin",
   "private": true,
-  "version": "0.3.12",
+  "version": "0.3.13",
   "type": "module",
   "scripts": {
     "test": "node test-locales.mjs && node --test test-drawer-swipe.mjs test-drawer-privacy.mjs test-overlay-history.mjs test-viewer-poll.mjs test-viewer.mjs test-cookie-fields.mjs test-cookie-backup.mjs test-proxy-fields.mjs test-start-urls.mjs test-editor-numbers.mjs test-editor-return.mjs test-editor-errors.mjs test-editor-conflict.mjs test-tag-filter.mjs test-selection.mjs test-organize.mjs test-reusable-settings.mjs test-batch-browsing.mjs test-proxy-library.mjs test-api.mjs",

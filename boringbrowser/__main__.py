@@ -8,7 +8,7 @@ import signal
 import stat
 import sys
 
-from .gateway import desktop_mode, start
+from .gateway import desktop_mode, request_json, start
 from .open_browser import add_open_options, run_open
 
 _MAX_CALLS = 32
@@ -20,6 +20,7 @@ _RELEASE = {
     "/browser/close",
     "/browser/close/all",
     "/browser/close/byseqs",
+    "/rpa/stop",
 }
 
 
@@ -73,7 +74,7 @@ async def _stdio_requests(api, reader, send, writable=None):
                     await reply(None, {"success": False, "code": "request_too_large"})
                     continue
                 try:
-                    rpc = json.loads(line)
+                    rpc = request_json(line)
                 except (ValueError, RecursionError):
                     rpc = None
                 if not isinstance(rpc, dict):

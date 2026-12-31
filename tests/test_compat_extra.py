@@ -363,7 +363,11 @@ async def test_batch_browser_preferences_keep_per_profile_values(api):
         "doNotTrack": "1",
         "position": "2",
     }
-    assert rows[1]["browserFingerPrint"] == {"position": "2"}
+    assert rows[1]["browserFingerPrint"] == {
+        "position": "2",
+        "isIpCreateLanguage": False,
+        "languages": "fr",
+    }
     options = {"position": "0", "isIpCreateTimeZone": False, "timeZone": "Europe/Paris"}
     with pytest.raises(Error, match="invalid_timezone"):
         await patch({**options, "timeZone": "Not/AZone"})

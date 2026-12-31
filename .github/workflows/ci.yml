@@ -121,7 +121,7 @@ jobs:
           from boringbrowser import Client, _socks5
           module = Path(_socks5.__file__).resolve(strict=True)
           assert module.is_relative_to(Path(sys.prefix).resolve())
-          assert all(callable(getattr(Client, name, None)) for name in ("cdp_task", "attach_cdp", "finish"))
+          assert all(callable(getattr(Client, name, None)) for name in ("cdp_task", "attach_cdp", "finish", "run_rpa", "stop_rpa", "rpa_status"))
           print(module)
           PY
             )"
@@ -145,7 +145,7 @@ jobs:
               test -s "dist/$part.d.ts"
               test -s "dist/$part.js"
             done
-            node --input-type=module -e 'import { Client } from "@boringbrowser/sdk"; for (const name of ["withConnection", "finish"]) if (typeof Client.prototype[name] !== "function") process.exit(1)'
+            node --input-type=module -e 'import { Client } from "@boringbrowser/sdk"; for (const name of ["withConnection", "finish", "runRpa", "stopRpa", "rpaStatus"]) if (typeof Client.prototype[name] !== "function") process.exit(1)'
           )
           cp LICENSE deploy/constraints.txt "$bundle/"
           (cd "$bundle" && sha256sum *.whl *.tgz *.zip LICENSE constraints.txt > SHA256SUMS)

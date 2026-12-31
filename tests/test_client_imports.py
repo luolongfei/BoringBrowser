@@ -35,7 +35,34 @@ def test_remote_calls_and_gateway_do_not_load_browser_or_vault():
             assert module not in sys.modules, module
         from boringbrowser import Driver, Session
         assert bb.Driver is Driver and bb.Session is Session
-        assert "playwright" in sys.modules
+        assert "playwright" not in sys.modules
+    """)
+
+
+def test_idle_supervisor_and_settings_only_calls_defer_playwright():
+    isolated("""
+        import asyncio, sys, tempfile
+        from pathlib import Path
+        from boringbrowser.server import API, Driver
+        from boringbrowser.driver import async_playwright
+
+        async def run():
+            with tempfile.TemporaryDirectory() as root:
+                async with Driver(Path(root), idle_seconds=60) as driver:
+                    api = API(driver, None)
+                    row = await api.dispatch("/browser/add", {"name": "Test"}, "*")
+                    page = await api.dispatch("/browser/list", {}, "*")
+                    assert page["list"] == [row]
+                    assert driver.pw is None and not driver.running
+                    assert "playwright" not in sys.modules
+                    assert "boringbrowser.controller" not in sys.modules
+                    assert "boringbrowser.bit_tools_xlsx" not in sys.modules
+                    assert "boringbrowser.bit_tools_paste" not in sys.modules
+
+        asyncio.run(run())
+        # Creating the manager imports the real library but launches nothing.
+        assert async_playwright() is not None
+        assert "playwright.async_api" in sys.modules
     """)
 
 

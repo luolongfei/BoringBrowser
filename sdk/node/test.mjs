@@ -412,6 +412,7 @@ await assert.rejects(unavailable.launch("test"), /driver_disconnected/);
 await checkClosingAttachments();
 await import("./test-connection.mjs");
 await import("./test-environments.mjs");
+await import("./test-rpa.mjs");
 assert(!require.cache[playwrightEntry]);
 
 // A local test may inherit the developer's desktop configuration.

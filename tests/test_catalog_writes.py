@@ -93,3 +93,39 @@ async def test_invalid_window_id_does_not_create_a_profile(tmp_path, invalid):
     with pytest.raises(Error, match="invalid_id"):
         await api.dispatch("/browser/update", {"id": invalid, "name": "bad"}, "*")
     assert not api.driver.store.data["profiles"]
+
+
+async def test_log_detail_local_owner_only_and_legacy_shape(tmp_path):
+    api = open_api(tmp_path)
+    store = api.driver.store
+    store.data["records"]["11"] = dict(LOG, id=11, extra="private")
+    store.save()
+    row = await api.dispatch("/extralog/add", LOG, "*")
+    assert row["log_username"] == "local" and len(row["log_userid"]) == 32
+    assert row["log_desc"] == row["log_extra_info"] == row["log_remark"] == ""
+    assert row["created_time"] and row["id"] == 12
+    api = open_api(tmp_path)
+    assert (
+        await api.dispatch("/extralog/detail", {"id": "12", "name": "ignored"}, "*")
+        == row
+    )
+    old = await api.dispatch("/extralog/detail", {"id": 11}, "*")
+    assert old["log_username"] == old["log_userid"] == old["created_time"] == ""
+    assert "extra" not in old
+    assert (await api.dispatch("/extralog/list", {}, "*"))["list"] == [row, old]
+    assert (await api.dispatch("/extralog/add", LOG, "*"))["log_userid"] == row[
+        "log_userid"
+    ]
+    for selector in (
+        {"id": 12.0},
+        {"id": True},
+        {"id": "012"},
+        {"id": 12, "ids": [11]},
+        {"id": 12, "name": False},
+    ):
+        with pytest.raises(Error):
+            await api.dispatch("/extralog/detail", selector, "*")
+    with pytest.raises(Error, match="forbidden"):
+        await api.dispatch("/extralog/detail", {"id": 12}, ["default"])
+    independent = await open_api(tmp_path / "other").dispatch("/extralog/add", LOG, "*")
+    assert independent["log_userid"] != row["log_userid"]

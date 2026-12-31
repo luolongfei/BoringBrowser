@@ -5,6 +5,8 @@ import {
   type InstanceInfo,
   type InstanceResources,
   type ProfileInfo,
+  type RpaReceipt,
+  type RpaState,
   type TagInfo,
 } from "./dist/index.js";
 
@@ -12,6 +14,18 @@ async function checkTypes(env: NodeJS.ProcessEnv) {
   const key = env.BB_API_KEY;
   if (!key) throw new Error("Set BB_API_KEY");
   const client = Client.remote(env.BB_API_URL ?? "http://127.0.0.1:8831", key);
+  const receipt: RpaReceipt = await client.runRpa("smoke");
+  const state: RpaState = (await client.rpaStatus(receipt.id)).state;
+  if (receipt.runId) {
+    const stoppedTask: RpaReceipt = await client.stopRpa(receipt.id, {
+      ifRunId: receipt.runId,
+    });
+  }
+  await client.stopRpa("smoke");
+  // @ts-expect-error A missing generation must never drop a stop guard.
+  await client.stopRpa("smoke", { ifRunId: null });
+  // @ts-expect-error Only the ID of a registered task is accepted.
+  await client.runRpa({ id: "smoke", url: "https://example.test/" });
   const [group]: GroupInfo[] = await client.groups();
   const order: number | undefined = group.sortNum;
   const added = await client.createGroup("Tasks", { sortNum: -1 });

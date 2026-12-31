@@ -10,7 +10,6 @@ import stat
 from contextlib import ExitStack
 from urllib.parse import urlsplit, urlunsplit
 
-from playwright.async_api import Error as PlaywrightError
 from yarl import URL
 
 from .cookies import MAX_COOKIES, format_cookies, validate_cookies
@@ -206,6 +205,8 @@ class TabSnapshot:
             self._probe = self._schedule(self._confirm_close())
 
     async def _confirm_close(self):
+        from playwright.async_api import Error as PlaywrightError
+
         # A browser round trip confirms an individual close before a later quit.
         # Allocate one browser-owned session lazily. It never reads page content.
         try:

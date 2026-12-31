@@ -28,6 +28,9 @@ async def bounds(session):
 
 async def test_two_x11_windows_and_scope(tmp_path):
     async with Driver(tmp_path / "desktop") as driver:
+        native = (await driver.displays())[0]
+        assert native["source"] == "x11" and not driver.running
+        assert native["colorDepth"] > 0 and native["workArea"]["width"] > 0
         first = driver.configure(name="first")
         second = driver.configure(name="second")
         async with (
@@ -35,6 +38,9 @@ async def test_two_x11_windows_and_scope(tmp_path):
             await driver.launch(second, headed=True) as b,
         ):
             screen = (await driver.displays())[0]
+            assert screen["source"] == "cdp" and screen["isPrimary"]
+            if native["bounds"] == screen["bounds"] and screen["scaleFactor"] == 1:
+                assert native["id"] == screen["id"]
             area = screen["workArea"]
             original = await bounds(b)
             box = dict(
@@ -91,6 +97,9 @@ async def test_loopback_api_respects_group_scope_and_mode(tmp_path, monkeypatch)
             assert (await client.post("/health", json={})).status == 401
             await call("/alldisplays", {}, expected="no_desktop_window")
             driver = api.driver
+            native = (await call("/alldisplays", {}, "both"))[0]
+            assert native["source"] == "x11" and not driver.running
+            await call("/alldisplays", {}, "beta", expected="no_desktop_window")
             driver.store.data["groups"]["second"] = "Secondary"
             first = driver.configure(name="A")
             second = driver.configure(name="B", groupId="second")
@@ -100,6 +109,8 @@ async def test_loopback_api_respects_group_scope_and_mode(tmp_path, monkeypatch)
             c = await call("/browser/open", {"id": hidden, "args": ["--headless=new"]})
             assert a["headed"] and b["headed"] and not c.get("headed")
             screen = (await call("/alldisplays", {}))[0]
+            assert screen["source"] == "cdp"
+            assert set(screen) == set(native)
             box = dict(
                 type="box",
                 width=540,
