@@ -26,14 +26,12 @@ sample() {
     --mount "type=bind,src=$RUNNER_TEMP/engines/$engine,dst=/engine,readonly" \
     "${bridge[@]}" bb-compare "${display[@]}" python -m tools.browser_compare \
     "$engine" "/engine/${binary[$engine]}" "$mode" "$count" "$trial" --seconds "$seconds" | tee -a "$out"; then
-    failed=1
     return 1
   fi
 }
-# Prime files in the OS cache. A failed preflight must not erase other engines' data.
-declare -A unavailable=()
+# Reject incomplete comparisons before taking any timed samples.
 for engine in bb chrome cloak camoucat; do
-  sample "$engine" desktop 1 0 1 || sample "$engine" desktop 1 0 1 || unavailable[$engine]=1
+  sample "$engine" desktop 1 0 1 || sample "$engine" desktop 1 0 1 || exit 1
 done
 cases=(bb:desktop cloak:desktop camoucat:desktop chrome:desktop
        bb:headless cloak:headless camoucat:headless chrome:headless
@@ -44,9 +42,7 @@ for trial in 1 2 3; do
       config=${cases[(i + (trial - 1) * 3) % ${#cases[@]}]}
       engine=${config%:*}
       mode=${config#*:}
-      if [[ -z "${unavailable[$engine]:-}" ]]; then
-        sample "$engine" "$mode" "$count" "$trial" 4 || true
-      fi
+      sample "$engine" "$mode" "$count" "$trial" 4 || failed=1
     done
   done
 done
