@@ -12,6 +12,7 @@ from contextlib import AsyncExitStack
 from importlib.metadata import version
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import quote
 
 from playwright.async_api import async_playwright
 
@@ -63,6 +64,50 @@ def browser_roots(count):
     if len(pids) != count:
         raise metrics.MeasurementError("wrong_process_count")
     return [SimpleNamespace(pid=p, _pid_start=stats[p][0]) for p in pids]
+
+
+def role_costs(roots, before, after):
+    """Attribute stable Chromium processes only. Never export command lines."""
+    start, end = (metrics.trees(t, roots)[0][0] for t in (before, after))
+    if start.keys() != end.keys():
+        return None
+    groups = {}
+    for pid, birth in end:
+        path = metrics.PROC / str(pid)
+        try:
+            args = (path / "cmdline").read_bytes().split(b"\0")
+            role = "other"
+            if pid in {p.pid for p in roots}:
+                role = "browser"
+            for kind in ["renderer", "gpu-process", "utility", "zygote"]:
+                if f"--type={kind}".encode() in args:
+                    role = kind
+            lines = (path / "smaps_rollup").read_text().splitlines()
+            if resources.proc_stat(path)[1] != birth:
+                return None
+            memory = {
+                line.split(":")[0]: int(line.split()[1])
+                for line in lines
+                if line.startswith(("Pss:", "Pss_Anon:", "Pss_File:"))
+            }
+            entry = groups.setdefault(
+                role, dict(pss_kib=0, anon_kib=0, file_kib=0, cpu_ticks=0)
+            )
+            entry["pss_kib"] += memory["Pss"]
+            entry["file_kib"] += memory["Pss_File"]
+            entry["anon_kib"] += memory["Pss_Anon"]
+            entry["cpu_ticks"] += end[pid, birth] - start[pid, birth]
+        except (KeyError, OSError, IndexError, ValueError):
+            return None
+    for entry in groups.values():
+        entry["cpu_percent"] = round(
+            100
+            * entry.pop("cpu_ticks")
+            / os.sysconf("SC_CLK_TCK")
+            / (after[2] - before[2]),
+            2,
+        )
+    return groups
 
 
 async def run(args, row):
@@ -117,7 +162,12 @@ async def run(args, row):
                 stack.push_async_callback(ctx.close)
                 p = ctx.pages[0] if ctx.pages else await ctx.new_page()
             row["version"] = ctx.browser.version
-            await p.set_content(PAGE, wait_until="domcontentloaded", timeout=15000)
+            await p.goto(
+                "data:text/html;charset=utf-8," + quote(PAGE),
+                wait_until="commit",
+                timeout=15000,
+            )
+            await p.wait_for_load_state("domcontentloaded", timeout=15000)
             await p.evaluate(PREP)
             if not await p.evaluate(
                 """() => document.querySelector('main[data-ticks="1"]')?.childElementCount===200"""
@@ -164,6 +214,8 @@ async def run(args, row):
             group_cpu_percent=round(cpu / 10000 / (after[2] - before[2]), 2),
             ontime_min=min(r[0] for r in results[:-1]),
         )
+        if args.engine != "camoucat":
+            row["roles"] = role_costs(roots, before, after)
         row["stage"] = "verify"
         counts = await asyncio.gather(
             *(
