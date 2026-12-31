@@ -55,6 +55,32 @@ async def cold_start(driver, env=None):
             await asyncio.gather(task, return_exceptions=True)
 
 
+async def test_full_start_queue_does_not_block_stopping_another_profile(tmp_path):
+    async with Driver(
+        tmp_path, max_instances=2, max_starting=1, idle_seconds=60
+    ) as driver:
+        owner = API(driver, None)
+        first = driver.configure(mode="resident")
+        other = driver.configure(mode="persistent")
+        active = await driver.launch(first)
+        async with cold_start(driver, other) as (pending, release):
+            assert driver._starting == 1 and len(driver.running) == 2
+            closing = asyncio.create_task(
+                owner.dispatch(
+                    "/browser/close/byseqs", {"seqs": [active.profile["seq"]]}, "*"
+                )
+            )
+            try:
+                done, _ = await asyncio.wait({closing}, timeout=2)
+                assert done and closing.result() == {"closed": 1}
+                assert active.closed.is_set() and not pending.done()
+                assert driver._starting == 1 and first not in driver.running
+            finally:
+                release.set()
+                await asyncio.gather(closing, return_exceptions=True)
+        assert driver.running == {other: pending.result()}
+
+
 def test_invalid_starting_limit_precedes_store_creation(tmp_path, monkeypatch):
     for bad in (0, -1, False, 1.5, "2"):
         with pytest.raises(Error, match="invalid_max_starting"):

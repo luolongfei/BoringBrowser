@@ -97,7 +97,7 @@ CDP 默认端口为 8830。若需查询连接地址，将 `ws` 换成 `http`、`
 ## 配置
 
 - `mode` 取 `temporary`、`persistent`、`resident`。保存环境默认按需持久化，匿名启动默认临时。
-- `policy` 取 `fixed`、`random`、`auto`。自动策略仅在临时实例启动时重新抽取测试视口。`size` 为 `[宽, 高]`，每边 320–4096 像素。
+- 无头测试视口由 `policy` 控制。`fixed` 使用 `size`（`[宽, 高]`，每边 320–4096 像素），`random` 每次启动重抽，`auto` 仅临时实例重抽。编辑器「随机窗口尺寸」只抽一次，并将草稿改为 `fixed`。
 - `proxy.server` 接受带端口的 HTTP、HTTPS 或 SOCKS5 地址。认证时分别传入 `username` 和 `password`，两者须成对提供。编辑环境时传 `proxy: null` 可清除代理。启动默认继承环境代理，另传代理仅本次生效。
 - 上下文默认继承本次代理。`await task.new_context(proxy=...)` 仅覆盖新上下文，认证失败不会回退。重连不能更换代理。管理 API 不返回保存的凭据。CDP 可完全控制浏览器，只授予可信程序。
 - 新建或编辑时直接传 `locale`、`timezoneId`、`colorScheme`、`reducedMotion`。启动和新上下文用 `preferences` 覆盖选定字段。
@@ -133,10 +133,10 @@ async with api.task(env_id, preferences=prefs) as task:
 
 ## 人工接管
 
-后台「启动」使用管理员专用的 `/v1/console/start`，只接收 `id`，不发放 CDP 票据。申请接管后，首次心跳确认收票即可操作。交还或断线超时后恢复只读，窗口保留。
+管理员专用的 `/v1/console/start` 默认传 `id`，不发放 CDP 票据。「仅本次启动」还需传 `revision` 和 `ignore_urls: true`，可选 `start_url`。首次心跳确认收票后可接管。交还或超时后保留窗口，恢复只读。
 
 程序启动的实例、曾建立 CDP 连接或调用过 `checkpoint()` 的实例需要脚本确认暂停。后台在收到接管票据后才用首次心跳请求暂停。未确认收票的申请最多保留 10 秒，脚本继续运行。
 
-在可暂停的步骤前调用 `checkpoint()`。交还后重新读取页面。已确认接管的自动化任务若超过 `BB_RECONNECT_SECONDS`（默认 300 秒）未收到心跳，临时和持久化实例停止。常驻实例保留页面并更换 `instanceId`，重连前请查 `/v1/instances`。
+在可暂停的步骤前调用 `checkpoint()`。交还后重新读取页面。隐藏接管标签页会暂停截图和心跳。已确认接管的自动化任务若超过 `BB_RECONNECT_SECONDS`（默认 300 秒）未收到心跳，临时和持久化实例停止。常驻实例保留页面并更换 `instanceId`，重连前请查 `/v1/instances`。
 
 接管后可用滚轮、触控板或单指滑动。将焦点移到画面上后，可用翻页键和方向键滚动。

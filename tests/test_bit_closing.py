@@ -197,12 +197,30 @@ async def test_close_all_stops_starting_and_waits_for_prior_cleanup_in_scope(api
         assert not hidden.stopping
     finally:
         release.set()
+        opener.cancel()
         await prior
         await asyncio.gather(opener, return_exceptions=True)
     assert await task == {"closed": 2}
     assert api.driver.running == {"hidden": hidden}
     assert await api.dispatch(ALL, {}, SCOPE) == {"closed": 0}
     assert await api.dispatch(ALL, {}, "*") == {"closed": 1}
+
+
+async def test_close_all_drains_a_stopping_phase_without_a_cleanup_owner(api):
+    session = occupy(api)
+    session.phase = "stopping"
+    released = Mock()
+    session.stack.callback(released)
+    closing = asyncio.create_task(api.dispatch(ALL, {}, SCOPE))
+    try:
+        done, _ = await asyncio.wait({closing}, timeout=2)
+        assert done and closing.result() == {"closed": 1}
+        assert session.closed.is_set() and not api.driver.running
+        released.assert_called_once_with()
+    finally:
+        # Even the regression must not strand a protected waiter in teardown.
+        await session.stop()
+        await asyncio.gather(closing, return_exceptions=True)
 
 
 async def test_native_stop_all_still_excludes_unopened_sessions(api):

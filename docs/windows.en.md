@@ -2,7 +2,7 @@
 
 **English** · [简体中文](windows.md) · [Other benchmarks](benchmark.en.md)
 
-Linux, full Chromium 161.0.8219.4, Playwright 1.66.1. Both modes use the same binary on each architecture. Xvfb runs at 1600 × 1000. Each instance has a 1280 × 720 viewport. Idle pages use `about:blank`. Active pages refresh 200 rows every 100 ms for five seconds.
+Linux, full Chromium 161.0.8219.4, Playwright 1.66.1. Both modes use the same binary on each architecture. Xvfb runs at 1600 × 1000. The benchmark fixes the viewport at 1280 × 720, resizing the outer window as needed in headed mode. Idle pages use `about:blank`. Active pages refresh 200 rows every 100 ms for five seconds.
 
 All 208 launches per architecture succeeded over four alternating rounds. Tables show median totals for browser trees in MiB PSS. One busy core is 100%. Ready P95 is the median of the slowest active instance in each round.
 

@@ -97,7 +97,7 @@ With SDK and driver 0.3.6 or later, automatic cleanup sends the launch response�
 ## Profiles
 
 - `mode` accepts `temporary`, `persistent` (saved default) or `resident`. Anonymous local launches are temporary.
-- `policy` accepts `fixed`, `random` or `auto`. Auto samples a viewport on each fresh temporary launch and keeps the configured size otherwise. `size` is `[width,height]`, 320–4096 per side.
+- For headless viewports, `policy` sets when to sample. `fixed` uses `size` (`[width,height]`, 320–4096 per side), `random` samples on every launch and `auto` samples only for temporary launches. **Random size** in the editor samples once and sets the draft to `fixed`.
 - `proxy.server` takes an HTTP, HTTPS or SOCKS5 URL with a port. Supply `username` and `password` together as separate fields. Editing a profile with `proxy: null` clears it. A launch inherits the saved proxy unless you supply another one for that run.
 - Contexts inherit the launch proxy. `await task.new_context(proxy=...)` overrides it for one context without fallback on authentication failure. Reconnecting cannot change the route. The management API omits stored credentials. CDP grants full browser control. Allow only trusted clients.
 - Set `locale`, `timezoneId`, `colorScheme` and `reducedMotion` directly on a profile. Use `preferences` for per-launch or per-context overrides.
@@ -133,10 +133,10 @@ The API driver and local Node client use a [private Playwright dispatcher](../bo
 
 ## Handoff
 
-The console’s admin-only `/v1/console/start` accepts only `id` and issues no CDP ticket. After requesting control, the operator can interact on the first confirmed heartbeat. Release or timeout restores read-only access and keeps the window open.
+The admin-only `/v1/console/start` takes `id` and issues no CDP ticket. One-off launches also require `revision` and `ignore_urls: true`, with optional `start_url`. Control begins on the first confirmed heartbeat. Release or timeout keeps the window open in read-only mode.
 
 Program launches and instances that have accepted CDP or a `checkpoint()` call require a script to confirm the pause. The first heartbeat requests it. Unconfirmed reservations expire within 10 seconds without interrupting the script.
 
-Call `checkpoint()` before each operation that can safely pause. After control returns, read the page again. Without a heartbeat for `BB_RECONNECT_SECONDS` (default 300), a confirmed automation handoff expires. Temporary and persistent browsers stop. Resident browsers keep their pages under a new `instanceId`. Check `/v1/instances` before reconnecting.
+Call `checkpoint()` before each operation that can safely pause. After control returns, read the page again. Hiding the viewer tab pauses screenshots and heartbeats. Without a heartbeat for `BB_RECONNECT_SECONDS` (default 300), a confirmed automation handoff expires. Temporary and persistent browsers stop. Resident browsers keep their pages under a new `instanceId`. Check `/v1/instances` before reconnecting.
 
 During handoff, scroll with a mouse, trackpad or one-finger swipe. Focus the preview to use Page Up, Page Down or the arrow keys.

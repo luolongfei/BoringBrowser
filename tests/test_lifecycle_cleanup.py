@@ -5,15 +5,92 @@ import asyncio
 import gc
 import os
 import weakref
+from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
-from boringbrowser import Driver, Error, resources
+from boringbrowser import Driver, Error, Session, resources
+from boringbrowser._lifecycle import acquire_context
 from boringbrowser.control import control, resume_resident
 from boringbrowser.driver import _wait_browser_exit
+
+
+@asynccontextmanager
+async def _held_replies(release):
+    """Always unblock late replies before driver shutdown joins their owners."""
+    pending = []
+
+    def spawn(operation):
+        task = asyncio.create_task(operation)
+        pending.append(task)
+        return task
+
+    try:
+        yield spawn
+    except BaseException:
+        for task in pending:
+            task.cancel()
+        raise
+    finally:
+        release.set()
+        await asyncio.gather(*pending, return_exceptions=True)
+
+
+async def _wait_for_reply(task, acquired):
+    # Surface a failed launch instead of waiting until the test deadline.
+    task.add_done_callback(lambda _: acquired.set())
+    await acquired.wait()
+    if task.done():
+        await task
+        pytest.fail("The delayed operation returned before release")
+
+
+@pytest.mark.parametrize("failure", ["timeout", "assertion", "launch"])
+async def test_held_replies_release_on_early_failure(tmp_path, monkeypatch, failure):
+    started, release, acquired = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    context = SimpleNamespace(close=AsyncMock())
+
+    async def late_reply():
+        if failure == "launch":
+            raise RuntimeError("synthetic launch")
+        started.set()
+        # The browser reply can arrive after the timeout cancels its caller.
+        await asyncio.wait_for(release.wait(), 2)
+        return context
+
+    async def open_session(session, *_):
+        reply = await acquire_context(late_reply())
+        session.stack.push_async_callback(reply.close)
+
+    monkeypatch.setattr(Driver, "_ensure_runtime", AsyncMock())
+    monkeypatch.setattr(Session, "_open", open_session)
+    expected = {
+        "timeout": TimeoutError,
+        "assertion": AssertionError,
+        "launch": RuntimeError,
+    }
+    async with Driver(tmp_path, idle_seconds=60) as driver:
+        with pytest.raises(expected[failure]):
+            async with asyncio.timeout(3) as deadline, _held_replies(release) as spawn:
+                task = spawn(driver.launch())
+                if failure != "launch":
+                    await started.wait()
+                    if failure == "assertion":
+                        raise AssertionError("synthetic assertion")
+                    deadline.reschedule(asyncio.get_running_loop().time())
+                await _wait_for_reply(task, acquired)
+        assert release.is_set() and task.done()
+        assert not driver.running and not driver._opening
+        if failure == "launch":
+            context.close.assert_not_awaited()
+        else:
+            assert task.cancelled()
+            context.close.assert_awaited_once()
+    assert not list(tmp_path.glob("bb-*"))
 
 
 @pytest.mark.parametrize("mode", ["temporary", "persistent"])
@@ -35,13 +112,13 @@ async def test_stop_during_launch_waits_for_browser_before_releasing_slot(
             return context
 
         monkeypatch.setattr(driver.pw.chromium, "launch_persistent_context", hold)
-        startup = asyncio.create_task(driver.launch(ident))
-        await acquired.wait()
-        session = driver.running[ident]
-        directory, context = contexts[0]
-        first = asyncio.create_task(session.stop())
-        second = asyncio.create_task(session.stop())
-        try:
+        async with _held_replies(release) as spawn:
+            startup = spawn(driver.launch(ident))
+            await _wait_for_reply(startup, acquired)
+            session = driver.running[ident]
+            directory, context = contexts[0]
+            first = spawn(session.stop())
+            second = spawn(session.stop())
             await asyncio.sleep(0)
             assert session.stopping
             first.cancel("first")
@@ -54,14 +131,10 @@ async def test_stop_during_launch_waits_for_browser_before_releasing_slot(
                 await driver.launch(ident)
             with pytest.raises(Error, match="instance_limit"):
                 await driver.launch()
-        finally:
-            release.set()
-            launched, stopped, joined = await asyncio.gather(
-                startup, first, second, return_exceptions=True
-            )
-        assert isinstance(launched, Error) and launched.code == "task_ended"
-        assert isinstance(stopped, asyncio.CancelledError)
-        assert joined is None
+        with pytest.raises(Error, match="^task_ended$"):
+            await startup
+        assert first.cancelled()
+        assert await second is None
         assert session.closed.is_set() and session.phase == "stopped"
         assert not context.browser.is_connected()
         assert directory.exists() == (mode == "persistent")
@@ -87,20 +160,20 @@ async def test_late_context_is_not_returned_or_registered(tmp_path, monkeypatch,
             return context
 
         monkeypatch.setattr(session.browser, "new_context", hold)
-        job = asyncio.create_task(
-            session.new_context(
-                {
-                    "server": "socks5://127.0.0.1:1",
-                    "username": "test",
-                    "password": "test",
-                }
+        async with _held_replies(release) as spawn:
+            job = spawn(
+                session.new_context(
+                    {
+                        "server": "socks5://127.0.0.1:1",
+                        "username": "test",
+                        "password": "test",
+                    }
+                )
             )
-        )
-        await acquired.wait()
-        context = contexts[0]
-        (route,) = session.routes.values()
-        assert route.server.is_serving()
-        try:
+            await _wait_for_reply(job, acquired)
+            context = contexts[0]
+            (route,) = session.routes.values()
+            assert route.server.is_serving()
             if end == "context":
                 await context.close()
             elif end == "session":
@@ -111,7 +184,7 @@ async def test_late_context_is_not_returned_or_registered(tmp_path, monkeypatch,
                 assert session.control is None and session.paused_until is None
             else:
                 await control(session, "request", {}, 60)
-                waiting = asyncio.create_task(session.checkpoint())
+                waiting = spawn(session.checkpoint())
                 await asyncio.sleep(0)
                 session.paused_until = 0
                 with pytest.raises(Error, match="control_expired"):
@@ -119,8 +192,6 @@ async def test_late_context_is_not_returned_or_registered(tmp_path, monkeypatch,
                 with pytest.raises(Error, match="task_ended"):
                     await waiting
                 resume_resident(session)
-        finally:
-            release.set()
         with pytest.raises(Error, match="task_ended"):
             await job
         assert context.is_closed() and context not in session.contexts.values()
@@ -216,7 +287,7 @@ async def test_controller_exit_releases_only_its_generation(
             await release.wait()
 
         old.stack.push_async_callback(hold)
-        try:
+        async with _held_replies(release) as spawn:
             if forced:
                 child.kill()  # Only the controller created in this test.
             else:
@@ -231,12 +302,10 @@ async def test_controller_exit_releases_only_its_generation(
                 with pytest.raises(ProcessLookupError):
                     os.kill(old.pid, 0)
             assert not old.closed.is_set() and driver.running[env] is old
-            replacement = asyncio.create_task(driver.launch())
+            replacement = spawn(driver.launch())
             await asyncio.sleep(0)
             assert len(driver.running) == 2
             assert len(controllers) == 1 and not replacement.done()
-        finally:
-            release.set()
         new = await replacement
         assert old.closed.is_set() and env not in driver.running
         assert len(controllers) == 2 and driver.pw is not retired

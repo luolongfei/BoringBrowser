@@ -382,8 +382,30 @@ async def test_checkagent_requires_owner_and_explicit_proxy(tmp_path, monkeypatc
         assert result["data"]["success"] and result["data"]["data"] == {}
         assert hits and all(hit[:2] == ("HEAD", URL) for hit in hits)
         assert not driver.running and not driver.store.data["profiles"]
-        with pytest.raises(Error, match="^proxy_check_busy$"):
-            await api.dispatch("/v1/proxy/check", {"proxy": good}, "*", True)
+
+
+async def test_checkagent_and_admin_share_three_second_cooldown(tmp_path, monkeypatch):
+    async with Driver(tmp_path, idle_seconds=60) as driver:
+        api = API(driver, None)
+        # Control only the API clock. Browser startup and shutdown can exceed
+        # the entire cooldown, and asyncio still needs its real timers.
+        now = 10.0
+        clock = SimpleNamespace(time=lambda: now)
+        monkeypatch.setattr(
+            "boringbrowser.api.asyncio", SimpleNamespace(get_running_loop=lambda: clock)
+        )
+        probe = AsyncMock(return_value={"ok": True, "elapsedMs": 0})
+        monkeypatch.setattr(proxy_check, "check_proxy", probe)
+        body = {"proxyType": "http", "host": "127.0.0.1", "port": 1234}
+        await api.dispatch("/checkagent", body, "*")
+        now = 12.999
+        with pytest.raises(Error, match="^proxy_check_busy$") as caught:
+            await api.dispatch("/v1/proxy/check", {"proxy": PROXY}, "*", True)
+        assert caught.value.status == 429
+        probe.assert_awaited_once()
+        now = 13.0
+        await api.dispatch("/v1/proxy/check", {"proxy": PROXY}, "*", True)
+        assert probe.await_count == 2
 
 
 async def test_checkagent_reads_only_selected_https_metadata(tmp_path, monkeypatch):

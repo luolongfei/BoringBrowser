@@ -74,7 +74,9 @@ async def close_many(driver, allowed=None, *, include_transient=True):
                     getattr(session, "pid", None),
                     getattr(session, "_pid_start", None),
                 )
-            if session.phase == "stopping" or getattr(session, "stopping", False):
+            # Only Session.stop() claims the exit stack. A phase label on its
+            # own does not guarantee anyone will set the closed event.
+            if getattr(session, "stopping", False):
                 # An earlier stop may be waiting for a still-queued session.
                 # Join it after dispatching all outstanding stops, never in a slot.
                 waiting.append((session.closed, ident, process))
