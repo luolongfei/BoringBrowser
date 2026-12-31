@@ -75,7 +75,7 @@ def role_costs(roots, before, after):
     for pid, birth in end:
         path = metrics.PROC / str(pid)
         try:
-            args = (path / "cmdline").read_bytes().split(b"\0")
+            args = (path / "cmdline").read_bytes().replace(b"\0", b" ").split()
             role = "other"
             if pid in {p.pid for p in roots}:
                 role = "browser"
@@ -162,13 +162,16 @@ async def run(args, row):
                 stack.push_async_callback(ctx.close)
                 p = ctx.pages[0] if ctx.pages else await ctx.new_page()
             row["version"] = ctx.browser.version
+            row["stage"] = "navigate"
             await p.goto(
                 "data:text/html;charset=utf-8," + quote(PAGE),
                 wait_until="commit",
                 timeout=15000,
             )
             await p.wait_for_load_state("domcontentloaded", timeout=15000)
+            row["stage"] = "prime"
             await p.evaluate(PREP)
+            row["stage"] = "dimensions"
             if not await p.evaluate(
                 """() => document.querySelector('main[data-ticks="1"]')?.childElementCount===200"""
             ):
@@ -264,6 +267,20 @@ def main():
         while isinstance(error, BaseExceptionGroup):
             error = error.exceptions[0]
         row["error"] = metrics.reason(error)
+        for token in [
+            "TypeError",
+            "ReferenceError",
+            "SyntaxError",
+            "is null",
+            "Execution context was destroyed",
+            "Protocol error",
+            "Target closed",
+            "not supported",
+            "not a function",
+        ]:
+            if token in str(error):
+                row["reason"] = token
+                break
         row["operation"] = (
             str(error).split(":")[0]
             if str(error).startswith(("Page.", "BrowserType.", "BrowserContext."))

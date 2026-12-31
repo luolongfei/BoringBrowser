@@ -9,7 +9,10 @@ declare -A binary=([bb]=opt/chromium.org/chromium/chrome [chrome]=chrome-linux64
 failed=0
 sample() {
   local engine=$1 mode=$2 count=$3 trial=$4 seconds=$5
-  local -a display=()
+  local -a display=() bridge=()
+  if [[ "$engine" == camoucat || "$engine" == cloak ]]; then
+    bridge=(-e PYTHONPATH=/opt/pw162:/app)
+  fi
   if [[ "$mode" == desktop ]]; then
     display=(xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp')
   fi
@@ -21,7 +24,7 @@ sample() {
     --mount "type=bind,src=$PWD/boringbrowser,dst=/app/boringbrowser,readonly" \
     --mount "type=bind,src=$PWD/tools,dst=/app/tools,readonly" \
     --mount "type=bind,src=$RUNNER_TEMP/engines/$engine,dst=/engine,readonly" \
-    bb-compare "${display[@]}" python -m tools.browser_compare \
+    "${bridge[@]}" bb-compare "${display[@]}" python -m tools.browser_compare \
     "$engine" "/engine/${binary[$engine]}" "$mode" "$count" "$trial" --seconds "$seconds" | tee -a "$out"; then
     failed=1
     return 1

@@ -23,6 +23,7 @@ jobs:
           COPY deploy/constraints.txt /tmp/constraints.txt
           RUN apt-get update && apt-get install -y --no-install-recommends xauth xvfb libatomic1 libgl1 libgl1-mesa-dri \
             && pip install --no-cache-dir -c /tmp/constraints.txt 'playwright==1.66.1' 'aiohttp>=3.12,<4' 'cryptography>=45' \
+            && pip install --no-cache-dir --target=/opt/pw162 --no-deps playwright==1.62.0 \
             && playwright install-deps chromium firefox \
             && useradd -m -u 10001 bench
           USER bench
