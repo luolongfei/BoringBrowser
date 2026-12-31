@@ -12,7 +12,6 @@ from contextlib import AsyncExitStack
 from importlib.metadata import version
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import quote
 
 from playwright.async_api import async_playwright
 
@@ -20,10 +19,28 @@ from boringbrowser import Driver, resources
 from boringbrowser.desktop import browser_options
 from tools import headed_benchmark as metrics
 from tools import xvfb_metrics
-from tools.benchmark import PAGE
 
 # Do not use blank pages as test cases. Exercise the same page with all engines.
-URL = "data:text/html;charset=utf-8," + quote(PAGE)
+PAGE = (
+    """<!doctype html><meta charset="utf-8"><title>Browser test</title><main></main>"""
+)
+# Evaluate in one execution world. No dependency on data-URL privileges,
+# cross-world globals or a particular window's refresh scheduler.
+RENDER = """const root=document.querySelector("main");
+function render() {
+    const ticks=Number(root.dataset.ticks || 0);
+    for(let i=0;i<200;i++) root.children[i].textContent='Row '+i+' | '+((i+ticks)%100);
+    root.dataset.ticks=String(ticks+1);
+}"""
+PREP = (
+    "() => {"
+    + RENDER
+    + """
+for(let i=0;i<200;i++) root.appendChild(document.createElement("p"));
+render();
+}"""
+)
+START = metrics.START.replace("const start =", RENDER + "const start =", 1)
 WIDTH, HEIGHT = metrics.VIEWPORT
 CGROUP = Path("/sys/fs/cgroup")
 
@@ -100,12 +117,12 @@ async def run(args, row):
                 stack.push_async_callback(ctx.close)
                 p = ctx.pages[0] if ctx.pages else await ctx.new_page()
             row["version"] = ctx.browser.version
-            await p.goto(URL, wait_until="commit", timeout=10000)
-            await p.wait_for_function(
-                """() => document.querySelector('main[data-ticks="1"]')?.childElementCount===200""",
-                polling=50,
-                timeout=10000,
-            )
+            await p.set_content(PAGE, wait_until="domcontentloaded", timeout=15000)
+            await p.evaluate(PREP)
+            if not await p.evaluate(
+                """() => document.querySelector('main[data-ticks="1"]')?.childElementCount===200"""
+            ):
+                raise metrics.MeasurementError("initial_render_mismatch")
             if await p.evaluate("() => [innerWidth,innerHeight]") != metrics.VIEWPORT:
                 raise metrics.MeasurementError("viewport_mismatch")
             return p
@@ -135,7 +152,7 @@ async def run(args, row):
         before = resources._scan(metrics.PROC)
         cpu = group_cpu()
         results = await asyncio.gather(
-            *(p.evaluate(metrics.START, args.seconds) for p in pages),
+            *(p.evaluate(START, args.seconds) for p in pages),
             asyncio.sleep(args.seconds),
         )
         cpu = group_cpu() - cpu
