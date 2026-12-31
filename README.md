@@ -23,6 +23,8 @@
 
 **Developer preview.** Linux x64 · Chromium Headless Shell · temporary, persistent and resident sessions · authenticated HTTP and SOCKS5 proxies.
 
+[Download Chromium and driver](https://github.com/luolongfei/BoringBrowser/releases) · [Installation](docs/releases.md)
+
 ## Local browser
 
 Run from the repository root as a non-root user. No server required. This example uses a standalone headless `Driver`, and [desktop windows](docs/desktop.md) require full Chromium.

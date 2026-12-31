@@ -23,6 +23,8 @@
 
 **开发预览版** · Linux x64 · Chromium Headless Shell · 临时、持久化、常驻三种模式 · HTTP 和 SOCKS5 代理认证
 
+[下载完整 Chromium 和驱动](https://github.com/luolongfei/BoringBrowser/releases) · [安装与发布](docs/releases.md)
+
 ## 本地启动
 
 在仓库根目录用非 root 账户执行，无需启动服务。本例用独立的 `Driver` 无界面运行，[打开桌面窗口](docs/desktop.md)需安装完整的 Chromium。

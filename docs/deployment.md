@@ -57,7 +57,9 @@ python3.12 -m venv .venv
 .venv/bin/python -m pip install -c deploy/constraints.txt -e .
 ```
 
-**Linux x64 预览包** · 从 [Runtime CI](https://github.com/luolongfei/BoringBrowser/actions/workflows/ci.yml) 下载对应提交的 `boringbrowser-linux-x64-preview`，保留 7 天。解压后执行。Node.js 项目可直接运行 `npm install /path/to/boringbrowser-sdk-*.tgz`。
+**[正式发布与预览版下载](releases.md)** · 从同一个 GitHub Release 安装自编 Chromium、驱动和 SDK。
+
+**临时 CI 包** · 从 [Runtime CI](https://github.com/luolongfei/BoringBrowser/actions/workflows/ci.yml) 下载对应提交的 `boringbrowser-linux-x64-preview`，保留 7 天。解压后执行。Node.js 项目可直接运行 `npm install /path/to/boringbrowser-sdk-*.tgz`。
 
 ```sh
 sha256sum -c SHA256SUMS

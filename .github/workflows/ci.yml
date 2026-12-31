@@ -1,5 +1,10 @@
 name: Runtime CI
 on:
+  workflow_call:
+    inputs:
+      measure:
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths-ignore: &non_runtime
@@ -184,7 +189,7 @@ jobs:
             fi
           fi
           docker=true
-          if [[ "$known" == true ]] &&
+          if [[ "$GITHUB_REF_TYPE" != tag && "$known" == true ]] &&
               git diff --quiet "$BASE" HEAD -- \
                 Dockerfile .dockerignore compose.yaml deploy/ boringbrowser/ \
                 core/native/ frontend/ MANIFEST.in pyproject.toml setup.py \

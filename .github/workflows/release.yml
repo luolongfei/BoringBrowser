@@ -1,0 +1,158 @@
+# SPDX-License-Identifier: GPL-3.0-only
+name: Release Linux x64
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch: {} # Rehearse on main without creating a tag or release.
+
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: release-linux-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: >-
+      !github.event.repository.private &&
+      ((github.event_name == 'push' && github.event.created && !github.event.deleted) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      engine: ${{ steps.plan.outputs.engine }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: python3 -m unittest discover -s core/ci
+      - name: Check main ancestry, versions and available Chromium builds
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 core/ci/release.py plan
+
+  runtime:
+    needs: plan
+    uses: ./.github/workflows/ci.yml
+
+  compile:
+    needs: plan
+    if: needs.plan.outputs.engine == 'build'
+    uses: ./.github/workflows/chromium-parts.yml
+    with:
+      image_limit: true
+
+  verify:
+    needs: [plan, compile]
+    if: >-
+      !cancelled() && needs.plan.result == 'success' &&
+      ((needs.plan.outputs.engine == 'build' && needs.compile.result == 'success') ||
+       (needs.plan.outputs.engine != 'build' && needs.compile.result == 'skipped'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    outputs:
+      version: ${{ steps.engine.outputs.version }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Validate the portable archive and exercise Chromium with this driver
+        id: engine
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BB_ENGINE_SOURCE: ${{ needs.plan.outputs.engine }}
+        run: python3 core/ci/release.py engine
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-engine
+          path: ${{ runner.temp }}/release/
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+  package:
+    needs: [runtime, verify]
+    if: >-
+      !cancelled() && needs.runtime.result == 'success' && needs.verify.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      manifest: ${{ steps.bundle.outputs.manifest }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Match the SDKs, source, license and engine to the release
+        id: bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" -n verified-engine -D "$RUNNER_TEMP/release"
+          python3 core/ci/release.py assemble
+          cd "$RUNNER_TEMP/release"
+          sha256sum -c SHA256SUMS
+          echo "manifest=$(sha256sum SHA256SUMS | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: ${{ runner.temp }}/release/
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, verify, package]
+    if: >-
+      !cancelled() && needs.package.result == 'success' &&
+      github.event_name == 'push' && github.ref_type == 'tag' &&
+      github.ref_name == needs.plan.outputs.tag
+    permissions:
+      actions: read
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      # No checkout or execution of the attachments with a write-capable token.
+      - name: Check the draft and every uploaded digest before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          CHROMIUM: ${{ needs.verify.outputs.version }}
+          MANIFEST: ${{ needs.package.outputs.manifest }}
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" -n release-assets -D assets
+          cd assets
+          echo "$MANIFEST  SHA256SUMS" | sha256sum -c -
+          sha256sum -c SHA256SUMS
+          sha256sum -- * | sort > ../local.txt
+          test "$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          flags=()
+          if [[ "$TAG" == v0.* ]]; then flags+=(--prerelease); fi
+          {
+            echo "Linux x86_64 · Chromium $CHROMIUM · CPython 3.12 · Node.js 20+"
+            echo
+            echo "Download the .tar.xz browser, .whl driver and constraints.txt for local use. The .tgz is the optional TypeScript SDK."
+            echo
+            echo "Linux x64 本地使用请下载 .tar.xz 浏览器、.whl 驱动和 constraints.txt。TypeScript SDK 为可选的 .tgz 文件。"
+            echo
+            echo "[Install / 安装](https://github.com/$GH_REPO/blob/$TAG/docs/releases.md) · [Tests / 验收](https://github.com/$GH_REPO/actions/runs/$GITHUB_RUN_ID)"
+            echo
+            echo "SHA256SUMS covers all uploaded files. See chromium-source.zip for engine source pins, patches and verification reports. The browser includes upstream notices."
+          } > ../notes.md
+          gh release create "$TAG" --verify-tag --draft "${flags[@]}" \
+            --title "BoringBrowser $TAG · Chromium $CHROMIUM" --notes-file ../notes.md ./*
+          id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
+          gh api "repos/$GH_REPO/releases/$id" --jq \
+            'select(.draft) | .assets[] | [.digest, .name] | join("  ")' \
+            | sed 's/^sha256://' | sort > ../remote.txt
+          diff -u ../local.txt ../remote.txt
+          test "$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          gh release edit "$TAG" --verify-tag --draft=false

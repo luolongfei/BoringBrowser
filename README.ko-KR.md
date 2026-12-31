@@ -23,6 +23,8 @@
 
 **개발자 프리뷰** · Linux x64 · Chromium Headless Shell · 임시·프로필 유지·상주 세션 · 인증을 지원하는 HTTP 및 SOCKS5 프록시
 
+[Chromium 및 드라이버 다운로드](https://github.com/luolongfei/BoringBrowser/releases) · [설치 방법](docs/releases.md)
+
 ## 로컬에서 브라우저 실행
 
 일반 사용자 계정으로 저장소 최상위 디렉터리에서 실행하세요. 별도의 서버는 필요하지 않습니다. 이 예제는 독립형 `Driver`로 창 없이 실행되며, [데스크톱 창을 열려면](docs/desktop.md) Chromium 전체 버전을 설치해야 합니다.

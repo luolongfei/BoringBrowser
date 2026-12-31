@@ -23,6 +23,8 @@
 
 **開発者向けプレビュー版** · Linux x64 · Chromium Headless Shell · 一時・永続・常駐セッション · 認証付き HTTP / SOCKS5 プロキシ
 
+[Chromium とドライバーをダウンロード](https://github.com/luolongfei/BoringBrowser/releases) · [インストール](docs/releases.md)
+
 ## ローカルでブラウザを起動
 
 一般ユーザーでリポジトリのルートディレクトリから実行します。サーバーは不要です。この例は独立した `Driver` で動作するヘッドレス構成のため、[ウィンドウを開く](docs/desktop.md)には Chromium 本体を追加でインストールしてください。

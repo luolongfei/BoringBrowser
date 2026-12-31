@@ -57,7 +57,9 @@ python3.12 -m venv .venv
 .venv/bin/python -m pip install -c deploy/constraints.txt -e .
 ```
 
-**Linux x64 preview** · Download `boringbrowser-linux-x64-preview` from a trusted [Runtime CI run](https://github.com/luolongfei/BoringBrowser/actions/workflows/ci.yml) within seven days. Run in the extracted directory. For Node.js, install the included SDK tarball with `npm install /path/to/boringbrowser-sdk-*.tgz`.
+**[Release downloads](releases.md)** · Install Chromium, the driver and the SDK from one GitHub Release.
+
+**Temporary CI package** · Download `boringbrowser-linux-x64-preview` from a trusted [Runtime CI run](https://github.com/luolongfei/BoringBrowser/actions/workflows/ci.yml) within seven days. Run in the extracted directory. For Node.js, install the included SDK tarball with `npm install /path/to/boringbrowser-sdk-*.tgz`.
 
 ```sh
 sha256sum -c SHA256SUMS
