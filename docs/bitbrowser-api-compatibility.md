@@ -64,7 +64,7 @@
 | `name`、`groupId`、`remark`、`platform` | 名称、分组、备注、公开平台名称或网址。平台值最多 128 字符，不能包含账号、查询或片段。 |
 | `url`、`workbench` | 最多 12 个 HTTP(S) 地址，用逗号分隔。原样回写 `url` 时保留各窗口原有的网址列表。`localserver` 在无待打开网址时显示本地首页，默认 `disable`。 |
 | `browserFingerPrint` | 见下表。只合并指定字段。空对象不能单独用于修改。 |
-| `randomFingerprint` | 只控制无头测试视口。启用后每次启动独立抽取，结果可能重复。关闭则使用已保存尺寸。 |
+| `randomFingerprint` | 只控制测试视口。`true` 每次启动重抽，结果可能重复。`false` 使用已保存尺寸。原生 `auto` 仅临时实例重抽。重连不重抽。桌面主页面随窗口调整，SDK 新建上下文沿用本次测试视口。 |
 | `cookie` | 传 JSON 数组字符串，仅下次启动成功时导入。空串保留原队列，`"[]"` 清空。批次最多 5,000 条且原始数据合计不超过 1 MiB。 |
 | `isSynOpen` | 固定禁止多开。只接受并返回 JSON 整数 `0`。 |
 | `abortImage`、`abortImageMaxSize` | 开启时，`0` 拦截全部。正整数按 KiB 计，拦截声明大小不低于阈值的 HTTP(S) 图片。未知大小放行。 |
@@ -80,7 +80,7 @@
 
 | `browserFingerPrint` 字段 | 取值与行为 |
 | --- | --- |
-| `size` | 两个 320–4096 的整数。可将预览结果作为 `browserFingerPrint` 传给新增或修改接口，并设 `randomFingerprint=false` 固定该视口。列表和详情通过顶层 `size` 读回。 |
+| `size` | 两个 320–4096 的整数。可将预览结果作为 `browserFingerPrint` 传给新增或修改接口，并设 `randomFingerprint=false` 固定该视口。列表和详情的顶层 `size` 是保存值，运行时的 `instance.size` 是本次测试视口。 |
 | `isIpCreateLanguage`、`languages` | 同时传布尔值 `false` 和一个语言标签，如 `zh-CN`。空串恢复系统语言。 |
 | `ignoreHttpsErrors` | 仅接受 `false`，始终校验证书。 |
 | `openWidth`、`openHeight` | 成对整数，宽 500–8192，高 200–8192。映射到 `startup.windowSize`，仅设置桌面窗口初始外框尺寸。 |

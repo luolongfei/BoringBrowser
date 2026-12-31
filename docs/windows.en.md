@@ -17,6 +17,16 @@ All 208 launches per architecture succeeded over four alternating rounds. Tables
 | 8 | Headed | 1444.41 | 1612.99 | 55.31% | 2855 |
 | 8 | Headless | 1251.49 | 1427.26 | 49.12% | 2461 |
 
+### Memory including the driver
+
+Same x64 samples, in MiB. Each round includes the browser trees, Python and Playwright. Headed runs also include one shared Xvfb. Values are medians of four per-round totals, excluding the console and container file cache.
+
+| Instances | Headed idle | Headed active | Headless idle | Headless active |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 620.94 | 646.19 | 523.46 | 547.40 |
+| 4 | 1078.27 | 1168.44 | 922.09 | 1015.32 |
+| 8 | 1674.73 | 1850.02 | 1434.60 | 1621.31 |
+
 ## Linux ARM64
 
 | Instances | Mode | Idle PSS | Active PSS | Active CPU | Ready P95 (ms) |
@@ -34,7 +44,25 @@ Eight active windows including the driver and one Xvfb used about 1,850 MiB on x
 
 At 1, 5 and 10 tabs, median browser PSS across three rounds was 411.37, 476.29 and 550.50 MiB on x64 and 410.50, 481.27 and 562.50 MiB on ARM64. Each tab holds 200 rows. Only the foreground tab updates. The X11 window title identifies it because [Playwright](https://playwright.dev/docs/pages#multiple-pages) can make several pages report themselves visible.
 
-## Reproduce
+## [Chromium 159.0.8154.112 after closing tabs](https://github.com/luolongfei/BoringBrowser/actions/runs/52877243499)
+
+BoringBrowser 0.3.14 on Linux x64, one headed window under Xvfb. The [offline test](../tools/page_lifetime.py) opened and closed 12 tabs in sequence, each with 200 rows. Every sample had only the original tab open, with the form input intact.
+
+| Tabs closed | Processes | PSS (MiB) | CPU during sample (%) | Sample (ms) |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 10 | 545.98 | 17.93 | 502 |
+| 1 | 10 | 550.19 | 11.97 | 501 |
+| 4 | 10 | 554.66 | 17.95 | 502 |
+| 8 | 10 | 556.92 | 11.97 | 501 |
+| 12 | 10 | 557.75 | 9.97 | 501 |
+
+Final PSS was 11.77 MiB above the first sample. Opening, loading, checking and closing a tab took 100.99 ms at the median and 106.07 ms at P95, the slowest of 12 cycles.
+
+Only the browser process tree is included. CPU was sampled with just the original tab open. One busy logical core is 100%. One run cannot establish a long-term trend. The Chromium 161 figures above use a different workload.
+
+[Candidate checks](../core/ci/check_candidate.sh#L29-L30) generate `page-lifetime.json` automatically.
+
+## Reproduce the mode and tab benchmarks
 
 Run as a non-root user on Linux with full Chromium, Xvfb and project dependencies. [CI](../.github/workflows/docker.yml) with `measure` enabled runs in an isolated container and uploads `linux-x64-full-chromium-metrics`.
 

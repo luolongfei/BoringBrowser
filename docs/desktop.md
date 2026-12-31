@@ -1,11 +1,20 @@
 # Desktop · 桌面浏览
 
-Requires a graphical session and [BoringBrowser](../README.md).
+Desktop windows require a graphical session, [BoringBrowser](../README.md) and full Chromium. Choose one setup.
 
-需图形桌面并已安装 [BoringBrowser](../README.zh-CN.md)。
+桌面窗口需要图形会话、[BoringBrowser](../README.zh-CN.md) 和完整 Chromium。任选一种配置。
+
+| Setup | 用途 | Command · 命令 |
+| --- | --- | --- |
+| Add full Chromium only | 仅补装完整 Chromium | `python -m playwright install --no-shell chromium` |
+| Install full Chromium, Headless Shell and system dependencies | 同时安装完整 Chromium、默认无头内核和系统依赖 | `python -m playwright install --with-deps chromium` |
+| Use an existing full Chromium with its dependencies | 使用已备好系统依赖的完整内核 | `export BB_CHROME=/absolute/path/to/chrome` |
+
+Headless launches default to Headless Shell. Local Python can select full Chromium with `await driver.launch(full_browser=True)`. For Node.js or HTTP, set `BB_CHROME` in the driver environment to use that executable for both modes.
+
+无头启动默认使用 Headless Shell。本地 Python 可用 `await driver.launch(full_browser=True)` 以无头方式运行完整 Chromium。Node.js 或 HTTP 调用方可在驱动端设置 `BB_CHROME`，两种模式均使用指定的可执行文件。
 
 ```sh
-python -m playwright install --no-shell chromium
 boringbrowser open
 boringbrowser open --profile work https://example.org
 boringbrowser open --profile work --disk-cache-mib 64
@@ -28,7 +37,7 @@ Default storage · 默认目录 `~/.local/share/boringbrowser/desktop`
 
 Linux X11 only. Start the [driver and API](deployment.en.md#standalone-driver-and-api) on `127.0.0.1` with `BB_DESKTOP=1` in both terminals. Leave `BB_CDP_URL` unset. Local Node clients inherit `BB_DESKTOP`. Send `headed: false` or Bit `args: ["--headless"]` for a headless instance.
 
-仅支持 Linux X11。启动[驱动和 API](deployment.md) 前，两个终端均设置 `BB_DESKTOP=1`。保留本机默认地址，不设 `BB_CDP_URL`。独立 `open` 窗口及 Docker 管理后台不参与排列。
+仅支持 Linux X11。启动[驱动和 API](deployment.md) 前，两个终端均设置 `BB_DESKTOP=1`。保留本机默认地址，不设 `BB_CDP_URL`。本地 Node 客户端继承 `BB_DESKTOP`。单次无头启动传 `headed: false`，比特接口传 `args: ["--headless"]`。独立 `open` 窗口及 Docker 管理后台不参与排列。
 
 `POST /alldisplays` takes `{}`. A group key requires a running window it can access. A full-scope key or a local driver can also query the local X11 display before opening a window. This needs `xrandr`, `xprop` and `xdpyinfo` in `/usr/bin` (Debian packages `x11-xserver-utils` and `x11-utils`).
 

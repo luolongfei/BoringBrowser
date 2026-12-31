@@ -47,4 +47,6 @@
 | 预测加载 | [候选 C++ 补丁](../core/experiments/README.md)默认禁用 | 编译与回退通过，关闭后候选链接导航变慢 |
 | 翻译、阅读列表、云服务、闲置页回收 | 未从内核移除，完整 Chromium 可禁用翻译提示或启用内存节省 | 测得收益且不损害扩展、表单和接管状态后再裁剪 |
 
-未单独注明的运行记录来自 Playwright 分发版。[0.3.13 常规验收](https://github.com/luolongfei/BoringBrowser/actions/runs/52875836557)通过 Python 测试 1,841 项、前端 214 项、虚拟显示器桌面测试 44 项。[自编 Chromium 159 复验](https://github.com/luolongfei/BoringBrowser/actions/runs/52865372078)通过 175 项功能测试、3 项驱动测试和 3 个图片场景。各组覆盖有重叠，本轮未压测。
+[0.3.14 常规验收](https://github.com/luolongfei/BoringBrowser/actions/runs/52876926889)通过 Python 测试 1,854 项、前端 220 项、虚拟桌面 44 项。Python 任务使用带沙箱的系统 Chrome 158.0.8127.88，跳过 11 项，未选择 5 项测量测试。
+
+[自编 Chromium 159 复验](https://github.com/luolongfei/BoringBrowser/actions/runs/52877243499)通过 180 项功能测试、3 项驱动测试和 3 个图片场景。[单窗口依次关闭 12 个子页](windows.md)后原表单仍在。各组覆盖有重叠，本轮未压测。

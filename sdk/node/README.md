@@ -11,7 +11,7 @@ Run either driver example as a `.mjs` file from `sdk/node`. If you installed the
 
 ## Shared driver
 
-Start the [Docker services](../../README.md#docker-services). Set `BB_API_KEY` to one key from the `BB_KEYS` JSON object in `.env`. The generated key can access the `default` group. Set `BB_API_URL` if the API runs elsewhere.
+Start the [Docker services](https://github.com/luolongfei/BoringBrowser/blob/main/README.md#docker-services). Set `BB_API_KEY` to one key from the `BB_KEYS` JSON object in `.env`. The generated key can access the `default` group. Set `BB_API_URL` if the API runs elsewhere.
 
 ```js
 import { Client } from "./dist/index.js";
@@ -32,7 +32,9 @@ try {
 
 ## Local driver
 
-[Install the matching Python driver and Chromium](../../README.md#local-browser) and activate the virtual environment. No Web console or HTTP API is required.
+[Install the matching Python driver and Chromium](https://github.com/luolongfei/BoringBrowser/blob/main/README.md#local-browser) and activate the virtual environment. No Web console or HTTP API is required.
+
+Headless launches default to Headless Shell. For full Chromium in headless mode, set `BB_CHROME` to its absolute executable path before calling `Client.local()` or starting the shared driver. Visible windows require full Chromium and [Linux X11 desktop mode](https://github.com/luolongfei/BoringBrowser/blob/main/docs/desktop.md).
 
 ```js
 import { Client } from "./dist/index.js";
@@ -114,7 +116,10 @@ Passing `session.info` to `client.finish`, `client.stop` or `client.resources` a
 - `launch(id)` inherits `startup.waitMs` (default 0, maximum 3,600,000). Pass `{ waitMs: 0 }` to fail immediately when busy. The local driver reserves capacity for `finish()` and `stop()` while launches wait.
 - `create` and `edit` save `locale`, `timezoneId`, `colorScheme` and `reducedMotion`. Launch and context overrides apply only to that session or context.
 - Launch-time `browsing` overrides individual profile flags. New contexts inherit the session’s browsing settings.
-- `ignoreUrls: true` skips startup pages. Choose either `startup.restoreTabs` or `startup.clearHistory`.
+- Set `startup: { restoreTabs: true, cache: "resources" }` in `create()` or `edit()` for a `persistent` or `resident` profile. Temporary sessions skip tab restoration and persistent cache cleanup.
+- `restoreTabs` saves HTTP(S) origins and paths when the browser stops. Enable either `restoreTabs` or `clearHistory`, never both.
+- Before launch, `cache: "resources"` clears web and graphics caches. `"all"` also clears extension package caches. `"keep"` (default) skips cache cleanup.
+- `ignoreUrls: true` skips startup pages and leaves saved tabs untouched. Startup cleanup and pending cookie imports still run.
 - Pass `{ ignoreUrls: true, startUrl: "https://example.test/" }` to `launch` or `task` for a one-time startup page. Reconnecting cannot override URLs.
 - `startupCookies` queues authorized test cookies for one import before navigation on the next successful launch. Profiles expose only `pendingCookieCount`. Pass `[]` to cancel the import.
 - `newContext(proxy)` and `newContext({ proxy, preferences })` override the launch proxy for one context. Use an HTTP, HTTPS or SOCKS5 `server` URL with a port. For authentication, supply both `username` and `password` separately.

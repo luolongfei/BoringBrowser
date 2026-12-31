@@ -1,12 +1,21 @@
 # 浏览器工程参考
 
+[English](engineering-references.en.md) · **简体中文**
+
 先消除无人使用的实例、重复扫描和空闲轮询。保留浏览器沙箱、站点隔离、证书校验及自动化标识。资源结论只看[同版本实测](windows.md)，不按其他项目的宣传数字估算。
+
+## 按任务选择
+
+- 单次任务用 `temporary`。要保留登录状态用 `persistent`。[结束任务](api.md)后两者都关闭浏览器。
+- 只有下次任务要继续操作当前页面时才用 `resident`。结束这一组任务后调用 `/v1/stop`。
+- [服务](deployment.md)默认在最后一个实例退出 60 秒后回收控制进程。直接使用 Python `Driver` 时显式配置 `idle_seconds` 才会回收。
+- 内存紧张时可对照测试 `BB_COMPACT_CONTROLLER=1`。[单实例旧版实测](benchmark.md)共享控制进程 PSS 中位数从 150.90 降至 129.34 MiB。该差值只计一次。
 
 ## 已落地
 
 | 公开证据 | 问题 | BoringBrowser 验收 |
 | --- | --- | --- |
-| CloakBrowser [无人连接](https://github.com/CloakHQ/CloakBrowser/commit/a4713cf163143697492d0457d8527bcd6c03654d)、[空闲计时](https://github.com/CloakHQ/CloakBrowser/commit/008e0c503ea2fd1d7407ba2c17e071fea63fdd55)、[关闭被取消](https://github.com/CloakHQ/CloakBrowser/commit/6550f3ad6cc473ae75ddb00c16a827a4ff2e0ece) | 启动方消失后浏览器仍在运行 | [按需回收](../tests/test_launch_handoff.py)。只访问连接说明不算接管。旧票据不能关闭新一轮。 |
+| CloakBrowser [无人连接](https://github.com/CloakHQ/CloakBrowser/commit/a4713cf163143697492d0457d8527bcd6c03654d)、[空闲计时](https://github.com/CloakHQ/CloakBrowser/commit/008e0c503ea2fd1d7407ba2c17e071fea63fdd55)、[关闭被取消](https://github.com/CloakHQ/CloakBrowser/commit/6550f3ad6cc473ae75ddb00c16a827a4ff2e0ece) | 启动方消失后浏览器仍在运行 | 启用[按需回收](../tests/test_launch_handoff.py)后，CDP 连接成功或确认人工接管均保留实例。只读取连接信息无效。旧票据不能关闭新实例。 |
 | GoLogin SDK [复用下载](https://github.com/gologinapp/gologin/commit/1f191c94f48de4208c8a4ce614fa4e4f9b7438ef)、[延迟加载](https://github.com/gologinapp/gologin/commit/15de064088b086a2abbdec96579e87653db0cd52) | 重复工作和启动依赖 | [相同缓存估算共用一次扫描](../tests/test_bit_cache_scan.py)，[仅管理环境时不加载 Playwright](../tests/test_client_imports.py)。 |
 | Moltskin [退出核对](https://github.com/yushui2022/Moltskin-Browser/blob/ee83ecad0a035288e89e09b9c609066da2be0f07/moltskin/services/core/_launcher/reconcile.py#L34-L72)、[Camoufox Profile Manager](https://github.com/polyackiy/camoufox-profile-manager/commit/ab2a0f9e0e47d2d3918c2a7e78feb769f0060c34) | 控制连接断开时进程可能仍在写文件 | [核对进程及启动时间](../tests/test_bit_closing.py)。未确认退出时阻止复用目录，无后台轮询。 |
 | OpenBrowser [先释放 SQLite 文件](https://github.com/sheying2013/OpenBrowser/commit/021fbdecdf2ade74d4d4a3bad31089f645a17613)、GoLogin [区分站点数据与缓存](https://github.com/gologinapp/gologin/commit/76a76c34c42a4b7f2d10eebd079e9cfaac501e7e) | 清理时仍有写入或误删站点数据 | [离线清理](../tests/test_bit_storage.py)拒绝占用和链接目录，只移动指定文件。[缓存清理](../tests/test_cache.py)保留 IndexedDB 和扩展配置。 |
@@ -30,8 +39,8 @@
 | --- | --- |
 | Camoufox（daijro/camoucat）[反复关页](https://github.com/daijro/camoucat/commit/ad11fa344753081f09e56b16ac877a6d24c7b48b)、[扩展初始化](https://github.com/daijro/camoucat/commit/25249990bbba6490b140b4b89b272ff0df6cd86d)、[窗口管理器迟到](https://github.com/daijro/camoucat/commit/ce83ab8c1aa9cc69a29b459d754aa36854b96644) | Firefox 的回收周期不直接用于 Chromium。后续测长任务 PSS 走势、操作延迟及扩展状态。桌面分别核对开窗前后的真实显示器与尺寸。 |
 | [Verge Browser 暂停与恢复](https://github.com/zzzgydi/verge-browser/blob/90ad42a72414a6687c8774466f7b0af4253a8198/apps/api-server/app/services/lifecycle.py#L235-L282) | 保留人工接管时的页面。空闲休眠只考虑无任务、无连接的实例。验证持久数据可恢复、旧连接失效、迟到回调不影响新实例后再启用。 |
-| Brave [更新检查泄漏](https://github.com/brave/brave-core/commit/8cad1b5de6c028eb28f2ae63b9cb10c73d7ef6d1)、[弃置标签后重绑](https://github.com/brave/brave-core/commit/4f3a162525c09c31a8d7ae397de7d5415df59b7c) | 已验证[标签回调释放](../tests/test_tab_snapshot_lifetime.py)和[断连清理](../tests/test_disconnect_listener.py)。自动弃置仍关闭，待核对表单、扩展与接管目标。 |
-| ungoogled-chromium [关闭确认补丁](https://github.com/ungoogled-software/ungoogled-chromium/commit/984e2bdb07f7d0f73d8188ccbaa14aa6a11ecbdc) | 最后标签页关闭涉及多个调用点。继续保留上游关闭逻辑，验证[扩展、历史与下载](../tests/test_desktop_linux.py)。 |
+| Brave [更新检查泄漏](https://github.com/brave/brave-core/commit/8cad1b5de6c028eb28f2ae63b9cb10c73d7ef6d1)、[弃置标签后重绑](https://github.com/brave/brave-core/commit/4f3a162525c09c31a8d7ae397de7d5415df59b7c) | 已验证[标签回调释放](../tests/test_tab_snapshot_lifetime.py)和[断连清理](../tests/test_disconnect_listener.py)。暂不额外弃置标签，待核对表单、扩展与接管目标。 |
+| ungoogled-chromium [关闭确认补丁](https://github.com/ungoogled-software/ungoogled-chromium/commit/984e2bdb07f7d0f73d8188ccbaa14aa6a11ecbdc) | 最后标签页关闭涉及多个调用点。继续保留上游关闭逻辑，验证[扩展、前进后退与下载](../tests/test_desktop_linux.py)。 |
 
 ## 自研补丁
 

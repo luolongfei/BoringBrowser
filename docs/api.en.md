@@ -97,7 +97,7 @@ With SDK and driver 0.3.6 or later, automatic cleanup sends the launch response�
 ## Profiles
 
 - `mode` accepts `temporary`, `persistent` (saved default) or `resident`. Anonymous local launches are temporary.
-- For headless viewports, `policy` sets when to sample. `fixed` uses `size` (`[width,height]`, 320–4096 per side), `random` samples on every launch and `auto` samples only for temporary launches. **Random size** in the editor samples once and sets the draft to `fixed`.
+- `policy` controls the test viewport. `fixed` uses the saved `size` (`[width,height]`, 320–4096 pixels per side). `random` samples on every launch. `auto` samples for temporary instances and uses the saved size otherwise. Samples can repeat. Reconnecting keeps the same viewport. **Random size** in the editor samples once and sets the draft to `fixed`.
 - `proxy.server` takes an HTTP, HTTPS or SOCKS5 URL with a port. Supply `username` and `password` together as separate fields. Editing a profile with `proxy: null` clears it. A launch inherits the saved proxy unless you supply another one for that run.
 - Contexts inherit the launch proxy. `await task.new_context(proxy=...)` overrides it for one context without fallback on authentication failure. Reconnecting cannot change the route. The management API omits stored credentials. CDP grants full browser control. Allow only trusted clients.
 - Set `locale`, `timezoneId`, `colorScheme` and `reducedMotion` directly on a profile. Use `preferences` for per-launch or per-context overrides.
@@ -116,7 +116,7 @@ With SDK and driver 0.3.6 or later, automatic cleanup sends the launch response�
 
 `browsing.diskCacheMiB` requests a [disk cache target](https://raw.githubusercontent.com/chromium/chromium/320e043c27115e490236803d38a3bac84239eff5/components/policy/resources/templates/policy_definitions/Miscellaneous/DiskCacheSize.yaml) of 1–2047 MiB in full Chromium. Actual usage can exceed it. Pass `0` at launch to use the browser default once. The instance then omits this key. The setting never switches engines. Headless Shell may ignore it.
 
-`startup.windowSize` requests an initial desktop window size, e.g. `[1280, 720]`. Width 500–8192, height 200–8192. Omit to let the OS decide. Headless instances use `size`.
+`startup.windowSize` sets the initial outer dimensions of a desktop window, e.g. `[1280, 720]`. Width 500–8192, height 200–8192. Omit to let the OS decide. The main page follows the desktop window. In headless mode it uses the test viewport selected at launch. In both modes, SDK contexts created with `new_context()` or `newContext()` use that same test viewport.
 
 `blockImages=true` blocks all images. Set `imageLimitKiB` above zero to block only declared sizes at or above this threshold. `limitAutoplay` restricts autoplay with sound. `blockMedia` blocks media requests. `blockClipboardRead` denies reads. `blockClipboard` denies reads and writes.
 

@@ -16,10 +16,14 @@ Create and edit use the same right drawer. Select a section or scroll. Back, swi
 | Browsing | Local start page, block images, mute, deny notifications, clipboard permissions, restore tabs, clean up on launch | Block clipboard reads or both reads and writes. |
 | Images | Block all or set a KiB threshold | Only HTTP(S) image responses with a declared size at or above the threshold are blocked. Unknown sizes pass. Bytes may already have been sent. |
 | Media | Limit autoplay with sound or block media requests | The first allows muted autoplay and preloading. The second blocks requests classified as media and preserves HTTP caching for other resources. |
-| Desktop window | System default, nine presets or custom dimensions | Affects only the initial size of a visible window. Headless viewports are independent. |
+| Desktop window | System default, nine presets or custom dimensions | Sets the initial outer dimensions. The main page follows the window. Test viewport settings stay independent. |
 | Performance | Hardware acceleration, Memory Saver, suppress translation and password prompts | The last three require full Chromium. Savings depend on workload and idle time. |
 | Disk cache target | Enter 1–2047 MiB or clear the field to restore defaults | Full Chromium only. Usage can exceed the target. Cache cleanup is separate. |
 | Browser settings | System info, viewport, language, time zone, appearance, motion, permissions and DNT | Only the test viewport can be randomized. Browser, hardware, graphics, media and automation identifiers remain native. |
+
+**Random size** samples once and switches the draft to **Fixed**. **Random on each launch** samples when a new instance starts. Sizes can repeat and stay the same on reconnect. **By lifecycle** samples only for temporary instances.
+
+**Window size** in the list shows the effective policy and test viewport. It shows the saved fixed size while stopped and the selected size while running. Profile details show **Matches window** for the main desktop page.
 
 Cancel an edit or a copy opened from profile details to return to that profile. Saving returns to the list.
 

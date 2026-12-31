@@ -32,7 +32,9 @@ BoringBrowser implements the 51 POST routes in the BitBrowser 7.2.1 reference wi
 - Use one selector per update. Omit unchanged fields. `url` accepts up to 12 HTTP(S) addresses. `workbench` defaults to `disable`. `localserver` shows the local home page if no URL opens.
 - `cookie` is a JSON array encoded as a string for one successful startup. `"[]"` clears the queue. A batch is limited to 5,000 cookies and 1 MiB across all targets. Account credentials and cloud sync are unsupported.
 - Use `proxyMethod=2`, `proxyType`, `host`, `port` and optional `proxyUserName` and `proxyPassword`. In general edits, omitting both retains credentials only at the same endpoint. Send both empty to clear. Dynamic proxy retrieval is unsupported.
-- `randomFingerprint` only changes test viewport selection. Automatic mode uses random sizes for temporary profiles and fixed sizes otherwise. `browserFingerPrint` supports `size`, paired `openWidth` and `openHeight`, DNT, location blocking and explicit locale or time zone. Pair `languages` with `isIpCreateLanguage=false` and `timeZone` with `isIpCreateTimeZone=false`.
+- `randomFingerprint=true` samples a test viewport on each launch. Samples can repeat. `false` uses the saved size. Native `auto` samples only for temporary instances. Reconnects and new SDK contexts retain the selected viewport. The main desktop page follows the window.
+- List and detail responses return the saved dimensions in `size` and the running instance’s test viewport in `instance.size`.
+- `browserFingerPrint` supports test viewport `size`, paired `openWidth` and `openHeight` for the initial desktop window, DNT, location blocking and explicit locale or time zone. Pair `languages` with `isIpCreateLanguage=false` and `timeZone` with `isIpCreateTimeZone=false`.
 - `stopWhileNetError` checks the configured endpoint before cookie import. Startup can also clear cookies, history or rebuildable caches. See the [field mapping](../boringbrowser/compat.py) for browsing and startup switches.
 
 ## Launch and connection

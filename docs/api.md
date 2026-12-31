@@ -97,7 +97,7 @@ CDP 默认端口为 8830。若需查询连接地址，将 `ws` 换成 `http`、`
 ## 配置
 
 - `mode` 取 `temporary`、`persistent`、`resident`。保存环境默认按需持久化，匿名启动默认临时。
-- 无头测试视口由 `policy` 控制。`fixed` 使用 `size`（`[宽, 高]`，每边 320–4096 像素），`random` 每次启动重抽，`auto` 仅临时实例重抽。编辑器「随机窗口尺寸」只抽一次，并将草稿改为 `fixed`。
+- `policy` 控制测试视口。`fixed` 使用已保存的 `size`（`[宽, 高]`，每边 320–4096 像素），`random` 每次启动重抽，`auto` 仅临时实例重抽，其余使用固定值。结果可能重复，重连不重抽。编辑器「随机窗口尺寸」只抽一次，并将草稿改为 `fixed`。
 - `proxy.server` 接受带端口的 HTTP、HTTPS 或 SOCKS5 地址。认证时分别传入 `username` 和 `password`，两者须成对提供。编辑环境时传 `proxy: null` 可清除代理。启动默认继承环境代理，另传代理仅本次生效。
 - 上下文默认继承本次代理。`await task.new_context(proxy=...)` 仅覆盖新上下文，认证失败不会回退。重连不能更换代理。管理 API 不返回保存的凭据。CDP 可完全控制浏览器，只授予可信程序。
 - 新建或编辑时直接传 `locale`、`timezoneId`、`colorScheme`、`reducedMotion`。启动和新上下文用 `preferences` 覆盖选定字段。
@@ -116,7 +116,7 @@ CDP 默认端口为 8830。若需查询连接地址，将 `ws` 换成 `http`、`
 
 `browsing.diskCacheMiB` 向完整 Chromium 请求 1–2047 MiB 的[磁盘缓存](https://raw.githubusercontent.com/chromium/chromium/320e043c27115e490236803d38a3bac84239eff5/components/policy/resources/templates/policy_definitions/Miscellaneous/DiskCacheSize.yaml)，实际用量可超出。启动传 `0` 仅本次恢复浏览器默认值，实例信息会省略该字段。此设置不会切换内核，Headless Shell 可能忽略它。
 
-`startup.windowSize` 指定桌面窗口初始外框，如 `[1280, 720]`。宽度 500–8192，高度 200–8192。省略时由系统决定。无头模式使用 `size`。
+`startup.windowSize` 指定桌面窗口初始外框，如 `[1280, 720]`。宽度 500–8192，高度 200–8192。省略时由系统决定。桌面主页面随窗口调整，无头主页面使用本次启动选定的测试视口。两种模式下，SDK 通过 `new_context()` 或 `newContext()` 另建的上下文都沿用该视口。
 
 `blockImages=true` 时，`imageLimitKiB` 默认为 0，禁止加载所有图片。设为正整数时，按响应声明大小拦截。`limitAutoplay` 限制有声自动播放。`blockMedia` 拦截音视频请求。`blockClipboardRead` 禁止读取，`blockClipboard` 禁止读写。
 

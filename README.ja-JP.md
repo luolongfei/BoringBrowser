@@ -70,4 +70,4 @@ docker compose --profile admin up -d --build --no-deps --wait admin
 | HTTP API | 8831 | プロファイルグループ単位で権限を設定した API キー |
 | [Web コンソール](http://127.0.0.1:8832/) | 8832 | `BB_ADMIN_PASSWORD` |
 
-[デスクトップ](docs/desktop.md) · [プロファイルエディター](docs/editor.en.md) · [デプロイ](docs/deployment.en.md) · [Python と HTTP](docs/api.en.md) · [TypeScript](sdk/node/README.md) · [BitBrowser との互換性](docs/bitbrowser-api-compatibility.md) · [ベンチマーク](docs/benchmark.en.md) · [Chromium のビルド](core/README.md)
+[デスクトップ](docs/desktop.md) · [プロファイルエディター](docs/editor.en.md) · [デプロイ](docs/deployment.en.md) · [Python と HTTP](docs/api.en.md) · [TypeScript](sdk/node/README.md) · [BitBrowser との互換性](docs/bitbrowser-api-compatibility.md) · [ベンチマーク](docs/benchmark.en.md) · [Chromium のビルド](core/README.md) · [設計の参考資料](docs/engineering-references.en.md)
