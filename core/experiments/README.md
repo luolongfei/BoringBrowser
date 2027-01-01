@@ -63,6 +63,7 @@ Chromium 161.0.8219.4 · Linux arm64 容器 · 同一阈值。每组 6 轮，全
 
 ```sh
 bash core/build.sh --prepare
+python3 core/ci/v8_profile.py
 bash core/build.sh --probe
 ```
 

@@ -1,5 +1,7 @@
 # Linux benchmarks
 
+The [Chromium 159 candidate report](linux-performance.md) (Chinese) compares the release, optimized build, matching Chrome for Testing, and two other browsers on a single runner. It includes tab latency and rollback guidance.
+
 **English** · [简体中文](benchmark.md) · [Headed and headless](windows.en.md) · [Run](https://github.com/luolongfei/BoringBrowser/actions/runs/52764431623) · [Source](https://github.com/luolongfei/BoringBrowser/tree/9ecf2fd)
 
 Linux x64, 4 logical CPUs, Playwright 1.66.1. Each instance has a separate process tree and fixed viewport. An offline page updates 200 rows every 100 ms for 5 seconds. Docker results are medians of three rounds. Host Chrome ran once.

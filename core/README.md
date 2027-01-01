@@ -2,8 +2,10 @@
 
 [Source pins](revisions.env) · [GN arguments](args.gn) · [GitHub Actions](../.github/workflows/chromium.yml)
 
-This Linux x64 candidate uses Chromium's release settings for developer assertions
-(`dcheck_always_on=false`) and profile-guided optimization (`chrome_pgo_phase=2`).
+This Linux x64 candidate keeps Chromium branding and uses the upstream shipping
+configuration (`is_official_build=true`), including ThinLTO and control-flow
+integrity. Developer assertions are off (`dcheck_always_on=false`) and
+profile-guided optimization is on (`chrome_pgo_phase=2`).
 Chromium selects the Linux LLVM profile in `chrome/build/linux.pgo.txt`.
 Each clean worker downloads it over HTTPS at preparation time and verifies the
 expanded file against `LINUX_PGO_SHA256`. Local build directories retain it for
@@ -15,6 +17,12 @@ V8's snapshot generator additionally needs the Linux Clang x64 builtins profile.
 The link job checks the V8 checkout and the profile digest in
 [`v8_profile.py`](ci/v8_profile.py) against the upstream version. This input is
 only used by the snapshot generator, after the object shards are built.
+
+The [verified build](https://github.com/luolongfei/BoringBrowser/actions/runs/53108692374)
+and [driver](https://github.com/luolongfei/BoringBrowser/actions/runs/53108832412)
+come from the same source commit. The [benchmark report](../docs/linux-performance.md)
+compares both experimental builds with the unchanged v0.3.14 archive. Check the
+digest before choosing a file because all three report the same browser version.
 
 | Workflow input | Work |
 | --- | --- |
@@ -48,7 +56,7 @@ bash core/ci/record_source.sh
 
 Cache workflows are manual and disable Clang modules. They reserve 1 GB of the [cache allowance](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#usage-limits-and-eviction-policy). Each worker reports progress and cache hits in `report/warm.json`, retained and trimmed bytes in `report/cache.txt`. The link runner uploads `chromium-link-sample-*` after its first 72 selected objects, then reuses those outputs. Sample hits include dependencies and do not predict the full build.
 
-Retry failed jobs while the inputs are retained. For a new dispatch, use at most one cache input from a completed main-branch run.
+Retry failed jobs while the inputs are retained. For a new dispatch on `main`, use at most one cache input from a completed main-branch run. The offline comparison branch supports a fresh build or a `link_run` from the same branch. It cannot seed release builds.
 
 | Input | Reuse |
 | --- | --- |
