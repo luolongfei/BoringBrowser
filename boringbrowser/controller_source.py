@@ -2,10 +2,12 @@
 """Scope the persistent Playwright controller to contexts it owns."""
 
 import hashlib
+from pathlib import Path
 
 
-def patched_bundle(upstream: bytes) -> bytes:
+def write_patched_bundle(source: Path, destination: Path) -> None:
     """Transform only the audited Playwright 1.66.1 Chromium dispatcher."""
+    upstream = source.read_bytes()
     digest = "25ccfd330316c795011c727fbdf4b1ebef6d63eb1f2fa02759c7e45eff94f873"
     if hashlib.sha256(upstream).hexdigest() != digest:
         raise ValueError("Unexpected Playwright 1.66.1 coreBundle.js checksum")
@@ -30,8 +32,20 @@ def patched_bundle(upstream: bytes) -> bytes:
             return;
           }
 """
-    if upstream.count(startup) != 1 or upstream.count(fallback) != 1:
+    # Read once so we write exactly the bytes we authenticated. Avoid the
+    # two additional full-size buffers created by chained bytes.replace().
+    first = upstream.find(startup)
+    second = upstream.find(fallback)
+    if (
+        first < 0
+        or second < first + len(startup)
+        or upstream.find(startup, first + 1) >= 0
+        or upstream.find(fallback, second + 1) >= 0
+    ):
         raise ValueError("Unexpected Playwright Chromium dispatcher")
-    return upstream.replace(startup, identify + startup).replace(
-        fallback, fallback + guard
-    )
+    after = second + len(fallback)
+    data = memoryview(upstream)
+    with destination.open("xb") as output:
+        output.writelines(
+            (data[:first], identify, data[first:after], guard, data[after:])
+        )

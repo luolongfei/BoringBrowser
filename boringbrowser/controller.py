@@ -18,7 +18,7 @@ from playwright._impl.transport import PipeTransport
 from playwright.async_api import Playwright
 
 from ._lifecycle import protected, rollback
-from .controller_source import patched_bundle
+from .controller_source import write_patched_bundle
 
 
 def _entrypoint(original: Path, private: Path) -> Path:
@@ -34,8 +34,7 @@ def _entrypoint(original: Path, private: Path) -> Path:
 
     # Resolve all browser data, support modules and upstream notices from the
     # installed package. Only the command and the changed file need copies.
-    bundle = (package / "lib/coreBundle.js").read_bytes()
-    (lib / "coreBundle.js").write_bytes(patched_bundle(bundle))
+    write_patched_bundle(package / "lib/coreBundle.js", lib / "coreBundle.js")
     shutil.copyfile(original, private / "cli.js")
     return private / "cli.js"
 
