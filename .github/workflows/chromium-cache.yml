@@ -14,6 +14,55 @@ env:
   BB_JOBS: "4"
 
 jobs:
+  thinlto-sample:
+    if: github.ref == 'refs/heads/bench/linux-browser-resources-v0.3.14' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 105
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: ./core/ci/prepare
+      - name: Measure two independent slices of the official optimization graph
+        run: |
+          set -eo pipefail
+          python3 core/ci/v8_profile.py
+          project="$PWD"
+          root="$RUNNER_TEMP/size-sample"
+          mkdir -p "$root" "$CCACHE_DIR" "$CCACHE_TEMPDIR"
+          cd "$BB_BUILD_ROOT/src"
+          grep -Fxq 'is_official_build = true' out/BB/args.gn || echo 'is_official_build = true' >> out/BB/args.gn
+          gn gen out/BB --fail-on-unused-args
+          for flag in is_cfi use_thin_lto; do
+            gn args out/BB --list="$flag" --short | grep -Fx "$flag = true"
+          done
+          export CCACHE_REMOTE_ONLY=1
+          for part in common 3 4; do
+            mkdir -p "$root/$part/cache"
+            export CCACHE_REMOTE_STORAGE="file://$root/$part/cache"
+            target=common
+            if [[ "$part" != common ]]; then
+              target="leaf:$part/64"
+              export CCACHE_REMOTE_STORAGE="file://$root/common/cache|read-only $CCACHE_REMOTE_STORAGE"
+            fi
+            siso query graph -C out/BB | python3 "$project/core/ci/objects.py" "$target" \
+              --report "$root/$part" --defer-above 1024
+            ccache --zero-stats
+            autoninja -C out/BB -j "$BB_JOBS" -f bb-shard.ninja bb_objects
+            ccache --show-stats
+            PYTHONPATH="$project/core/ci" python3 - "$root/$part" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, sys
+          from pathlib import Path
+          from parts import inventory
+          directory = Path(sys.argv[1])
+          summary = json.loads((directory / "summary.json").read_text())
+          _, size = inventory(directory / "cache")
+          assert size > 32768 and summary["selected"] > 0
+          print(json.dumps(dict(part=directory.name, cache_bytes=size, **summary)))
+          PY
+          done
+          # Only this disposable runner sees the bitcode. No remote cache save.
+
   seed:
     if: github.ref == 'refs/heads/main' && !github.event.repository.private
     runs-on: ubuntu-24.04

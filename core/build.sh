@@ -34,6 +34,25 @@ download() {
   "$@"
 }
 
+# The upstream bucket serves gzip transparently. Check the actual LLVM bytes
+# before GN, so every shard and the final link use exactly the same profile.
+profile() {
+  local name dir=chrome/build/pgo_profiles
+  name=$(cat chrome/build/linux.pgo.txt)
+  [[ "$name" =~ ^chrome-linux-[a-z0-9-]+[.]profdata$ ]] || return 2
+  [[ "$LINUX_PGO_SHA256" =~ ^[a-f0-9]{64}$ ]] || return 2
+  if [[ "$1" == fetch ]]; then
+    mkdir -p "$dir"
+    curl --fail --silent --show-error --location --proto '=https' --retry 3 \
+      --max-time 300 --compressed --output "$dir/$name.part" \
+      "https://storage.googleapis.com/chromium-optimization-profiles/pgo_profiles/$name"
+    echo "$LINUX_PGO_SHA256  $dir/$name.part" | sha256sum -c -
+    mv "$dir/$name.part" "$dir/$name"
+  else
+    echo "$LINUX_PGO_SHA256  $dir/$name" | sha256sum -c -
+  fi
+}
+
 prepare() {
   if (( $(df -Pk . | awk 'NR==2 {print $4}') < 100000000 )); then
     echo "Insufficient disk for Chromium (100 GB preflight)."
@@ -62,6 +81,7 @@ prepare() {
     git apply --check "$patch"
     git apply "$patch"
   done
+  profile fetch
   mkdir -p out/BB
   build_args > out/BB/args.gn
   report configuring
@@ -75,6 +95,7 @@ configured() {
   test "$(git rev-parse HEAD)" = "$CHROMIUM_REV"
   test "$(git -C ../depot_tools rev-parse HEAD)" = "$DEPOT_TOOLS_REV"
   build_args | cmp - out/BB/args.gn
+  profile check
   test -s out/BB/build.ninja
 }
 

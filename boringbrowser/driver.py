@@ -19,7 +19,12 @@ from .browsing import (
     normalize_browsing,
     prepare_browsing,
 )
-from .desktop import browser_options, extension_paths, verify_extensions
+from .desktop import (
+    browser_options,
+    extension_paths,
+    on_demand_renderer,
+    verify_extensions,
+)
 from .preferences import context_options, normalize_preferences
 from .proxy import AuthSocks
 from .settings import (
@@ -218,6 +223,10 @@ class Session:
         options = {}
         if headed or full_browser or paths:
             options = browser_options(self.driver.executable, paths)
+        if (options or self.driver.executable) and os.getenv(
+            "BB_ON_DEMAND_RENDERER"
+        ) == "1":
+            on_demand_renderer(options)
         for name, flags in launch_options(self.browsing).items():
             options.setdefault(name, []).extend(flags)
         options.setdefault("args", []).extend(

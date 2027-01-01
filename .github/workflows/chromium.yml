@@ -43,6 +43,9 @@ jobs:
       - name: Prepare pinned Chromium source and generate GN files
         if: inputs.compile || inputs.probe || inputs.plan
         uses: ./core/ci/prepare
+      - name: Verify the V8 builtins profile needed by mksnapshot
+        if: inputs.compile || inputs.probe
+        run: python3 core/ci/v8_profile.py
       - name: Measure package and object dependencies without running the compiler
         if: inputs.plan && !inputs.compile && !inputs.probe
         run: |

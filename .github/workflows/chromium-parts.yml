@@ -35,6 +35,8 @@ jobs:
     if: >-
       !github.event.repository.private &&
       (github.ref == 'refs/heads/main' ||
+       (github.ref == 'refs/heads/bench/linux-browser-resources-v0.3.14' &&
+        github.event_name == 'workflow_dispatch' && !inputs.seed_run) ||
        (github.event_name == 'push' && github.ref_type == 'tag'))
     runs-on: ubuntu-24.04
     timeout-minutes: 350
@@ -122,6 +124,8 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - uses: ./core/ci/prepare
+      - name: Verify the V8 builtins profile needed by mksnapshot
+        run: python3 core/ci/v8_profile.py
       - name: Verify full graph
         run: bash core/ci/shards.sh select
       - uses: ./core/ci/cache-part

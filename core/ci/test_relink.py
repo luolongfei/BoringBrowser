@@ -30,6 +30,7 @@ class RelinkTest(unittest.TestCase):
                 os.environ,
                 {
                     "GITHUB_REPOSITORY": REPO,
+                    "GITHUB_REF": "refs/heads/main",
                     "GITHUB_OUTPUT": str(self.output),
                     "BB_LINK_RUN": "321",
                     "RUNNER_TEMP": str(self.root),
@@ -141,6 +142,26 @@ class RelinkTest(unittest.TestCase):
         self.assertEqual(self.downloads[0][1], ["chromium-report-common"])
         self.assertEqual(self.downloads[1][1], [f"chromium-report-{p}" for p in PARTS])
         self.assertFalse(any(path.exists() for path, _ in self.downloads))
+
+    def test_benchmark_objects_cannot_cross_branches(self):
+        branch = relink.BENCH
+        ref = f"refs/heads/{branch}"
+        with patch.dict(os.environ, GITHUB_REF=ref), self.assertRaises(ValueError):
+            self.cli("plan")
+        self.run_info["head_branch"] = branch
+        for item in self.keys:
+            item["ref"] = ref
+        for report in self.reports:
+            report["workflow_run"]["head_branch"] = branch
+        for dest in ("refs/heads/main", "refs/tags/v0.3.14"):
+            with patch.dict(os.environ, GITHUB_REF=dest), self.assertRaises(ValueError):
+                self.cli("plan")
+        with patch.dict(os.environ, GITHUB_REF=ref):
+            self.cli("plan")
+            self.cli("verify")
+            self.reports[3]["workflow_run"]["head_branch"] = "main"
+            with self.assertRaises(ValueError):
+                self.cli("verify")
 
     def test_invalid_run_or_changed_inputs_do_not_download(self):
         for source in ("", "0", "-3", "01", "../321", "321\nkey=bad"):

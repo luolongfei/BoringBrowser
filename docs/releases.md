@@ -6,6 +6,14 @@ Choose one version. The Linux x86_64 preview includes a full Chromium build, the
 
 请在同一个版本页面下载文件。Linux x64 预览版包含自编的完整 Chromium、CPython 3.12 驱动和 TypeScript SDK。本地运行无需后台。使用支持 Chromium 沙箱的普通用户环境。目前没有 Windows、macOS 或 ARM64 二进制包。
 
+## v0.3.15
+
+Chromium stays at 159.0.8154.112. This build enables PGO, ThinLTO and CFI. To save memory at the cost of slower tab creation, set `BB_ON_DEMAND_RENDERER=1` before starting the driver. The default still prewarms renderers.
+
+本版沿用 Chromium 159.0.8154.112，启用 PGO、ThinLTO 和 CFI。默认保留渲染进程预热。内存优先时，可在启动驱动前设置 `BB_ON_DEMAND_RENDERER=1`，代价是新标签页可能打开得更慢。[离线对照测试](linux-performance.md)使用候选构建，实际业务表现需按使用场景复测。
+
+## Assets · 附件
+
 | Asset · 附件 | Use · 用途 |
 | --- | --- |
 | `chromium-linux-amd64-*.tar.xz` | Full browser, resources and notices · 完整浏览器、资源和许可 |
@@ -22,7 +30,7 @@ Use a fresh directory for each version. Download all eight attachments in the br
 每个版本使用新目录。用浏览器下载上表八个附件，或用第一行 GitHub CLI 命令下载，将示例标签换成所选版本。接着在 Bash 里执行其余命令。校验失败请停止。安装系统依赖可能需要 sudo。
 
 ```bash
-gh release download v0.3.14 -R luolongfei/BoringBrowser
+gh release download v0.3.15 -R luolongfei/BoringBrowser
 set -euo pipefail
 sha256sum -c SHA256SUMS
 umask 022
