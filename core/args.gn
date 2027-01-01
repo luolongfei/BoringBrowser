@@ -1,4 +1,8 @@
 is_debug = false
+# Use a production profile without changing branding or forcing a whole-program
+# ThinLTO link on the hosted runner. Chromium enables DCHECK even in release.
+dcheck_always_on = false
+chrome_pgo_phase = 2
 is_component_build = false
 symbol_level = 0
 blink_symbol_level = 0

@@ -16,6 +16,9 @@ PARTS = ("common", *(f"part-{i}" for i in range(SHARDS)))
 MB = 1_000_000
 LIMIT = 9000  # Leave a separate 1 GB margin for archive overhead.
 COMMON_MAX = 1800
+# The 159 graph measured 1,252 MB common and about 300 MB per worker
+# before compression. Reserve enough per shard even at the common cap.
+MIN_BUILD_MB = COMMON_MAX + 350 * SHARDS
 
 
 def emit(name, value):
@@ -27,7 +30,7 @@ def emit(name, value):
 
 def allocation(reported, live):
     used = max(reported, live)
-    if min(reported, live) < 0 or used > 2500 * MB:
+    if min(reported, live) < 0 or used > (LIMIT - MIN_BUILD_MB) * MB:
         raise ValueError(
             "Not enough free repository cache. Inspect existing builds first."
         )

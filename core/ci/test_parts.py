@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from parts import LIMIT, MB, PARTS, allocation, configure, seal, verify
+from parts import LIMIT, MB, MIN_BUILD_MB, PARTS, allocation, configure, seal, verify
 
 GRAPH = "f" * 64
 
@@ -109,7 +109,12 @@ class CachePartsTest(unittest.TestCase):
     def test_budget(self):
         self.assertEqual(allocation(1, 100 * MB), LIMIT - 100)
         self.assertEqual(allocation(120 * MB + 1, 100 * MB), LIMIT - 121)
-        for invalid in (-1, 2501 * MB):
+        self.assertEqual(allocation(4_286_740_952, 0), 4713)
+        ceiling = (LIMIT - MIN_BUILD_MB) * MB
+        self.assertEqual(allocation(0, ceiling), MIN_BUILD_MB)
+        with self.assertRaises(ValueError):
+            allocation(0, ceiling + 1)
+        for invalid in (-1, ceiling + 1):
             with self.assertRaises(ValueError):
                 allocation(invalid, 1)
 
