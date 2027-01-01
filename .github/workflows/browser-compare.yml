@@ -21,10 +21,11 @@ jobs:
   comparison:
     if: github.ref == 'refs/heads/bench/linux-browser-resources-v0.3.14'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 55
     env:
-      BB_CANDIDATE_RUN: ${{ github.event_name == 'push' && '53092404134' || inputs.candidate_run }}
-      BB_CANDIDATE_REVISION: ${{ github.event_name == 'push' && 'c15f7ef6e423bfca73a13c1a8c8d221b050d15d6' || inputs.candidate_revision }}
+      BB_CANDIDATE_RUN: ${{ github.event_name == 'push' && '53108692374' || inputs.candidate_run }}
+      BB_CANDIDATE_REVISION: ${{ github.event_name == 'push' && 'a1d4f33e5084a7d20ea54a092810d4d02ead893e' || inputs.candidate_revision }}
+      BB_PGO_REFERENCE: ${{ github.event_name == 'push' && '1' || '' }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -35,6 +36,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 core/ci/compare_engine.py
+      - name: Fetch the first verified PGO build for a same-run comparison
+        if: env.BB_PGO_REFERENCE == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          gh api repos/luolongfei/BoringBrowser/actions/artifacts/18383949718/zip > pgo.zip
+          echo '3b82ce4e53673772e0cf3635677c0022b14e7201c1f8fd1f4fc7e09f753b15ad  pgo.zip' | sha256sum -c -
+          unzip -q pgo.zip -d pgo
+          grep -Fx 'BoringBrowser c15f7ef6e423bfca73a13c1a8c8d221b050d15d6' pgo/source/revisions.txt
+          (cd pgo && sha256sum -c SHA256SUMS)
+          mkdir -p engines/pgo
+          tar --no-same-owner -xJf pgo/chromium-linux-amd64-159.0.8154.112.tar.xz -C engines/pgo
+          python3 "$GITHUB_WORKSPACE/tools/verify_engine.py" engines/pgo --manifest pgo/SHA256SUMS
       - name: Check the portable engine and its build inputs
         if: env.BB_CANDIDATE_RUN != ''
         run: |
@@ -106,7 +122,7 @@ jobs:
       - name: Verify coverage and summarize measured trials
         run: |
           python3 tools/summarize_comparison.py "$RUNNER_TEMP/samples.jsonl" "$RUNNER_TEMP/medians.csv" \
-            ${BB_CANDIDATE_RUN:+--candidate}
+            ${BB_CANDIDATE_RUN:+--candidate} ${BB_PGO_REFERENCE:+--pgo-reference}
       - name: Compare both heap settings on the private CDP controller
         if: env.BB_CANDIDATE_RUN != ''
         run: |

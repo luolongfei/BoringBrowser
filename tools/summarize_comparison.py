@@ -26,13 +26,15 @@ FIELDS = (
 )
 
 
-def summarize(rows, candidate):
+def summarize(rows, candidate, pgo_reference=False):
     configs = {("bb", False), ("chrome", False), ("cloak", False), ("camoucat", False)}
     configs |= (
         {("candidate", False), ("candidate", True)}
         if candidate
         else {("bb", True), ("chrome", True)}
     )
+    if pgo_reference:
+        configs.add(("pgo", False))
     expected = {
         (engine, flag, mode, n)
         for engine, flag in configs
@@ -54,7 +56,7 @@ def summarize(rows, candidate):
             or len(versions) != 1
             or None in versions
             or (
-                engine in {"bb", "candidate", "chrome"}
+                engine in {"bb", "candidate", "chrome", "pgo"}
                 and versions != {"159.0.8154.112"}
             )
             or any(
@@ -100,9 +102,12 @@ def main():
     parser.add_argument("samples", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--candidate", action="store_true")
+    parser.add_argument("--pgo-reference", action="store_true")
     args = parser.parse_args()
     with args.samples.open() as f:
-        results = list(summarize(map(json.loads, f), args.candidate))
+        results = list(
+            summarize(map(json.loads, f), args.candidate, args.pgo_reference)
+        )
     with args.output.open("x", newline="") as out:
         writer = csv.DictWriter(out, fieldnames=results[0])
         writer.writeheader()

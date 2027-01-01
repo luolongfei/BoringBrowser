@@ -45,7 +45,7 @@ render();
 START = metrics.START.replace("const start =", RENDER + "const start =", 1)
 WIDTH, HEIGHT = metrics.VIEWPORT
 CGROUP = Path("/sys/fs/cgroup")
-NATIVE = {"bb", "candidate", "chrome"}
+NATIVE = {"bb", "candidate", "chrome", "pgo"}
 CHILD = "data:text/html;charset=utf-8," + quote(
     '<!DOCTYPE html><title>Details</title><input id="filter"><main></main>'
 )

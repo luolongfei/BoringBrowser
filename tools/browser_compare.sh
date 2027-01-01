@@ -39,6 +39,11 @@ if [[ -n "${BB_CANDIDATE_RUN:-}" ]]; then
   test -x "$RUNNER_TEMP/engines/candidate/${binary[candidate]}"
   engines=(bb candidate candidate+ chrome cloak camoucat)
 fi
+if [[ "${BB_PGO_REFERENCE:-}" == 1 ]]; then
+  binary[pgo]=${binary[bb]}
+  test -x "$RUNNER_TEMP/engines/pgo/${binary[pgo]}"
+  engines+=(pgo)
+fi
 cases=()
 for engine in "${engines[@]}"; do
   for mode in desktop headless; do

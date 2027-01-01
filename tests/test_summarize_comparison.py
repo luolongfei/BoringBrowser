@@ -24,6 +24,17 @@ def samples():
                         )
 
 
+def test_pgo_reference_must_be_complete_and_use_same_version():
+    rows = list(samples())
+    with pytest.raises(ValueError):
+        list(summarize(rows, True, True))
+    reference = [r | dict(engine="pgo") for r in rows if r["engine"] == "bb"]
+    assert len(list(summarize(rows + reference, True, True))) == 28
+    reference[-1]["version"] = "other"
+    with pytest.raises(ValueError):
+        list(summarize(rows + reference, True, True))
+
+
 def test_interleaved_trials_and_preflight():
     rows = [{"trial": 0, "success": 0}, *samples()]
     groups = list(summarize(reversed(rows), True))
