@@ -31,7 +31,7 @@ jobs:
           root="$RUNNER_TEMP/size-sample"
           mkdir -p "$root" "$CCACHE_DIR" "$CCACHE_TEMPDIR"
           cd "$BB_BUILD_ROOT/src"
-          echo 'is_official_build = true' >> out/BB/args.gn
+          grep -Fxq 'is_official_build = true' out/BB/args.gn || echo 'is_official_build = true' >> out/BB/args.gn
           gn gen out/BB --fail-on-unused-args
           for flag in is_cfi use_thin_lto; do
             gn args out/BB --list="$flag" --short | grep -Fx "$flag = true"
