@@ -86,6 +86,30 @@ def browser_options(executable, extensions: tuple[str, ...]) -> dict:
     return options
 
 
+def on_demand_renderer(options: dict) -> None:
+    """Skip only Chromium's speculative renderer, never site isolation itself."""
+    # Chromium uses the last feature switch. Preserve the complete pinned
+    # Playwright 1.66.1 list, tested against Browser.getBrowserCommandLine.
+    original = (
+        "--disable-features=AvoidUnnecessaryBeforeUnloadCheckSync,"
+        "DestroyProfileOnBrowserClose,HttpsUpgrades,HttpsFirstBalancedModeAutoEnable,"
+        "LensOverlay,MediaRouter,PaintHolding,SuppressFullscreenFromUnfocusedView,"
+        "ThirdPartyStoragePartitioning,AvoidCorsURLLoaderRestartOnRedirect,"
+        "TcpPortRandomizationWin,OptimizationHints,NetworkTimeServiceQuerying,"
+        "AimEnabled,PreconnectToSearch,msForceBrowserSignIn,"
+        "msEdgeUpdateLaunchServicesPreferredVersion"
+    )
+    args = options.get("args", [])
+    ignored = options.get("ignore_default_args", [])
+    if ignored is True or any(
+        s.partition("=")[0] in {"--disable-features", "-disable-features"}
+        for s in (*args, *ignored)
+    ):
+        raise ValueError("Conflicting --disable-features option")
+    options["ignore_default_args"] = [*ignored, original]
+    options["args"] = [*args, original + ",SpareRendererForSitePerProcess"]
+
+
 async def verify_extensions(context, paths: tuple[str, ...]) -> None:
     """Fail closed if this Chromium build ignores sideloading or a manifest."""
     from playwright.async_api import Error as PlaywrightError

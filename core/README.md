@@ -2,6 +2,16 @@
 
 [Source pins](revisions.env) · [GN arguments](args.gn) · [GitHub Actions](../.github/workflows/chromium.yml)
 
+This Linux x64 candidate uses Chromium's release settings for developer assertions
+(`dcheck_always_on=false`) and profile-guided optimization (`chrome_pgo_phase=2`).
+Chromium selects the Linux LLVM profile in `chrome/build/linux.pgo.txt`.
+Each clean worker downloads it over HTTPS at preparation time and verifies the
+expanded file against `LINUX_PGO_SHA256`. Local build directories retain it for
+reuse. Neither the portable browser nor the driver needs the profile at runtime.
+When updating Chromium, check the upstream profile and update its digest together
+with the revision. A missing or changed profile must stop the build. Existing
+production binaries and the original build settings are available at `v0.3.14`.
+
 | Workflow input | Work |
 | --- | --- |
 | None | Inspect runner resources |

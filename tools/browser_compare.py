@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""One isolated, offline Linux sample with a fixed amount of DOM work."""
+"""Measure fixed DOM work and form/tab cycles in one offline Linux container."""
 
 import argparse
 import asyncio
 import json
 import os
 import platform
+import statistics
 import tempfile
 import time
 from contextlib import AsyncExitStack
@@ -44,6 +45,10 @@ render();
 START = metrics.START.replace("const start =", RENDER + "const start =", 1)
 WIDTH, HEIGHT = metrics.VIEWPORT
 CGROUP = Path("/sys/fs/cgroup")
+NATIVE = {"bb", "candidate", "chrome"}
+CHILD = "data:text/html;charset=utf-8," + quote(
+    '<!DOCTYPE html><title>Details</title><input id="filter"><main></main>'
+)
 
 
 def group_cpu():
@@ -91,8 +96,9 @@ def role_costs(roots, before, after):
                 if line.startswith(("Pss:", "Pss_Anon:", "Pss_File:"))
             }
             entry = groups.setdefault(
-                role, dict(pss_kib=0, anon_kib=0, file_kib=0, cpu_ticks=0)
+                role, dict(count=0, pss_kib=0, anon_kib=0, file_kib=0, cpu_ticks=0)
             )
+            entry["count"] += 1
             entry["pss_kib"] += memory["Pss"]
             entry["file_kib"] += memory["Pss_File"]
             entry["anon_kib"] += memory["Pss_Anon"]
@@ -110,18 +116,102 @@ def role_costs(roots, before, after):
     return groups
 
 
+async def check_isolation(page, on_demand):
+    """Check an out-of-process iframe on two reserved, locally fulfilled sites."""
+
+    async def respond(route):
+        body = (
+            '<iframe src="http://child.test/"></iframe>'
+            if route.request.url == "http://parent.test/"
+            else "<p>child</p>"
+        )
+        await route.fulfill(content_type="text/html", body=body)
+
+    cdp = await page.context.browser.new_browser_cdp_session()
+    try:
+        args = (await cdp.send("Browser.getBrowserCommandLine"))["arguments"]
+        flags = {a.split("=", 1)[0] for a in args}
+        disabled = [s for s in args if s.startswith("--disable-features=")]
+        if (
+            "--enable-automation" not in flags
+            or flags
+            & {
+                "--no-sandbox",
+                "--single-process",
+                "--ignore-certificate-errors",
+                "--disable-site-isolation-trials",
+            }
+            or len(disabled) != 1
+            or (
+                "SpareRendererForSitePerProcess"
+                in disabled[0].split("=", 1)[1].split(",")
+            )
+            != on_demand
+        ):
+            raise metrics.MeasurementError("unsafe_or_wrong_switches")
+        await page.route("http://*.test/**", respond)
+        await page.goto("http://parent.test/", timeout=10000)
+        if await page.evaluate("navigator.webdriver") is not True:
+            raise metrics.MeasurementError("automation_marker_missing")
+        targets = (await cdp.send("Target.getTargets"))["targetInfos"]
+        if not any(
+            t["type"] == "iframe" and t["url"] == "http://child.test/" for t in targets
+        ):
+            raise metrics.MeasurementError("isolated_frame_missing")
+    finally:
+        await cdp.detach()
+
+
+async def form_cycles(page, cycles):
+    """Keep a draft in one tab while opening and closing a second one."""
+    await page.evaluate("""() => {
+        const input = document.createElement('input');
+        input.id = 'draft';
+        document.body.prepend(input);
+    }""")
+    await page.fill("#draft", "keep this draft")
+    timings = []
+    for index in range(cycles):
+        started = time.perf_counter()
+        child = await page.context.new_page()
+        try:
+            await child.goto(CHILD, wait_until="domcontentloaded", timeout=10000)
+            await child.fill("#filter", str(index))
+            await child.evaluate(PREP)
+            if (
+                await child.input_value("#filter") != str(index)
+                or await child.locator("main p").count() != 200
+            ):
+                raise metrics.MeasurementError("details_mismatch")
+        finally:
+            await child.close()
+        if (
+            page.context.pages != [page]
+            or await page.input_value("#draft") != "keep this draft"
+        ):
+            raise metrics.MeasurementError("form_or_target_lost")
+        timings.append((time.perf_counter() - started) * 1000)
+    return timings
+
+
+def total_pss(row):
+    driver = row["driver_tree_pss_mib"]
+    display = row["xvfb_pss_mib"] if row["mode"] == "desktop" else 0
+    return None if None in (driver, display) else round(driver + display, 2)
+
+
 async def run(args, row):
     headed = args.mode == "desktop"
-    native = args.engine in {"bb", "chrome"}
-    os.environ["BB_COMPACT_CONTROLLER"] = (
-        "1" if args.mode in {"compact", "software"} else "0"
-    )
+    native = args.engine in NATIVE
+    os.environ["BB_ON_DEMAND_RENDERER"] = "1" if args.on_demand else "0"
     async with AsyncExitStack() as stack:
         root = stack.enter_context(tempfile.TemporaryDirectory())
+        begin = time.perf_counter()
         if native:
             driver = await stack.enter_async_context(Driver(root, executable=args.path))
         else:
             pw = await stack.enter_async_context(async_playwright())
+        row["controller_ms"] = round((time.perf_counter() - begin) * 1000, 2)
 
         async def open_one(i):
             if native:
@@ -129,7 +219,6 @@ async def run(args, row):
                     mode="temporary",
                     size=metrics.VIEWPORT,
                     startup={"windowSize": metrics.VIEWPORT},
-                    browsing={"disableGpu": args.mode == "software"},
                 )
                 session = await driver.launch(
                     profile, policy="fixed", headed=headed, full_browser=True
@@ -187,6 +276,7 @@ async def run(args, row):
             jobs = [group.create_task(open_one(i)) for i in range(args.count)]
         pages = [task.result() for task in jobs]
         row["ready_ms"] = round((time.perf_counter() - started) * 1000, 2)
+        row["cold_ready_ms"] = round((time.perf_counter() - begin) * 1000, 2)
         row["startup_cpu_ms"] = round((group_cpu() - cpu) / 1000, 2)
         row["stage"] = "settle"
         await asyncio.sleep(1.5)
@@ -212,7 +302,18 @@ async def run(args, row):
         after = resources._scan(metrics.PROC)
         row.update(xvfb_metrics.finish(xvfb))
         metrics.record_resources(row, roots, before, after)
+        if not headed:
+            row["metrics_complete"] = all(
+                row[key] is not None
+                for key in (
+                    "pss_mib",
+                    "driver_tree_pss_mib",
+                    "cpu_percent",
+                    "driver_tree_cpu_percent",
+                )
+            )
         row.update(
+            total_pss_mib=total_pss(row),
             anon_mib=group_anon(),
             group_cpu_percent=round(cpu / 10000 / (after[2] - before[2]), 2),
             ontime_min=min(r[0] for r in results[:-1]),
@@ -230,28 +331,51 @@ async def run(args, row):
         )
         if counts != [[10 * args.seconds, 200]] * args.count:
             raise metrics.MeasurementError("work_mismatch")
+        row["stage"] = "tabs"
+        started = time.perf_counter()
+        cpu = group_cpu()
+        batches = await asyncio.gather(*(form_cycles(p, args.cycles) for p in pages))
+        elapsed = time.perf_counter() - started
+        tab_cpu = group_cpu() - cpu
+        durations = [t for batch in batches for t in batch]
+        row.update(
+            tab_cycles=len(durations),
+            tab_batch_ms=round(1000 * elapsed, 2),
+            tab_cpu_ms=round(tab_cpu / 1000, 2),
+            tab_median_ms=round(statistics.median(durations), 2),
+            tab_max_ms=round(max(durations), 2),
+        )
+        if not args.trial and native:
+            row["stage"] = "isolation"
+            await check_isolation(pages[0], args.on_demand)
+            row["isolated_frame"] = True
         row["stage"] = "close"
+        closing = time.perf_counter()
+    row["close_ms"] = round((time.perf_counter() - closing) * 1000, 2)
     row["stage"] = "done"
     row["success"] = args.count
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("engine", choices=["bb", "chrome", "cloak", "camoucat"])
+    ap.add_argument("engine", choices=sorted(NATIVE | {"cloak", "camoucat"}))
     ap.add_argument("path")
-    ap.add_argument("mode", choices=["desktop", "headless", "compact", "software"])
+    ap.add_argument("mode", choices=["desktop", "headless"])
     ap.add_argument("count", type=int, choices=[1, 4])
     ap.add_argument("trial", type=int)
     ap.add_argument("--seconds", type=int, default=4)
+    ap.add_argument("--cycles", type=int, choices=range(1, 9), default=4)
+    ap.add_argument("--on-demand", action="store_true")
     args = ap.parse_args()
     if (
         os.getuid() == 0
-        or (args.mode not in {"headless", "desktop"} and args.engine != "bb")
+        or (args.on_demand and args.engine not in NATIVE)
         or args.seconds < 1
     ):
         ap.error("run as an unprivileged user with a supported configuration")
     row = dict(
         engine=args.engine,
+        on_demand=args.on_demand,
         mode=args.mode,
         attempts=args.count,
         trial=args.trial,
