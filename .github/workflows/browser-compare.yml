@@ -6,16 +6,63 @@ on:
       - .github/workflows/browser-compare.yml
       - tools/browser_compare.py
       - tools/browser_compare.sh
+  workflow_dispatch:
+    inputs:
+      candidate_run:
+        description: "Successful build on the benchmark branch. Leave both fields empty for the release-only comparison."
+        type: string
+      candidate_revision:
+        description: "Full commit SHA of that build"
+        type: string
 permissions:
   contents: read
+  actions: read
 jobs:
   comparison:
+    if: github.ref == 'refs/heads/bench/linux-browser-resources-v0.3.14'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      BB_CANDIDATE_RUN: ${{ github.event_name == 'push' && '53092404134' || inputs.candidate_run }}
+      BB_CANDIDATE_REVISION: ${{ github.event_name == 'push' && 'c15f7ef6e423bfca73a13c1a8c8d221b050d15d6' || inputs.candidate_revision }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Verify the pinned benchmark build and GitHub artifact
+        if: env.BB_CANDIDATE_RUN != '' || env.BB_CANDIDATE_REVISION != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 core/ci/compare_engine.py
+      - name: Check the portable engine and its build inputs
+        if: env.BB_CANDIDATE_RUN != ''
+        run: |
+          set -euo pipefail
+          pkg="$RUNNER_TEMP/portable"
+          engine="$RUNNER_TEMP/engines/candidate"
+          mkdir -p "$engine"
+          (cd "$pkg/source" && sha256sum --check --quiet SHA256SUMS)
+          (cd "$pkg" && sha256sum --check SHA256SUMS)
+          tar --no-same-owner -xJf "$pkg/chromium-linux-amd64-159.0.8154.112.tar.xz" -C "$engine"
+          python3 tools/verify_engine.py "$engine" --manifest "$pkg/SHA256SUMS"
+      - name: Verify the current driver with on-demand renderers and the exact candidate
+        if: env.BB_CANDIDATE_RUN != ''
+        run: |
+          set -euo pipefail
+          docker build --target candidate-check -t bb-driver-check .
+          docker run --rm --init --network none --shm-size 1gb \
+            --security-opt seccomp="$PWD/deploy/seccomp_profile.json" \
+            --mount "type=bind,src=$PWD/tests,dst=/tests,readonly" \
+            --mount "type=bind,src=$PWD/tools,dst=/app/tools,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/engines/candidate,dst=/candidate,readonly" \
+            -e BB_CHROME=/candidate/opt/chromium.org/chromium/chrome -e PYTHONPATH=/app \
+            -e BB_TEST_DESKTOP=1 -e BB_ON_DEMAND_RENDERER=1 -e BB_EXPECTED_VERSION=159.0.8154.112 \
+            -e BB_TEST_NATIVE_IMAGES=1 bb-driver-check \
+            /tests/test_on_demand_renderer.py /tests/test_browser_compare.py \
+            /tests/test_controller.py /tests/test_desktop_linux.py /tests/test_context_proxy.py \
+            /tests/test_tab_restore.py /tests/test_candidate_images.py /tests/test_startup_window.py \
+            | tee "$RUNNER_TEMP/driver-check.log"
       - name: Prepare a common runtime
         run: |
           docker build -t bb-compare -f - . <<'EOF'
@@ -56,10 +103,29 @@ jobs:
           test -x cloak/chrome
       - name: Measure all groups on this runner
         run: bash tools/browser_compare.sh
+      - name: Verify coverage and summarize measured trials
+        run: |
+          python3 tools/summarize_comparison.py "$RUNNER_TEMP/samples.jsonl" "$RUNNER_TEMP/medians.csv" \
+            ${BB_CANDIDATE_RUN:+--candidate}
+      - name: Compare both heap settings on the private CDP controller
+        if: env.BB_CANDIDATE_RUN != ''
+        run: |
+          set -euo pipefail
+          docker run --rm --init --network none --shm-size 1gb \
+            --security-opt seccomp="$PWD/deploy/seccomp_profile.json" \
+            --mount "type=bind,src=$PWD/boringbrowser,dst=/app/boringbrowser,readonly" \
+            --mount "type=bind,src=$PWD/tools,dst=/app/tools,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/engines/candidate,dst=/engine,readonly" \
+            -e BB_CHROME=/engine/opt/chromium.org/chromium/chrome \
+            bb-compare python -m tools.controller_benchmark --count 4 --rounds 4 | tee "$RUNNER_TEMP/controller.jsonl"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: offline-resources
-          path: ${{ runner.temp }}/samples.jsonl
+          path: |
+            ${{ runner.temp }}/samples.jsonl
+            ${{ runner.temp }}/medians.csv
+            ${{ runner.temp }}/controller.jsonl
+            ${{ runner.temp }}/driver-check.log
           retention-days: 7
           if-no-files-found: warn
