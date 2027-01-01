@@ -55,7 +55,7 @@ def api(path):
 def compatible(revision, *, packaged=True):
     try:
         parts.trusted_revision(revision)
-        paths = [PATCH]
+        paths = [PATCH, "core/ci/v8_profile.py"]
         if packaged:
             paths += [
                 "core/ci/portable.py",

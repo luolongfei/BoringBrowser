@@ -37,14 +37,14 @@ def allocation(reported, live):
     return LIMIT - math.ceil(used / MB)
 
 
-def seed_identity(run, source, repo):
-    """Only accept earlier main-branch builds of this repository's manual workflow."""
+def seed_identity(run, source, repo, *, branch="main"):
+    """Only accept this repository's manual workflow on the expected branch."""
     revision = run.get("head_sha", "")
     attempt = run.get("run_attempt")
     if not (
         str(run.get("id")) == source
         and run.get("path") == ".github/workflows/chromium-parts.yml"
-        and run.get("head_branch") == "main"
+        and run.get("head_branch") == branch
         and run.get("event") == "workflow_dispatch"
         and run.get("status") == "completed"
         and (run.get("head_repository") or {}).get("full_name") == repo

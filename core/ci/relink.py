@@ -14,6 +14,7 @@ from parts import PARTS, SHARDS, emit, seed_identity, trusted_revision
 
 REPORTS = {part: f"chromium-report-{part}" for part in PARTS}
 INPUTS = ("partition.sha256", "objects.sha256", "args.gn", "revisions.env")
+BENCH = "bench/linux-browser-resources-v0.3.14"
 
 
 def entries(url, field):
@@ -23,23 +24,23 @@ def entries(url, field):
     return (entry for page in pages for entry in page[field])
 
 
-def cache_prefix(api, source, attempts):
+def cache_prefix(api, source, attempts, branch):
     # A retry of a later job need not have regenerated the original caches.
     # Never mix attempts or guess which of several complete sets to trust.
     stem = f"bb-linux-v1-{source}-"
     caches = entries(f"{api}/caches?per_page=100&key={stem}", "actions_caches")
-    keys = Counter(c["key"] for c in caches if c["ref"] == "refs/heads/main")
+    keys = Counter(c["key"] for c in caches if c["ref"] == "refs/heads/" + branch)
     complete = [
         f"{stem}{n}"
         for n in range(1, attempts + 1)
         if all(keys[f"{stem}{n}-{part}"] for part in PARTS)
     ]
     if len(complete) != 1 or any(keys[f"{complete[0]}-{part}"] != 1 for part in PARTS):
-        raise ValueError("Expected one complete, unambiguous main-branch cache set")
+        raise ValueError("Expected one complete, unambiguous same-branch cache set")
     return complete[0]
 
 
-def check_reports(url, source, revision):
+def check_reports(url, source, revision, branch):
     pending = set(REPORTS.values())
     for artifact in entries(f"{url}/artifacts?per_page=100", "artifacts"):
         name = artifact["name"]
@@ -50,7 +51,7 @@ def check_reports(url, source, revision):
             name not in pending
             or artifact.get("expired") is not False
             or str(origin.get("id")) != source
-            or origin.get("head_branch") != "main"
+            or origin.get("head_branch") != branch
             or origin.get("head_sha") != revision
             or origin.get("repository_id") != origin.get("head_repository_id")
         ):
@@ -99,10 +100,12 @@ def main():
     api = f"repos/{repo}/actions"
     url = f"{api}/runs/{source}"
     run = json.loads(subprocess.check_output(["gh", "api", url]))
-    revision, _ = seed_identity(run, source, repo)
+    # Never permit the benchmark branch's cached objects to reach a release.
+    branch = BENCH if os.environ.get("GITHUB_REF") == f"refs/heads/{BENCH}" else "main"
+    revision, _ = seed_identity(run, source, repo, branch=branch)
     trusted_revision(revision)
-    prefix = cache_prefix(api, source, run["run_attempt"])
-    check_reports(url, source, revision)
+    prefix = cache_prefix(api, source, run["run_attempt"], branch)
+    check_reports(url, source, revision, branch)
     graph = current = None
     if not plan:
         if (prefix, revision) != (

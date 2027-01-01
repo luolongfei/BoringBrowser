@@ -11,6 +11,10 @@ reuse. Neither the portable browser nor the driver needs the profile at runtime.
 When updating Chromium, check the upstream profile and update its digest together
 with the revision. A missing or changed profile must stop the build. Existing
 production binaries and the original build settings are available at `v0.3.14`.
+V8's snapshot generator additionally needs the Linux Clang x64 builtins profile.
+The link job checks the V8 checkout and the profile digest in
+[`v8_profile.py`](ci/v8_profile.py) against the upstream version. This input is
+only used by the snapshot generator, after the object shards are built.
 
 | Workflow input | Work |
 | --- | --- |
@@ -29,6 +33,7 @@ set -eu
 export BB_BUILD_ROOT="$PWD/core/work"
 bash core/build.sh --check
 bash core/build.sh --prepare
+python3 core/ci/v8_profile.py
 bash core/build.sh --probe
 bash core/build.sh --compile
 bash core/build.sh --package
